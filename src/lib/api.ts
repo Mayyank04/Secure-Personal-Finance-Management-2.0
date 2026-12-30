@@ -1,4 +1,3 @@
-
 import {
   DashboardData,
   Transaction,
@@ -114,14 +113,23 @@ class ApiClient {
           }
           if (errorData.code && !errCode) errCode = errorData.code;
         } catch {
-          if (text && !text.includes('<!DOCTYPE') && !text.includes('<html') && text.trim().length > 0 && text.length < 300) {
+          if (
+            text &&
+            !text.includes('<!DOCTYPE') &&
+            !text.includes('<html') &&
+            text.trim().length > 0 &&
+            text.length < 300
+          ) {
             errMessage = text.trim();
           } else if (res.status === 404) {
-            errMessage = 'The requested endpoint was not found (404). Please check serverless routing.';
+            errMessage =
+              'The requested endpoint was not found (404). Please check serverless routing.';
           } else if (res.status === 503) {
-            errMessage = 'Database service is temporarily unavailable. Please try again in a few moments.';
+            errMessage =
+              'Database service is temporarily unavailable. Please try again in a few moments.';
           } else if (res.status === 500) {
-            errMessage = 'An internal server error occurred (500). Please check server logs and try again.';
+            errMessage =
+              'An internal server error occurred (500). Please check server logs and try again.';
           }
         }
       } catch {
@@ -129,16 +137,26 @@ class ApiClient {
       }
 
       // Safe, actionable error message mapping
-      if (errCode === 'DATABASE_INITIALIZATION_FAILED' || errCode === 'DATABASE_QUERY_ERROR' || errCode === 'DATABASE_WRITE_ERROR' || res.status === 503) {
-        errMessage = 'Database service is temporarily unavailable. Please try again in a few moments.';
+      if (
+        errCode === 'DATABASE_INITIALIZATION_FAILED' ||
+        errCode === 'DATABASE_QUERY_ERROR' ||
+        errCode === 'DATABASE_WRITE_ERROR' ||
+        res.status === 503
+      ) {
+        errMessage =
+          'Database service is temporarily unavailable. Please try again in a few moments.';
       } else if (errCode === 'MISSING_SESSION_SECRET') {
-        errMessage = 'Authentication service is temporarily unavailable. Please contact administrator.';
+        errMessage =
+          'Authentication service is temporarily unavailable. Please contact administrator.';
       } else if (errCode === 'DUPLICATE_EMAIL') {
-        errMessage = 'An account with this email address already exists. Please sign in or use a different email.';
+        errMessage =
+          'An account with this email address already exists. Please sign in or use a different email.';
       } else if (errCode === 'INVALID_EMAIL') {
         errMessage = 'Please enter a valid email address.';
       } else if (errCode === 'WEAK_PASSWORD') {
-        errMessage = errMessage || 'Password must be at least 8 characters long and contain uppercase, lowercase, numbers, and special characters.';
+        errMessage =
+          errMessage ||
+          'Password must be at least 8 characters long and contain uppercase, lowercase, numbers, and special characters.';
       } else if (errCode === 'MISSING_REQUIRED_FIELDS' || (res.status === 400 && !errMessage)) {
         errMessage = 'Please complete all required fields with valid information.';
       }
@@ -153,7 +171,11 @@ class ApiClient {
           endpoint.includes('/api/security/mfa/disable') ||
           endpoint.includes('/api/auth/password/change');
         if (!isAuthAttempt && typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('fintech_unauthorized', { detail: { message: errMessage, code: errCode } }));
+          window.dispatchEvent(
+            new CustomEvent('fintech_unauthorized', {
+              detail: { message: errMessage, code: errCode },
+            })
+          );
         }
       }
 
@@ -171,10 +193,13 @@ class ApiClient {
   }
 
   async register(data: { name: string; email: string; password: string; currency?: string }) {
-    return this.request<{ authenticated?: boolean; user: any; profile: any; message?: string }>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request<{ authenticated?: boolean; user: any; profile: any; message?: string }>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    );
   }
 
   async login(data: { email: string; password: string }) {
@@ -193,16 +218,22 @@ class ApiClient {
   }
 
   async mfaChallenge(data: { mfaTicket: string; code: string }) {
-    return this.request<{ authenticated?: boolean; user: any; profile: any; message: string }>('/api/auth/mfa/challenge', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request<{ authenticated?: boolean; user: any; profile: any; message: string }>(
+      '/api/auth/mfa/challenge',
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    );
   }
 
   async demoSession() {
-    return this.request<{ authenticated?: boolean; isDemoMode: boolean; user: any; profile: any }>('/api/auth/demo-session', {
-      method: 'POST',
-    });
+    return this.request<{ authenticated?: boolean; isDemoMode: boolean; user: any; profile: any }>(
+      '/api/auth/demo-session',
+      {
+        method: 'POST',
+      }
+    );
   }
 
   async changePassword(data: { currentPassword: string; newPassword: string; mfaCode?: string }) {
@@ -253,7 +284,9 @@ class ApiClient {
   }
 
   async getSessionStatus() {
-    return this.request<{ authenticated: boolean; user?: any; profile?: any; csrfToken?: string }>('/api/auth/session');
+    return this.request<{ authenticated: boolean; user?: any; profile?: any; csrfToken?: string }>(
+      '/api/auth/session'
+    );
   }
 
   async getMe() {
@@ -261,7 +294,9 @@ class ApiClient {
   }
 
   async toggleMfa() {
-    return this.request<{ mfaEnabled: boolean; message: string }>('/api/auth/mfa/toggle', { method: 'POST' });
+    return this.request<{ mfaEnabled: boolean; message: string }>('/api/auth/mfa/toggle', {
+      method: 'POST',
+    });
   }
 
   async saveOnboarding(data: any) {
@@ -276,7 +311,9 @@ class ApiClient {
   }
 
   async getNotifications() {
-    return this.request<{ notifications: any[]; unreadCount: number; totalCount: number }>('/api/notifications');
+    return this.request<{ notifications: any[]; unreadCount: number; totalCount: number }>(
+      '/api/notifications'
+    );
   }
 
   async markNotificationRead(id: string) {
@@ -286,9 +323,12 @@ class ApiClient {
   }
 
   async markAllNotificationsRead() {
-    return this.request<{ message: string; updatedCount: number }>('/api/notifications/mark-all-read', {
-      method: 'POST',
-    });
+    return this.request<{ message: string; updatedCount: number }>(
+      '/api/notifications/mark-all-read',
+      {
+        method: 'POST',
+      }
+    );
   }
 
   async deleteNotification(id: string) {
@@ -326,17 +366,68 @@ class ApiClient {
     }>(`/api/transactions${qs ? `?${qs}` : ''}`);
   }
 
-  async previewCategorization(data: { description: string; amount?: number; type?: string }): Promise<CategoryPredictionResult> {
+  async previewCategorization(data: {
+    description: string;
+    amount?: number;
+    type?: string;
+  }): Promise<CategoryPredictionResult> {
     return this.request<CategoryPredictionResult>('/api/transactions/categorize-preview', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  async createTransaction(data: Partial<Transaction>) {
-    return this.request<{ message: string; transaction: Transaction; blockchainRecord: BlockchainRecord }>('/api/transactions', {
+  async createTransaction(data: Partial<Transaction>, idempotencyKey?: string) {
+    return this.request<{
+      message: string;
+      transaction: Transaction;
+      blockchainRecord: BlockchainRecord;
+    }>('/api/transactions', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
+    });
+  }
+
+  async createTransfer(
+    data: {
+      fromAccountId: string;
+      toAccountId: string;
+      amount: number;
+      date?: string;
+      description?: string;
+      notes?: string;
+    },
+    idempotencyKey?: string
+  ) {
+    return this.request<{
+      message: string;
+      transferGroupId: string;
+      outgoingTransaction: Transaction;
+      incomingTransaction: Transaction;
+      fromAccountBalance: number;
+      toAccountBalance: number;
+    }>('/api/transactions/transfer', {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(data),
+    });
+  }
+
+  async reverseTransaction(id: string, reason?: string, idempotencyKey?: string) {
+    return this.request<{
+      message: string;
+      reversedTransactionIds: string[];
+      reversalTransactions: Transaction[];
+      updatedAccounts: Array<{
+        accountId: string;
+        currentBalance: number;
+        availableBalance: number;
+      }>;
+    }>(`/api/transactions/${id}/reverse`, {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify({ reason }),
     });
   }
 
@@ -348,7 +439,10 @@ class ApiClient {
   }
 
   async deleteTransaction(id: string) {
-    return this.request<{ message: string }>(`/api/transactions/${id}`, { method: 'DELETE' });
+    return this.request<{ message: string; deletedTransactionIds?: string[] }>(
+      `/api/transactions/${id}`,
+      { method: 'DELETE' }
+    );
   }
 
   async importTransactions(items: any[]) {
@@ -413,7 +507,12 @@ class ApiClient {
     return this.request<MultiHorizonSpendingForecast>(`/api/forecast?horizon=${horizon}`);
   }
 
-  async simulateWhatIf(data: { scenarioName?: string; amount: number; category: string; isRecurring?: boolean }): Promise<WhatIfSimulationResult> {
+  async simulateWhatIf(data: {
+    scenarioName?: string;
+    amount: number;
+    category: string;
+    isRecurring?: boolean;
+  }): Promise<WhatIfSimulationResult> {
     return this.request<WhatIfSimulationResult>('/api/what-if/simulate', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -421,15 +520,23 @@ class ApiClient {
   }
 
   async getBudgetRecommendations(): Promise<{ recommendations: BudgetRecommendation[] }> {
-    return this.request<{ recommendations: BudgetRecommendation[] }>('/api/ai/budget-recommendations');
+    return this.request<{ recommendations: BudgetRecommendation[] }>(
+      '/api/ai/budget-recommendations'
+    );
   }
 
   async getGoalRecommendations(): Promise<{ recommendations: GoalRecommendation[] }> {
     return this.request<{ recommendations: GoalRecommendation[] }>('/api/ai/goal-recommendations');
   }
 
-  async getAiTestSuite(): Promise<{ tests: AiTestCaseItem[]; summary: { total: number; passed: number; failed: number; executionTimestamp: string } }> {
-    return this.request<{ tests: AiTestCaseItem[]; summary: { total: number; passed: number; failed: number; executionTimestamp: string } }>('/api/ai/test-suite');
+  async getAiTestSuite(): Promise<{
+    tests: AiTestCaseItem[];
+    summary: { total: number; passed: number; failed: number; executionTimestamp: string };
+  }> {
+    return this.request<{
+      tests: AiTestCaseItem[];
+      summary: { total: number; passed: number; failed: number; executionTimestamp: string };
+    }>('/api/ai/test-suite');
   }
 
   async getRecurring(): Promise<RecurringTelemetry> {
@@ -478,9 +585,12 @@ class ApiClient {
   }
 
   async simulateTamper() {
-    return this.request<{ message: string; tamperedTransactionId: string }>('/api/demo/simulate-tamper', {
-      method: 'POST',
-    });
+    return this.request<{ message: string; tamperedTransactionId: string }>(
+      '/api/demo/simulate-tamper',
+      {
+        method: 'POST',
+      }
+    );
   }
 
   async resetTamper() {
@@ -495,10 +605,13 @@ class ApiClient {
   }
 
   async triggerTamperTest(transactionId: string, fakeAmount: number) {
-    return this.request<{ message: string; transactionId: string; tamperedAmount: number }>('/api/blockchain/tamper-test', {
-      method: 'POST',
-      body: JSON.stringify({ transactionId, fakeAmount }),
-    });
+    return this.request<{ message: string; transactionId: string; tamperedAmount: number }>(
+      '/api/blockchain/tamper-test',
+      {
+        method: 'POST',
+        body: JSON.stringify({ transactionId, fakeAmount }),
+      }
+    );
   }
 
   async getPrivacy() {
@@ -513,16 +626,19 @@ class ApiClient {
   }
 
   async withdrawConsent(scopes: string[] = ['all']) {
-    return this.request<{ message: string; privacySettings: any }>('/api/privacy/consent/withdraw', {
-      method: 'POST',
-      body: JSON.stringify({ scopes }),
-    });
+    return this.request<{ message: string; privacySettings: any }>(
+      '/api/privacy/consent/withdraw',
+      {
+        method: 'POST',
+        body: JSON.stringify({ scopes }),
+      }
+    );
   }
 
   async getRetentionPolicy() {
-    return this.request<{ retentionPolicy: { retentionDays: number; minDays: number; maxDays: number } }>(
-      '/api/privacy/retention'
-    );
+    return this.request<{
+      retentionPolicy: { retentionDays: number; minDays: number; maxDays: number };
+    }>('/api/privacy/retention');
   }
 
   async updateRetentionPolicy(retentionDays: number) {
@@ -542,10 +658,12 @@ class ApiClient {
   }
 
   async requestExportTicket() {
-    return this.request<{ ticket: string; expiresAt: string; expiresInSeconds: number; downloadUrl: string }>(
-      '/api/privacy/export-ticket',
-      { method: 'POST' }
-    );
+    return this.request<{
+      ticket: string;
+      expiresAt: string;
+      expiresInSeconds: number;
+      downloadUrl: string;
+    }>('/api/privacy/export-ticket', { method: 'POST' });
   }
 
   async getSecurity() {
@@ -614,10 +732,13 @@ class ApiClient {
   }
 
   async updateSessionTimeout(timeoutMinutes: number) {
-    return this.request<{ message: string; timeoutMinutes: number }>('/api/security/session-timeout', {
-      method: 'PATCH',
-      body: JSON.stringify({ timeoutMinutes }),
-    });
+    return this.request<{ message: string; timeoutMinutes: number }>(
+      '/api/security/session-timeout',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ timeoutMinutes }),
+      }
+    );
   }
 
   async setupMfa() {
@@ -630,17 +751,23 @@ class ApiClient {
   }
 
   async verifyMfa(code: string) {
-    return this.request<{ success: boolean; mfaEnabled: boolean; message: string }>('/api/security/mfa/verify', {
-      method: 'POST',
-      body: JSON.stringify({ code }),
-    });
+    return this.request<{ success: boolean; mfaEnabled: boolean; message: string }>(
+      '/api/security/mfa/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      }
+    );
   }
 
   async disableMfa(password: string, mfaCode?: string) {
-    return this.request<{ success: boolean; mfaEnabled: boolean; message: string }>('/api/security/mfa/disable', {
-      method: 'POST',
-      body: JSON.stringify({ password, mfaCode }),
-    });
+    return this.request<{ success: boolean; mfaEnabled: boolean; message: string }>(
+      '/api/security/mfa/disable',
+      {
+        method: 'POST',
+        body: JSON.stringify({ password, mfaCode }),
+      }
+    );
   }
 
   async regenerateRecoveryCodes(password: string, mfaCode: string) {
@@ -677,10 +804,13 @@ class ApiClient {
   }
 
   async restoreBackup(backupContainer: any, confirmOverwrite: boolean = true) {
-    return this.request<{ message: string; restoredTransactionsCount: number }>('/api/security/backup/restore', {
-      method: 'POST',
-      body: JSON.stringify({ backupContainer, confirmOverwrite }),
-    });
+    return this.request<{ message: string; restoredTransactionsCount: number }>(
+      '/api/security/backup/restore',
+      {
+        method: 'POST',
+        body: JSON.stringify({ backupContainer, confirmOverwrite }),
+      }
+    );
   }
 
   async verifyBlock(blockNumber: number) {
@@ -825,9 +955,12 @@ class ApiClient {
   }
 
   async getAccountTransactions(id: string) {
-    return this.request<{ transactions: any[]; count: number; reconciliation?: any; history?: any[] }>(
-      `/api/accounts/${id}/transactions`
-    );
+    return this.request<{
+      transactions: any[];
+      count: number;
+      reconciliation?: any;
+      history?: any[];
+    }>(`/api/accounts/${id}/transactions`);
   }
 
   async getSandboxProviders() {
@@ -845,14 +978,20 @@ class ApiClient {
     return this.request<any>(`/api/sandbox/sync/${providerId}`);
   }
 
-  async importSandboxTransactions(data: { accountId?: string; accountName?: string; transactions: any[] }) {
-    return this.request<{ message: string; importedCount: number; transactions: any[]; isSyntheticDemo: boolean }>(
-      '/api/sandbox/import',
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }
-    );
+  async importSandboxTransactions(data: {
+    accountId?: string;
+    accountName?: string;
+    transactions: any[];
+  }) {
+    return this.request<{
+      message: string;
+      importedCount: number;
+      transactions: any[];
+      isSyntheticDemo: boolean;
+    }>('/api/sandbox/import', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   }
 
   async previewCSV(data: { csvContent: string; customMapping?: any }) {
@@ -863,20 +1002,35 @@ class ApiClient {
   }
 
   async confirmCSVImport(data: { accountId?: string; rows: any[] }) {
-    return this.request<{ message: string; importedCount: number; transactions: any[] }>('/api/import/csv-confirm', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request<{ message: string; importedCount: number; transactions: any[] }>(
+      '/api/import/csv-confirm',
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    );
   }
 
   async getReceipts() {
     return this.request<{
       receipts: any[];
-      summary: { totalReceipts: number; needsReviewCount: number; linkedCount: number; unlinkedCount: number };
+      summary: {
+        totalReceipts: number;
+        needsReviewCount: number;
+        linkedCount: number;
+        unlinkedCount: number;
+      };
     }>('/api/receipts');
   }
 
-  async uploadReceipt(data: { imageBase64?: string; text?: string; mimeType?: string; manualMerchant?: string; manualAmount?: number; manualCategory?: string }) {
+  async uploadReceipt(data: {
+    imageBase64?: string;
+    text?: string;
+    mimeType?: string;
+    manualMerchant?: string;
+    manualAmount?: number;
+    manualCategory?: string;
+  }) {
     return this.request<{ message: string; receipt: any; needsReview: boolean }>('/api/receipts', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -894,11 +1048,22 @@ class ApiClient {
     });
   }
 
-  async linkReceipt(id: string, data: { transactionId?: string; createNewTransaction?: boolean; accountId?: string; paymentMethod?: string }) {
-    return this.request<{ message: string; receipt: any; transaction: any }>(`/api/receipts/${id}/link`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+  async linkReceipt(
+    id: string,
+    data: {
+      transactionId?: string;
+      createNewTransaction?: boolean;
+      accountId?: string;
+      paymentMethod?: string;
+    }
+  ) {
+    return this.request<{ message: string; receipt: any; transaction: any }>(
+      `/api/receipts/${id}/link`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    );
   }
 
   async unlinkReceipt(id: string) {
@@ -922,7 +1087,13 @@ class ApiClient {
   async getBills() {
     return this.request<{
       bills: any[];
-      summary: { totalBills: number; upcomingAmount: number; overdueCount: number; dueSoonCount: number; paidCount: number };
+      summary: {
+        totalBills: number;
+        upcomingAmount: number;
+        overdueCount: number;
+        dueSoonCount: number;
+        paidCount: number;
+      };
     }>('/api/bills');
   }
 
@@ -940,7 +1111,10 @@ class ApiClient {
     });
   }
 
-  async payBill(id: string, data: { recordTransaction?: boolean; accountId?: string; paymentMethod?: string } = {}) {
+  async payBill(
+    id: string,
+    data: { recordTransaction?: boolean; accountId?: string; paymentMethod?: string } = {}
+  ) {
     return this.request<{ message: string; bill: any; transaction?: any }>(`/api/bills/${id}/pay`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -1024,11 +1198,17 @@ class ApiClient {
     });
   }
 
-  async recordLoanPayment(id: string, data: { paymentAmount?: number; accountId?: string; paymentMethod?: string; notes?: string }) {
-    return this.request<{ message: string; loan: any; transaction: any }>(`/api/loans/${id}/payment`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+  async recordLoanPayment(
+    id: string,
+    data: { paymentAmount?: number; accountId?: string; paymentMethod?: string; notes?: string }
+  ) {
+    return this.request<{ message: string; loan: any; transaction: any }>(
+      `/api/loans/${id}/payment`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    );
   }
 
   async deleteLoan(id: string) {
@@ -1049,7 +1229,7 @@ class ApiClient {
       try {
         const err = await res.json();
         if (err.error) errMessage = err.error;
-      } catch { }
+      } catch {}
       throw new Error(errMessage);
     }
     const blob = await res.blob();
@@ -1083,7 +1263,11 @@ class ApiClient {
     });
   }
 
-  async reviewKyc(data: { decision: 'APPROVE' | 'REJECT'; reviewerNotes?: string; rejectionReason?: string }) {
+  async reviewKyc(data: {
+    decision: 'APPROVE' | 'REJECT';
+    reviewerNotes?: string;
+    rejectionReason?: string;
+  }) {
     return this.request<{ message: string; status: string; kyc: any }>('/api/kyc/review', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -1097,7 +1281,12 @@ class ApiClient {
   }
 
   async getHealth() {
-    return this.request<{ status: string; environment: string; database: string; timestamp: string }>('/api/health');
+    return this.request<{
+      status: string;
+      environment: string;
+      database: string;
+      timestamp: string;
+    }>('/api/health');
   }
 
   async getExchangeRates(base: string = 'USD') {
@@ -1128,4 +1317,3 @@ class ApiClient {
 }
 
 export const api = new ApiClient();
-

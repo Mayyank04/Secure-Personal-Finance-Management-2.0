@@ -57,6 +57,20 @@ async function loadAuthoritativeAccountTransactions(
           notes: r.notes ? String(r.notes) : undefined,
           isRecurring: Boolean(r.is_recurring),
           aiConfidence: Number(r.ai_confidence ?? 0),
+          transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : undefined,
+          transferDirection: r.transfer_direction
+            ? (String(r.transfer_direction) as 'OUT' | 'IN')
+            : undefined,
+          counterpartyAccountId: r.counterparty_account_id
+            ? String(r.counterparty_account_id)
+            : undefined,
+          adjustmentDirection: r.adjustment_direction
+            ? (String(r.adjustment_direction) as 'CREDIT' | 'DEBIT')
+            : undefined,
+          reversedTransactionId: r.reversed_transaction_id
+            ? String(r.reversed_transaction_id)
+            : undefined,
+          isReversed: Boolean(r.is_reversed),
           blockchainHash: String(r.blockchain_hash || ''),
           blockNumber: Number(r.block_number ?? 0),
           blockchainVerified: Boolean(r.blockchain_verified),

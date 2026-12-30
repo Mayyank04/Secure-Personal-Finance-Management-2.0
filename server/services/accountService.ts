@@ -1,4 +1,9 @@
-import { toMinorUnits, fromMinorUnits, normalizeCurrency } from '../core/money.js';
+import {
+  toMinorUnits,
+  fromMinorUnits,
+  normalizeCurrency,
+  computeTransactionBalanceDelta,
+} from '../core/money.js';
 import type { AccountType, FinancialAccount, Loan, Transaction } from '../types.js';
 
 export const VALID_ACCOUNT_TYPES: ReadonlyArray<AccountType> = [
@@ -130,20 +135,14 @@ export function computeAccountReconciliation(
   ];
 
   for (const tx of sortedTxs) {
-    const amtMinor = toMinorUnits(Math.abs(tx.amount || 0));
     const txType = String(tx.type || 'EXPENSE').toUpperCase();
-    let deltaMinor = 0;
-    if (txType === 'INCOME' || txType === 'REFUND') {
-      deltaMinor = amtMinor;
-      totalInflowsMinor += amtMinor;
-    } else if (txType === 'EXPENSE') {
-      deltaMinor = -amtMinor;
-      totalOutflowsMinor += amtMinor;
-    } else if (txType === 'ADJUSTMENT') {
-      deltaMinor = toMinorUnits(tx.amount || 0);
-      if (deltaMinor >= 0) totalInflowsMinor += deltaMinor;
-      else totalOutflowsMinor += Math.abs(deltaMinor);
-    }
+    const signedDelta = computeTransactionBalanceDelta(txType, Math.abs(tx.amount || 0), {
+      transferDirection: tx.transferDirection,
+      adjustmentDirection: tx.adjustmentDirection,
+    });
+    const deltaMinor = toMinorUnits(signedDelta);
+    if (deltaMinor >= 0) totalInflowsMinor += deltaMinor;
+    else totalOutflowsMinor += Math.abs(deltaMinor);
     runningMinor += deltaMinor;
 
     history.push({
@@ -154,7 +153,7 @@ export function computeAccountReconciliation(
       type:
         txType === 'INCOME' || txType === 'REFUND'
           ? 'INCOME'
-          : txType === 'ADJUSTMENT'
+          : txType === 'ADJUSTMENT' || txType === 'TRANSFER'
             ? 'ADJUSTMENT'
             : 'EXPENSE',
       transactionId: tx.id,

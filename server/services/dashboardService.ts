@@ -397,19 +397,31 @@ export function computeDashboardOverview(input: DashboardComputationInput) {
     return d >= window.startDate && d <= window.endDate;
   });
 
-  // Exact minor-unit income & expense sums
+  // Exact minor-unit income & expense sums (TRANSFER & ADJUSTMENT strictly excluded from income/expense!)
+  // REFUND nets against expenses commutatively (clamped AFTER summing all entries so chronological sort order never drops a refund).
   let periodIncomeMinor = 0;
-  let periodExpensesMinor = 0;
-  const categoryMinorMap = new Map<string, number>();
+  let periodExpensesRawMinor = 0;
+  let periodRefundsMinor = 0;
+  const categoryNetMinorMap = new Map<string, number>();
 
   for (const tx of periodTxs) {
     const amtMinor = toMinorUnits(Math.abs(tx.amount || 0));
-    if (tx.type === 'INCOME') {
+    const txType = String(tx.type || 'EXPENSE').toUpperCase();
+    if (txType === 'INCOME') {
       periodIncomeMinor += amtMinor;
-    } else if (tx.type === 'EXPENSE') {
-      periodExpensesMinor += amtMinor;
-      categoryMinorMap.set(tx.category, (categoryMinorMap.get(tx.category) || 0) + amtMinor);
+    } else if (txType === 'EXPENSE') {
+      periodExpensesRawMinor += amtMinor;
+      categoryNetMinorMap.set(tx.category, (categoryNetMinorMap.get(tx.category) || 0) + amtMinor);
+    } else if (txType === 'REFUND') {
+      periodRefundsMinor += amtMinor;
+      categoryNetMinorMap.set(tx.category, (categoryNetMinorMap.get(tx.category) || 0) - amtMinor);
     }
+  }
+
+  const periodExpensesMinor = Math.max(0, periodExpensesRawMinor - periodRefundsMinor);
+  const categoryMinorMap = new Map<string, number>();
+  for (const [cat, signedMinor] of categoryNetMinorMap.entries()) {
+    if (signedMinor > 0) categoryMinorMap.set(cat, signedMinor);
   }
 
   const periodIncome = fromMinorUnits(periodIncomeMinor);
@@ -436,13 +448,17 @@ export function computeDashboardOverview(input: DashboardComputationInput) {
   const monthKeys = getTrailingMonthKeys(window.focusMonth, 6);
   const monthlyComparison = monthKeys.map((monthKey) => {
     let incMinor = 0;
-    let expMinor = 0;
+    let expRawMinor = 0;
+    let refMinor = 0;
     for (const tx of accountScopedTxs) {
       if (!String(tx.date || '').startsWith(monthKey)) continue;
       const amtMinor = toMinorUnits(Math.abs(tx.amount || 0));
-      if (tx.type === 'INCOME') incMinor += amtMinor;
-      else if (tx.type === 'EXPENSE') expMinor += amtMinor;
+      const txType = String(tx.type || 'EXPENSE').toUpperCase();
+      if (txType === 'INCOME') incMinor += amtMinor;
+      else if (txType === 'EXPENSE') expRawMinor += amtMinor;
+      else if (txType === 'REFUND') refMinor += amtMinor;
     }
+    const expMinor = Math.max(0, expRawMinor - refMinor);
     return {
       monthKey,
       month: formatMonthLabel(monthKey),
@@ -462,27 +478,35 @@ export function computeDashboardOverview(input: DashboardComputationInput) {
   const effectiveStartDt = totalSpanDays > 31 ? shiftDateDays(endDt, -30) : startDt;
   const effectiveDays = Math.min(31, totalSpanDays);
 
-  const dailyBuckets = new Map<string, { expMinor: number; incMinor: number }>();
+  const dailyBuckets = new Map<
+    string,
+    { expRawMinor: number; refMinor: number; incMinor: number }
+  >();
   for (let i = 0; i < effectiveDays; i++) {
     const key = formatIsoDate(shiftDateDays(effectiveStartDt, i));
-    dailyBuckets.set(key, { expMinor: 0, incMinor: 0 });
+    dailyBuckets.set(key, { expRawMinor: 0, refMinor: 0, incMinor: 0 });
   }
   for (const tx of periodTxs) {
     const dKey = String(tx.date || '').slice(0, 10);
     const bucket = dailyBuckets.get(dKey);
     if (!bucket) continue;
     const amtMinor = toMinorUnits(Math.abs(tx.amount || 0));
-    if (tx.type === 'EXPENSE') bucket.expMinor += amtMinor;
-    else if (tx.type === 'INCOME') bucket.incMinor += amtMinor;
+    const txType = String(tx.type || 'EXPENSE').toUpperCase();
+    if (txType === 'EXPENSE') bucket.expRawMinor += amtMinor;
+    else if (txType === 'REFUND') bucket.refMinor += amtMinor;
+    else if (txType === 'INCOME') bucket.incMinor += amtMinor;
   }
 
-  const spendingTrend = Array.from(dailyBuckets.entries()).map(([fullDate, b]) => ({
-    date: fullDate.slice(5),
-    fullDate,
-    amount: fromMinorUnits(b.expMinor),
-    income: fromMinorUnits(b.incMinor),
-    net: fromMinorUnits(b.incMinor - b.expMinor),
-  }));
+  const spendingTrend = Array.from(dailyBuckets.entries()).map(([fullDate, b]) => {
+    const expMinor = Math.max(0, b.expRawMinor - b.refMinor);
+    return {
+      date: fullDate.slice(5),
+      fullDate,
+      amount: fromMinorUnits(expMinor),
+      income: fromMinorUnits(b.incMinor),
+      net: fromMinorUnits(b.incMinor - expMinor),
+    };
+  });
 
   // Budget reconciliation (ZERO fabricated fallback budgets!)
   const matchedBudget =
@@ -962,6 +986,20 @@ export async function buildAuthoritativeDashboard(
         notes: r.notes ? String(r.notes) : undefined,
         isRecurring: Boolean(r.is_recurring),
         aiConfidence: Number(r.ai_confidence ?? 0),
+        transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : undefined,
+        transferDirection: r.transfer_direction
+          ? (String(r.transfer_direction) as 'OUT' | 'IN')
+          : undefined,
+        counterpartyAccountId: r.counterparty_account_id
+          ? String(r.counterparty_account_id)
+          : undefined,
+        adjustmentDirection: r.adjustment_direction
+          ? (String(r.adjustment_direction) as 'CREDIT' | 'DEBIT')
+          : undefined,
+        reversedTransactionId: r.reversed_transaction_id
+          ? String(r.reversed_transaction_id)
+          : undefined,
+        isReversed: Boolean(r.is_reversed),
         blockchainHash: String(r.blockchain_hash || ''),
         blockNumber: Number(r.block_number ?? 0),
         blockchainVerified: Boolean(r.blockchain_verified),

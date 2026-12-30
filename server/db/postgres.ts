@@ -98,9 +98,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
         .replace(/\?$/, '');
     }
 
-    const useSsl =
-      this.connectionString.includes('sslmode=require') ||
-      !isLocalhost;
+    const useSsl = this.connectionString.includes('sslmode=require') || !isLocalhost;
 
     const isVercel = Boolean(process.env.VERCEL);
     this.pool = new Pool({
@@ -133,7 +131,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
     }
 
     if (!client) {
-      throw lastErr || new Error('[PostgresAdapter] Failed to establish connection to PostgreSQL pool.');
+      throw (
+        lastErr || new Error('[PostgresAdapter] Failed to establish connection to PostgreSQL pool.')
+      );
     }
 
     try {
@@ -142,11 +142,12 @@ export class PostgresAdapter implements IDatabaseAdapter {
       const { currentVersion } = await runPostgresMigrations(client);
       this.latestMigrationVersion = currentVersion;
       this.initialized = true;
-      console.log(`[PostgresAdapter] Connected to PostgreSQL (Migration version: ${currentVersion})`);
+      console.log(
+        `[PostgresAdapter] Connected to PostgreSQL (Migration version: ${currentVersion})`
+      );
     } finally {
       client.release();
     }
-
   }
 
   public async close(): Promise<void> {
@@ -334,6 +335,12 @@ export class PostgresAdapter implements IDatabaseAdapter {
         r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
       aiPredictedCategory: r.ai_predicted_category || r.category,
       userCorrected: Boolean(r.user_corrected),
+      transferGroupId: r.transfer_group_id || undefined,
+      transferDirection: r.transfer_direction || undefined,
+      counterpartyAccountId: r.counterparty_account_id || undefined,
+      adjustmentDirection: r.adjustment_direction || undefined,
+      reversedTransactionId: r.reversed_transaction_id || undefined,
+      isReversed: Boolean(r.is_reversed),
       blockchainHash: r.blockchain_hash,
       blockNumber: Number(r.block_number),
       blockchainVerified: Boolean(r.blockchain_verified),
@@ -584,8 +591,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getAccountForUser(accountId: string, userId: string): Promise<FinancialAccount | null> {
-    const rows = await this.query(`SELECT * FROM accounts WHERE id = $1 AND user_id = $2`, [accountId, userId]);
+  public async getAccountForUser(
+    accountId: string,
+    userId: string
+  ): Promise<FinancialAccount | null> {
+    const rows = await this.query(`SELECT * FROM accounts WHERE id = $1 AND user_id = $2`, [
+      accountId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -607,8 +620,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
     };
   }
 
-  public async getTransactionForUser(transactionId: string, userId: string): Promise<Transaction | null> {
-    const rows = await this.query(`SELECT * FROM transactions WHERE id = $1 AND user_id = $2`, [transactionId, userId]);
+  public async getTransactionForUser(
+    transactionId: string,
+    userId: string
+  ): Promise<Transaction | null> {
+    const rows = await this.query(`SELECT * FROM transactions WHERE id = $1 AND user_id = $2`, [
+      transactionId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -629,9 +648,16 @@ export class PostgresAdapter implements IDatabaseAdapter {
       notes: r.notes || undefined,
       isRecurring: Boolean(r.is_recurring),
       recurringFrequency: r.recurring_frequency || undefined,
-      aiConfidence: r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
+      aiConfidence:
+        r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
       aiPredictedCategory: r.ai_predicted_category || undefined,
       userCorrected: Boolean(r.user_corrected),
+      transferGroupId: r.transfer_group_id || undefined,
+      transferDirection: r.transfer_direction || undefined,
+      counterpartyAccountId: r.counterparty_account_id || undefined,
+      adjustmentDirection: r.adjustment_direction || undefined,
+      reversedTransactionId: r.reversed_transaction_id || undefined,
+      isReversed: Boolean(r.is_reversed),
       blockchainHash: r.blockchain_hash,
       blockNumber: Number(r.block_number),
       blockchainVerified: Boolean(r.blockchain_verified),
@@ -641,7 +667,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async getBillForUser(billId: string, userId: string): Promise<Bill | null> {
-    const rows = await this.query(`SELECT * FROM bills WHERE id = $1 AND user_id = $2`, [billId, userId]);
+    const rows = await this.query(`SELECT * FROM bills WHERE id = $1 AND user_id = $2`, [
+      billId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -664,7 +693,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async getGoalForUser(goalId: string, userId: string): Promise<SavingsGoal | null> {
-    const rows = await this.query(`SELECT * FROM goals WHERE id = $1 AND user_id = $2`, [goalId, userId]);
+    const rows = await this.query(`SELECT * FROM goals WHERE id = $1 AND user_id = $2`, [
+      goalId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -684,7 +716,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async getLoanForUser(loanId: string, userId: string): Promise<Loan | null> {
-    const rows = await this.query(`SELECT * FROM loans WHERE id = $1 AND user_id = $2`, [loanId, userId]);
+    const rows = await this.query(`SELECT * FROM loans WHERE id = $1 AND user_id = $2`, [
+      loanId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -708,8 +743,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
     };
   }
 
-  public async getSubscriptionForUser(subscriptionId: string, userId: string): Promise<Subscription | null> {
-    const rows = await this.query(`SELECT * FROM subscriptions WHERE id = $1 AND user_id = $2`, [subscriptionId, userId]);
+  public async getSubscriptionForUser(
+    subscriptionId: string,
+    userId: string
+  ): Promise<Subscription | null> {
+    const rows = await this.query(`SELECT * FROM subscriptions WHERE id = $1 AND user_id = $2`, [
+      subscriptionId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -736,7 +777,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async getReceiptForUser(receiptId: string, userId: string): Promise<ReceiptRecord | null> {
-    const rows = await this.query(`SELECT * FROM receipts WHERE id = $1 AND user_id = $2`, [receiptId, userId]);
+    const rows = await this.query(`SELECT * FROM receipts WHERE id = $1 AND user_id = $2`, [
+      receiptId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -762,7 +806,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async getBudgetForUser(budgetId: string, userId: string): Promise<Budget | null> {
-    const rows = await this.query(`SELECT * FROM budgets WHERE id = $1 AND user_id = $2;`, [budgetId, userId]);
+    const rows = await this.query(`SELECT * FROM budgets WHERE id = $1 AND user_id = $2;`, [
+      budgetId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -772,7 +819,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
       totalBudget: Number(r.total_budget),
       categoryBudgets: r.category_budgets_json ? JSON.parse(r.category_budgets_json) : {},
       rolloverEnabled: Boolean(r.rollover_enabled),
-      alertThresholds: r.alert_thresholds_json ? JSON.parse(r.alert_thresholds_json) : { normal: 70, high: 90, exceeded: 100 },
+      alertThresholds: r.alert_thresholds_json
+        ? JSON.parse(r.alert_thresholds_json)
+        : { normal: 70, high: 90, exceeded: 100 },
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -847,7 +896,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async updateAccount(acc: Partial<FinancialAccount> & { id: string; userId: string }): Promise<void> {
+  public async updateAccount(
+    acc: Partial<FinancialAccount> & { id: string; userId: string }
+  ): Promise<void> {
     const existing = await this.getAccountForUser(acc.id, acc.userId);
     if (!existing) throw new Error('Account not found');
     const merged = { ...existing, ...acc, updatedAt: new Date().toISOString() };
@@ -855,7 +906,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async getAccountTransactionsCount(accountId: string, userId: string): Promise<number> {
-    const rows = await this.query(`SELECT COUNT(*) as count FROM transactions WHERE account_id = $1 AND user_id = $2;`, [accountId, userId]);
+    const rows = await this.query(
+      `SELECT COUNT(*) as count FROM transactions WHERE account_id = $1 AND user_id = $2;`,
+      [accountId, userId]
+    );
     return Number(rows[0]?.count || 0);
   }
 
@@ -988,7 +1042,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async updateSubscription(s: Partial<Subscription> & { id: string; userId: string }): Promise<void> {
+  public async updateSubscription(
+    s: Partial<Subscription> & { id: string; userId: string }
+  ): Promise<void> {
     const existing = await this.getSubscriptionForUser(s.id, s.userId);
     if (!existing) throw new Error('Subscription not found');
     const merged = { ...existing, ...s, updatedAt: new Date().toISOString() };
@@ -1033,7 +1089,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
   public async saveKycRecord(k: KycRecord): Promise<void> {
     const encDob = k.dateOfBirth ? encryptSensitiveField(k.dateOfBirth) : null;
     const encAddress = k.address ? encryptSensitiveField(k.address) : null;
-    const encDocNum = k.documentNumber ? encryptSensitiveField(k.documentNumber) : encryptSensitiveField(k.maskedDocumentNumber);
+    const encDocNum = k.documentNumber
+      ? encryptSensitiveField(k.documentNumber)
+      : encryptSensitiveField(k.maskedDocumentNumber);
     const encOcr = k.ocrExtractedData
       ? encryptSensitiveField(JSON.stringify(k.ocrExtractedData))
       : null;
@@ -1073,7 +1131,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async updateKycRecord(k: Partial<KycRecord> & { id: string; userId: string }): Promise<void> {
+  public async updateKycRecord(
+    k: Partial<KycRecord> & { id: string; userId: string }
+  ): Promise<void> {
     const existing = await this.getKycRecordForUser(k.userId);
     if (!existing) throw new Error('KYC record not found');
     const merged = { ...existing, ...k, updatedAt: new Date().toISOString() };
@@ -1113,7 +1173,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
           throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
         }
         const accRow = accRows[0];
-        const delta = computeTransactionBalanceDelta(t.type, exactAmount);
+        const delta = computeTransactionBalanceDelta(t.type, exactAmount, {
+          transferDirection: t.transferDirection,
+          adjustmentDirection: t.adjustmentDirection,
+        });
         updatedBalance = addMoney(Number(accRow.current_balance), delta);
         updatedAvailableBalance = computeAvailableBalance(
           String(accRow.account_type),
@@ -1136,8 +1199,8 @@ export class PostgresAdapter implements IDatabaseAdapter {
       }
 
       await tx.execute(
-        `INSERT INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25);`,
+        `INSERT INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31);`,
         [
           t.id,
           t.userId,
@@ -1159,6 +1222,12 @@ export class PostgresAdapter implements IDatabaseAdapter {
           t.aiConfidence || 95,
           t.aiPredictedCategory || t.category,
           t.userCorrected ? 1 : 0,
+          t.transferGroupId || null,
+          t.transferDirection || null,
+          t.counterpartyAccountId || null,
+          t.adjustmentDirection || null,
+          t.reversedTransactionId || null,
+          t.isReversed ? 1 : 0,
           t.blockchainHash,
           t.blockNumber || 0,
           t.blockchainVerified ? 1 : 0,
@@ -1217,7 +1286,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
       t.amount = exactAmount;
 
       const existingRows = await tx.query(
-        `SELECT amount, type, account_id FROM transactions WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+        `SELECT amount, type, account_id, transfer_direction, adjustment_direction FROM transactions WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
         [t.id, t.userId]
       );
       if (existingRows.length === 0) {
@@ -1227,8 +1296,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
       const oldAccountId: string | null = prevTx.account_id || null;
       const newAccountId: string | null = t.accountId || data.account?.id || null;
 
-      const oldDelta = computeTransactionBalanceDelta(String(prevTx.type), Number(prevTx.amount));
-      const newDelta = computeTransactionBalanceDelta(t.type, exactAmount);
+      const oldDelta = computeTransactionBalanceDelta(String(prevTx.type), Number(prevTx.amount), {
+        transferDirection: prevTx.transfer_direction,
+        adjustmentDirection: prevTx.adjustment_direction,
+      });
+      const newDelta = computeTransactionBalanceDelta(t.type, exactAmount, {
+        transferDirection: t.transferDirection,
+        adjustmentDirection: t.adjustmentDirection,
+      });
 
       // Lock involved account rows in deterministic ascending order to avoid deadlocks
       const accountIdsToLock = Array.from(
@@ -1327,10 +1402,11 @@ export class PostgresAdapter implements IDatabaseAdapter {
       }
 
       await tx.execute(
-        `UPDATE transactions SET account_id = $1, date = $2, description = $3, clean_description = $4, amount = $5, type = $6, category = $7, payment_method = $8, merchant = $9, notes = $10, is_recurring = $11, recurring_frequency = $12, ai_confidence = $13, ai_predicted_category = $14, user_corrected = $15, blockchain_hash = $16, block_number = $17, blockchain_verified = $18, updated_at = $19
-         WHERE id = $20 AND user_id = $21;`,
+        `UPDATE transactions SET account_id = $1, receipt_id = $2, date = $3, description = $4, clean_description = $5, amount = $6, type = $7, category = $8, payment_method = $9, merchant = $10, notes = $11, is_recurring = $12, recurring_frequency = $13, ai_confidence = $14, ai_predicted_category = $15, user_corrected = $16, adjustment_direction = $17, blockchain_hash = $18, block_number = $19, blockchain_verified = $20, updated_at = $21
+         WHERE id = $22 AND user_id = $23;`,
         [
           newAccountId,
+          t.receiptId || null,
           t.date,
           t.description,
           t.cleanDescription || t.description,
@@ -1345,6 +1421,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
           t.aiConfidence || 95,
           t.aiPredictedCategory || t.category,
           t.userCorrected ? 1 : 0,
+          t.adjustmentDirection || null,
           t.blockchainHash,
           t.blockNumber || 0,
           t.blockchainVerified ? 1 : 0,
@@ -1392,56 +1469,101 @@ export class PostgresAdapter implements IDatabaseAdapter {
     account?: FinancialAccount;
     revertedBalance?: number;
     auditEvent?: AuditEvent;
-  }): Promise<{ success: boolean; revertedBalance?: number; revertedAvailableBalance?: number }> {
+  }): Promise<{
+    success: boolean;
+    revertedBalance?: number;
+    revertedAvailableBalance?: number;
+    deletedTransactionIds?: string[];
+    updatedAccounts?: Array<{
+      accountId: string;
+      currentBalance: number;
+      availableBalance: number;
+    }>;
+  }> {
     return this.withTransaction(async (tx) => {
       const txRows = await tx.query(
-        `SELECT amount, type, account_id FROM transactions WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+        `SELECT id, amount, type, account_id, transfer_group_id, transfer_direction, adjustment_direction
+         FROM transactions WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
         [data.transactionId, data.userId]
       );
       if (txRows.length === 0) {
         return { success: false };
       }
-      const existingTx = txRows[0];
-      const accountId: string | null = existingTx.account_id || data.account?.id || null;
 
+      const primaryTx = txRows[0];
+      const rowsToDelete = primaryTx.transfer_group_id
+        ? await tx.query(
+            `SELECT id, amount, type, account_id, transfer_group_id, transfer_direction, adjustment_direction
+             FROM transactions
+             WHERE transfer_group_id = $1 AND user_id = $2
+             ORDER BY id ASC
+             FOR UPDATE;`,
+            [primaryTx.transfer_group_id, data.userId]
+          )
+        : [primaryTx];
+
+      const accountIdsToLock = Array.from(
+        new Set(
+          rowsToDelete
+            .map((r) => (r.account_id ? String(r.account_id) : null))
+            .filter((id): id is string => Boolean(id))
+        )
+      ).sort();
+
+      const nowIso = new Date().toISOString();
+      const updatedAccounts: Array<{
+        accountId: string;
+        currentBalance: number;
+        availableBalance: number;
+      }> = [];
       let revertedBalance: number | undefined;
       let revertedAvailableBalance: number | undefined;
 
-      if (accountId) {
+      for (const accId of accountIdsToLock) {
         const accRows = await tx.query(
           `SELECT current_balance, account_type, credit_limit FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
-          [accountId, data.userId]
+          [accId, data.userId]
         );
-        if (accRows.length > 0) {
-          const accRow = accRows[0];
-          const appliedDelta = computeTransactionBalanceDelta(
-            String(existingTx.type),
-            Number(existingTx.amount)
-          );
-          revertedBalance = subtractMoney(Number(accRow.current_balance), appliedDelta);
-          revertedAvailableBalance = computeAvailableBalance(
-            String(accRow.account_type),
-            revertedBalance,
-            accRow.credit_limit !== null ? Number(accRow.credit_limit) : undefined
-          );
-          await tx.execute(
-            `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
-             WHERE id = $4 AND user_id = $5;`,
-            [
-              formatMoneyDecimal(revertedBalance),
-              formatMoneyDecimal(revertedAvailableBalance),
-              new Date().toISOString(),
-              accountId,
-              data.userId,
-            ]
-          );
+        if (accRows.length === 0) continue;
+        const accRow = accRows[0];
+        let nextBal = Number(accRow.current_balance);
+        for (const r of rowsToDelete) {
+          if (r.account_id !== accId) continue;
+          const appliedDelta = computeTransactionBalanceDelta(String(r.type), Number(r.amount), {
+            transferDirection: r.transfer_direction,
+            adjustmentDirection: r.adjustment_direction,
+          });
+          nextBal = subtractMoney(nextBal, appliedDelta);
+        }
+        const nextAvail = computeAvailableBalance(
+          String(accRow.account_type),
+          nextBal,
+          accRow.credit_limit !== null ? Number(accRow.credit_limit) : undefined
+        );
+        await tx.execute(
+          `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
+           WHERE id = $4 AND user_id = $5;`,
+          [formatMoneyDecimal(nextBal), formatMoneyDecimal(nextAvail), nowIso, accId, data.userId]
+        );
+        updatedAccounts.push({
+          accountId: accId,
+          currentBalance: nextBal,
+          availableBalance: nextAvail,
+        });
+        if (accId === primaryTx.account_id) {
+          revertedBalance = nextBal;
+          revertedAvailableBalance = nextAvail;
         }
       }
 
-      await tx.execute(`DELETE FROM transactions WHERE id = $1 AND user_id = $2;`, [
-        data.transactionId,
-        data.userId,
-      ]);
+      const deletedTransactionIds: string[] = [];
+      for (const r of rowsToDelete) {
+        await tx.execute(`DELETE FROM transactions WHERE id = $1 AND user_id = $2;`, [
+          r.id,
+          data.userId,
+        ]);
+        deletedTransactionIds.push(String(r.id));
+      }
 
       if (data.auditEvent) {
         const a = data.auditEvent;
@@ -1461,7 +1583,352 @@ export class PostgresAdapter implements IDatabaseAdapter {
         );
       }
 
-      return { success: true, revertedBalance, revertedAvailableBalance };
+      return {
+        success: true,
+        revertedBalance,
+        revertedAvailableBalance,
+        deletedTransactionIds,
+        updatedAccounts,
+      };
+    });
+  }
+
+  public async createTransferAtomic(data: {
+    userId: string;
+    fromAccountId: string;
+    toAccountId: string;
+    amount: number;
+    outgoingTransaction: Transaction;
+    incomingTransaction: Transaction;
+    auditEvent?: AuditEvent;
+    ledgerRecords?: BlockchainRecord[];
+  }): Promise<{
+    success: boolean;
+    outgoingTransaction: Transaction;
+    incomingTransaction: Transaction;
+    fromAccountBalance: number;
+    fromAccountAvailableBalance: number;
+    toAccountBalance: number;
+    toAccountAvailableBalance: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      if (data.fromAccountId === data.toAccountId) {
+        throw new Error('SAME_ACCOUNT_TRANSFER');
+      }
+      const exactAmount = roundMoney(data.amount, 'Transfer amount');
+      const sortedIds = [data.fromAccountId, data.toAccountId].sort();
+      const locked = new Map<
+        string,
+        {
+          currentBalance: number;
+          accountType: string;
+          creditLimit?: number;
+          currency: string;
+          status: string;
+        }
+      >();
+
+      for (const accId of sortedIds) {
+        const rows = await tx.query(
+          `SELECT id, current_balance, account_type, credit_limit, currency, status
+           FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+          [accId, data.userId]
+        );
+        if (rows.length === 0) {
+          throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        }
+        const row = rows[0];
+        if (String(row.status) === 'CLOSED') {
+          throw new Error('ACCOUNT_ARCHIVED');
+        }
+        locked.set(accId, {
+          currentBalance: Number(row.current_balance),
+          accountType: String(row.account_type),
+          creditLimit: row.credit_limit !== null ? Number(row.credit_limit) : undefined,
+          currency: String(row.currency || 'INR'),
+          status: String(row.status),
+        });
+      }
+
+      const fromAcc = locked.get(data.fromAccountId)!;
+      const toAcc = locked.get(data.toAccountId)!;
+      if (fromAcc.currency !== toAcc.currency) {
+        throw new Error('CURRENCY_MISMATCH');
+      }
+
+      const fromNewBal = subtractMoney(fromAcc.currentBalance, exactAmount);
+      const fromNewAvail = computeAvailableBalance(
+        fromAcc.accountType,
+        fromNewBal,
+        fromAcc.creditLimit
+      );
+      const toNewBal = addMoney(toAcc.currentBalance, exactAmount);
+      const toNewAvail = computeAvailableBalance(toAcc.accountType, toNewBal, toAcc.creditLimit);
+      const nowIso = new Date().toISOString();
+
+      await tx.execute(
+        `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
+         WHERE id = $4 AND user_id = $5;`,
+        [
+          formatMoneyDecimal(fromNewBal),
+          formatMoneyDecimal(fromNewAvail),
+          nowIso,
+          data.fromAccountId,
+          data.userId,
+        ]
+      );
+
+      await tx.execute(
+        `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
+         WHERE id = $4 AND user_id = $5;`,
+        [
+          formatMoneyDecimal(toNewBal),
+          formatMoneyDecimal(toNewAvail),
+          nowIso,
+          data.toAccountId,
+          data.userId,
+        ]
+      );
+
+      for (const leg of [data.outgoingTransaction, data.incomingTransaction]) {
+        leg.amount = exactAmount;
+        await tx.execute(
+          `INSERT INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31);`,
+          [
+            leg.id,
+            leg.userId,
+            leg.accountId || null,
+            leg.receiptId || null,
+            leg.billId || null,
+            leg.source || 'MANUAL',
+            leg.date,
+            leg.description,
+            leg.cleanDescription || leg.description,
+            formatMoneyDecimal(exactAmount),
+            leg.type,
+            leg.category,
+            leg.paymentMethod,
+            leg.merchant,
+            leg.notes || null,
+            0,
+            null,
+            100,
+            leg.category,
+            0,
+            leg.transferGroupId || null,
+            leg.transferDirection || null,
+            leg.counterpartyAccountId || null,
+            null,
+            leg.reversedTransactionId || null,
+            0,
+            leg.blockchainHash,
+            leg.blockNumber || 0,
+            leg.blockchainVerified ? 1 : 0,
+            leg.createdAt,
+            leg.updatedAt,
+          ]
+        );
+      }
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8);`,
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
+        );
+      }
+
+      if (data.ledgerRecords) {
+        for (const rec of data.ledgerRecords) {
+          await tx.saveBlockchainRecord(rec);
+        }
+      }
+
+      return {
+        success: true,
+        outgoingTransaction: data.outgoingTransaction,
+        incomingTransaction: data.incomingTransaction,
+        fromAccountBalance: fromNewBal,
+        fromAccountAvailableBalance: fromNewAvail,
+        toAccountBalance: toNewBal,
+        toAccountAvailableBalance: toNewAvail,
+      };
+    });
+  }
+
+  public async reverseTransactionAtomic(data: {
+    userId: string;
+    originalTransactionIds: string[];
+    reversalTransactions: Transaction[];
+    auditEvent?: AuditEvent;
+    ledgerRecords?: BlockchainRecord[];
+  }): Promise<{
+    success: boolean;
+    reversalTransactions: Transaction[];
+    updatedAccounts: Array<{
+      accountId: string;
+      currentBalance: number;
+      availableBalance: number;
+    }>;
+  }> {
+    return this.withTransaction(async (tx) => {
+      const sortedOrigIds = [...data.originalTransactionIds].sort();
+      for (const origId of sortedOrigIds) {
+        const origRows = await tx.query(
+          `SELECT id, is_reversed FROM transactions WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+          [origId, data.userId]
+        );
+        if (origRows.length === 0) {
+          throw new Error('TRANSACTION_NOT_FOUND');
+        }
+        if (Number(origRows[0].is_reversed) === 1) {
+          throw new Error('ALREADY_REVERSED');
+        }
+      }
+
+      const accountIdsToLock = Array.from(
+        new Set(
+          data.reversalTransactions
+            .map((t) => t.accountId)
+            .filter((id): id is string => Boolean(id))
+        )
+      ).sort();
+
+      const nowIso = new Date().toISOString();
+      const updatedAccounts: Array<{
+        accountId: string;
+        currentBalance: number;
+        availableBalance: number;
+      }> = [];
+
+      for (const accId of accountIdsToLock) {
+        const accRows = await tx.query(
+          `SELECT current_balance, account_type, credit_limit, status
+           FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+          [accId, data.userId]
+        );
+        if (accRows.length === 0) {
+          throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        }
+        if (String(accRows[0].status) === 'CLOSED') {
+          throw new Error('ACCOUNT_ARCHIVED');
+        }
+        let nextBal = Number(accRows[0].current_balance);
+        for (const revTx of data.reversalTransactions) {
+          if (revTx.accountId !== accId) continue;
+          const exactAmount = roundMoney(revTx.amount, 'Reversal amount');
+          const delta = computeTransactionBalanceDelta(revTx.type, exactAmount, {
+            transferDirection: revTx.transferDirection,
+            adjustmentDirection: revTx.adjustmentDirection,
+          });
+          nextBal = addMoney(nextBal, delta);
+        }
+        const nextAvail = computeAvailableBalance(
+          String(accRows[0].account_type),
+          nextBal,
+          accRows[0].credit_limit !== null ? Number(accRows[0].credit_limit) : undefined
+        );
+        await tx.execute(
+          `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
+           WHERE id = $4 AND user_id = $5;`,
+          [formatMoneyDecimal(nextBal), formatMoneyDecimal(nextAvail), nowIso, accId, data.userId]
+        );
+        updatedAccounts.push({
+          accountId: accId,
+          currentBalance: nextBal,
+          availableBalance: nextAvail,
+        });
+      }
+
+      for (const origId of sortedOrigIds) {
+        await tx.execute(
+          `UPDATE transactions SET is_reversed = 1, updated_at = $1 WHERE id = $2 AND user_id = $3;`,
+          [nowIso, origId, data.userId]
+        );
+      }
+
+      for (const revTx of data.reversalTransactions) {
+        const exactAmount = roundMoney(revTx.amount, 'Reversal amount');
+        revTx.amount = exactAmount;
+        await tx.execute(
+          `INSERT INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31);`,
+          [
+            revTx.id,
+            revTx.userId,
+            revTx.accountId || null,
+            null,
+            null,
+            'MANUAL',
+            revTx.date,
+            revTx.description,
+            revTx.cleanDescription || revTx.description,
+            formatMoneyDecimal(exactAmount),
+            revTx.type,
+            revTx.category,
+            revTx.paymentMethod,
+            revTx.merchant,
+            revTx.notes || null,
+            0,
+            null,
+            100,
+            revTx.category,
+            0,
+            revTx.transferGroupId || null,
+            revTx.transferDirection || null,
+            revTx.counterpartyAccountId || null,
+            revTx.adjustmentDirection || null,
+            revTx.reversedTransactionId || null,
+            0,
+            revTx.blockchainHash,
+            revTx.blockNumber || 0,
+            revTx.blockchainVerified ? 1 : 0,
+            revTx.createdAt,
+            revTx.updatedAt,
+          ]
+        );
+      }
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8);`,
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
+        );
+      }
+
+      if (data.ledgerRecords) {
+        for (const rec of data.ledgerRecords) {
+          await tx.saveBlockchainRecord(rec);
+        }
+      }
+
+      return {
+        success: true,
+        reversalTransactions: data.reversalTransactions,
+        updatedAccounts,
+      };
     });
   }
 
@@ -1874,7 +2341,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
     if (!token) return true;
     const hashed = hashOpaqueToken(token);
     try {
-      const rows = await this.query(`SELECT token FROM revoked_tokens WHERE token = $1 LIMIT 1;`, [hashed]);
+      const rows = await this.query(`SELECT token FROM revoked_tokens WHERE token = $1 LIMIT 1;`, [
+        hashed,
+      ]);
       return rows.length > 0;
     } catch {
       return false;
@@ -1896,7 +2365,11 @@ export class PostgresAdapter implements IDatabaseAdapter {
     }
   }
 
-  public async saveEmailVerificationToken(token: string, userId: string, expiresAt: number): Promise<void> {
+  public async saveEmailVerificationToken(
+    token: string,
+    userId: string,
+    expiresAt: number
+  ): Promise<void> {
     const hashed = hashOpaqueToken(token);
     await this.execute(
       `INSERT INTO email_verification_tokens (token, user_id, expires_at, used, created_at)
@@ -1906,9 +2379,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getEmailVerificationToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
+  public async getEmailVerificationToken(
+    token: string
+  ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
     const hashed = hashOpaqueToken(token);
-    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM email_verification_tokens WHERE token = $1 LIMIT 1;`, [hashed]);
+    const rows = await this.query(
+      `SELECT token, user_id, expires_at, used FROM email_verification_tokens WHERE token = $1 LIMIT 1;`,
+      [hashed]
+    );
     if (rows.length === 0) return null;
     return {
       token: rows[0].token,
@@ -1923,7 +2401,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
     await this.execute(`UPDATE email_verification_tokens SET used = 1 WHERE token = $1;`, [hashed]);
   }
 
-  public async consumeEmailVerificationTokenAtomic(token: string): Promise<{ userId: string } | null> {
+  public async consumeEmailVerificationTokenAtomic(
+    token: string
+  ): Promise<{ userId: string } | null> {
     const hashed = hashOpaqueToken(token);
     const now = Date.now();
     const rows = await this.query(
@@ -1937,7 +2417,11 @@ export class PostgresAdapter implements IDatabaseAdapter {
     return { userId: String(rows[0].user_id) };
   }
 
-  public async savePasswordResetToken(token: string, userId: string, expiresAt: number): Promise<void> {
+  public async savePasswordResetToken(
+    token: string,
+    userId: string,
+    expiresAt: number
+  ): Promise<void> {
     const hashed = hashOpaqueToken(token);
     await this.execute(
       `INSERT INTO password_reset_tokens (token, user_id, expires_at, used, created_at)
@@ -1947,9 +2431,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getPasswordResetToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
+  public async getPasswordResetToken(
+    token: string
+  ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
     const hashed = hashOpaqueToken(token);
-    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM password_reset_tokens WHERE token = $1 LIMIT 1;`, [hashed]);
+    const rows = await this.query(
+      `SELECT token, user_id, expires_at, used FROM password_reset_tokens WHERE token = $1 LIMIT 1;`,
+      [hashed]
+    );
     if (rows.length === 0) return null;
     return {
       token: rows[0].token,
@@ -1978,7 +2467,11 @@ export class PostgresAdapter implements IDatabaseAdapter {
     return { userId: String(rows[0].user_id) };
   }
 
-  public async saveMfaChallengeTicket(ticket: string, userId: string, expiresAt: number): Promise<void> {
+  public async saveMfaChallengeTicket(
+    ticket: string,
+    userId: string,
+    expiresAt: number
+  ): Promise<void> {
     const hashed = hashOpaqueToken(ticket);
     await this.execute(
       `INSERT INTO mfa_challenge_tickets (ticket, user_id, expires_at, created_at)
@@ -1988,9 +2481,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getMfaChallengeTicket(ticket: string): Promise<{ ticket: string; userId: string; expiresAt: number } | null> {
+  public async getMfaChallengeTicket(
+    ticket: string
+  ): Promise<{ ticket: string; userId: string; expiresAt: number } | null> {
     const hashed = hashOpaqueToken(ticket);
-    const rows = await this.query(`SELECT ticket, user_id, expires_at FROM mfa_challenge_tickets WHERE ticket = $1 LIMIT 1;`, [hashed]);
+    const rows = await this.query(
+      `SELECT ticket, user_id, expires_at FROM mfa_challenge_tickets WHERE ticket = $1 LIMIT 1;`,
+      [hashed]
+    );
     if (rows.length === 0) return null;
     return {
       ticket: rows[0].ticket,
@@ -2053,7 +2551,11 @@ export class PostgresAdapter implements IDatabaseAdapter {
     });
   }
 
-  public async checkRateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+  public async checkRateLimit(
+    key: string,
+    limit: number,
+    windowMs: number
+  ): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
     const now = Date.now();
     const nextResetAt = now + windowMs;
     try {
@@ -2090,7 +2592,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
       role: row.role || 'USER',
       mfaEnabled: Boolean(row.mfa_enabled),
       mfaSecret: row.mfa_secret || undefined,
-      mfaRecoveryCodes: row.mfa_recovery_codes_json ? JSON.parse(row.mfa_recovery_codes_json) : undefined,
+      mfaRecoveryCodes: row.mfa_recovery_codes_json
+        ? JSON.parse(row.mfa_recovery_codes_json)
+        : undefined,
       pendingMfaSecret: row.pending_mfa_secret || undefined,
       pendingMfaRecoveryCodes: row.pending_mfa_recovery_codes_json
         ? JSON.parse(row.pending_mfa_recovery_codes_json)
@@ -2122,7 +2626,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
   public async getUserByEmail(email: string): Promise<User | null> {
     if (!email) return null;
-    const rows = await this.query(`SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1;`, [email.trim()]);
+    const rows = await this.query(`SELECT * FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1;`, [
+      email.trim(),
+    ]);
     if (rows.length === 0) return null;
     return this.mapUserRow(rows[0]);
   }
@@ -2191,7 +2697,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
       budgetThresholds: row.budget_thresholds_json
         ? JSON.parse(row.budget_thresholds_json)
         : { normalWarning: 70, highWarning: 90, critical: 100 },
-      privacySettings: row.privacy_settings_json ? JSON.parse(row.privacy_settings_json) : undefined,
+      privacySettings: row.privacy_settings_json
+        ? JSON.parse(row.privacy_settings_json)
+        : undefined,
       retentionDays: row.retention_days ? Number(row.retention_days) : 365,
       consentUpdatedAt: row.consent_updated_at || undefined,
       onboardingCompleted: Boolean(row.onboarding_completed),
@@ -2214,7 +2722,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
         profile.preferredCurrency || 'INR',
         profile.monthlyIncomeRange || null,
         JSON.stringify(profile.majorCategories || []),
-        JSON.stringify(profile.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 }),
+        JSON.stringify(
+          profile.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 }
+        ),
         profile.privacySettings ? JSON.stringify(profile.privacySettings) : null,
         profile.retentionDays ?? 365,
         profile.consentUpdatedAt || null,
@@ -2233,16 +2743,19 @@ export class PostgresAdapter implements IDatabaseAdapter {
           ? profile.monthlyIncomeRange
           : existing?.monthlyIncomeRange || '₹50,000 - ₹100,000',
       majorCategories: profile.majorCategories || existing?.majorCategories || [],
-      budgetThresholds: profile.budgetThresholds || existing?.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 },
-      privacySettings:
-        profile.privacySettings ||
+      budgetThresholds: profile.budgetThresholds ||
+        existing?.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 },
+      privacySettings: profile.privacySettings ||
         existing?.privacySettings || {
           aiPersonalizationConsent: true,
           dataSharingConsent: false,
           analyticsPermission: true,
           blockchainAuditConsent: true,
         },
-      onboardingCompleted: profile.onboardingCompleted !== undefined ? profile.onboardingCompleted : (existing?.onboardingCompleted ?? false),
+      onboardingCompleted:
+        profile.onboardingCompleted !== undefined
+          ? profile.onboardingCompleted
+          : (existing?.onboardingCompleted ?? false),
     };
     await this.createProfile(merged);
   }
@@ -2316,7 +2829,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async updateSessionActivity(sessionId: string, lastActiveAt: string): Promise<void> {
-    await this.execute(`UPDATE sessions SET last_active_at = $1 WHERE id = $2;`, [lastActiveAt, sessionId]);
+    await this.execute(`UPDATE sessions SET last_active_at = $1 WHERE id = $2;`, [
+      lastActiveAt,
+      sessionId,
+    ]);
   }
 
   public async revokeSessionByIdForUser(
@@ -2459,8 +2975,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
     await this.execute(`DELETE FROM notifications WHERE id = $1;`, [id]);
   }
 
-  public async deleteUserAccountPermanently(userId: string): Promise<{ success: boolean; deletedEntitiesCount: number }> {
-    return this.withTransaction(async tx => {
+  public async deleteUserAccountPermanently(
+    userId: string
+  ): Promise<{ success: boolean; deletedEntitiesCount: number }> {
+    return this.withTransaction(async (tx) => {
       let deleted = 0;
       deleted += await tx.execute(`DELETE FROM transactions WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM bills WHERE user_id = $1;`, [userId]);
@@ -2476,10 +2994,18 @@ export class PostgresAdapter implements IDatabaseAdapter {
       deleted += await tx.execute(`DELETE FROM audit_events WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM ai_category_feedback WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM ai_anomaly_feedback WHERE user_id = $1;`, [userId]);
-      deleted += await tx.execute(`DELETE FROM ai_recommendation_history WHERE user_id = $1;`, [userId]);
-      deleted += await tx.execute(`DELETE FROM email_verification_tokens WHERE user_id = $1;`, [userId]);
-      deleted += await tx.execute(`DELETE FROM password_reset_tokens WHERE user_id = $1;`, [userId]);
-      deleted += await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_recommendation_history WHERE user_id = $1;`, [
+        userId,
+      ]);
+      deleted += await tx.execute(`DELETE FROM email_verification_tokens WHERE user_id = $1;`, [
+        userId,
+      ]);
+      deleted += await tx.execute(`DELETE FROM password_reset_tokens WHERE user_id = $1;`, [
+        userId,
+      ]);
+      deleted += await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE user_id = $1;`, [
+        userId,
+      ]);
       deleted += await tx.execute(`DELETE FROM revoked_tokens WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM idempotency_keys WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM sessions WHERE user_id = $1;`, [userId]);
@@ -2502,7 +3028,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
   public async syncFromMemoryDb(dbInstance: any): Promise<void> {
     if (!dbInstance) return;
 
-    await this.withTransaction(async tx => {
+    await this.withTransaction(async (tx) => {
       for (const [, user] of dbInstance.users || []) {
         await tx.execute(
           `INSERT INTO users (id, email, name, password_hash, salt, role, mfa_enabled, mfa_secret, mfa_recovery_codes_json, is_email_verified, session_timeout_minutes, created_at, updated_at, last_login_at)
@@ -2540,7 +3066,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
             prof.preferredCurrency || 'INR',
             prof.monthlyIncomeRange || null,
             JSON.stringify(prof.majorCategories || []),
-            JSON.stringify(prof.budgetThresholds || { normalWarning: 70, highWarning: 90, criticalLimit: 100 }),
+            JSON.stringify(
+              prof.budgetThresholds || { normalWarning: 70, highWarning: 90, criticalLimit: 100 }
+            ),
             prof.privacySettings ? JSON.stringify(prof.privacySettings) : null,
             prof.onboardingCompleted ? 1 : 0,
           ]
@@ -2849,7 +3377,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
             kyc.status,
             null,
             kyc.privateFileId || null,
-            kyc.ocrExtractedData ? encryptSensitiveField(JSON.stringify(kyc.ocrExtractedData)) : null,
+            kyc.ocrExtractedData
+              ? encryptSensitiveField(JSON.stringify(kyc.ocrExtractedData))
+              : null,
             kyc.reviewerNotes || null,
             kyc.submittedAt || null,
             kyc.verifiedAt || null,
@@ -3055,7 +3585,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
         });
       }
 
-      const notifRows = await this.query(`SELECT * FROM notifications WHERE user_id = $1;`, [userId]);
+      const notifRows = await this.query(`SELECT * FROM notifications WHERE user_id = $1;`, [
+        userId,
+      ]);
       for (const row of notifRows) {
         dbInstance.notifications.set(row.id, {
           id: row.id,
@@ -3095,7 +3627,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
           role: row.role || 'USER',
           mfaEnabled: Boolean(row.mfa_enabled),
           mfaSecret: row.mfa_secret || undefined,
-          mfaRecoveryCodes: row.mfa_recovery_codes_json ? JSON.parse(row.mfa_recovery_codes_json) : undefined,
+          mfaRecoveryCodes: row.mfa_recovery_codes_json
+            ? JSON.parse(row.mfa_recovery_codes_json)
+            : undefined,
           isEmailVerified: Boolean(row.is_email_verified),
           sessionTimeoutMinutes: row.session_timeout_minutes || 30,
           createdAt: row.created_at,
@@ -3115,7 +3649,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
           budgetThresholds: row.budget_thresholds_json
             ? JSON.parse(row.budget_thresholds_json)
             : { normalWarning: 70, highWarning: 90, criticalLimit: 100 },
-          privacySettings: row.privacy_settings_json ? JSON.parse(row.privacy_settings_json) : undefined,
+          privacySettings: row.privacy_settings_json
+            ? JSON.parse(row.privacy_settings_json)
+            : undefined,
           onboardingCompleted: Boolean(row.onboarding_completed),
         });
       }
@@ -3400,12 +3936,19 @@ export class PostgresAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async loadBlockchainState(): Promise<{ blocks: BlockchainBlock[]; records: BlockchainRecord[] }> {
+  public async loadBlockchainState(): Promise<{
+    blocks: BlockchainBlock[];
+    records: BlockchainRecord[];
+  }> {
     try {
-      const blockRows = await this.query(`SELECT * FROM blockchain_blocks ORDER BY block_number ASC;`);
-      const recordRows = await this.query(`SELECT * FROM blockchain_records ORDER BY block_number ASC;`);
+      const blockRows = await this.query(
+        `SELECT * FROM blockchain_blocks ORDER BY block_number ASC;`
+      );
+      const recordRows = await this.query(
+        `SELECT * FROM blockchain_records ORDER BY block_number ASC;`
+      );
 
-      const records: BlockchainRecord[] = recordRows.map(r => ({
+      const records: BlockchainRecord[] = recordRows.map((r) => ({
         id: r.id,
         blockNumber: Number(r.block_number),
         channelId: r.channel_id,
@@ -3426,7 +3969,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
         recordMap.get(rec.blockNumber)!.push(rec);
       }
 
-      const blocks: BlockchainBlock[] = blockRows.map(b => ({
+      const blocks: BlockchainBlock[] = blockRows.map((b) => ({
         blockNumber: Number(b.block_number),
         channelId: b.channel_id,
         previousHash: b.previous_hash,

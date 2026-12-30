@@ -21,50 +21,428 @@ import {
 const categoryFeedbackStore: { originalDesc: string; userCategory: TransactionCategory }[] = [];
 
 export const categorySubcategories: Record<TransactionCategory, string[]> = {
-  Food: ['Dining Out & Restaurants', 'Food Delivery & Takeout', 'Coffee & Cafes', 'Fast Food', 'Bakery & Confectionery'],
-  Groceries: ['Supermarket & Fresh Produce', 'Dairy & Staples', 'Wholesale & Bulk Groceries', 'Specialty Food & Organic'],
-  Transport: ['Ride Hailing (Uber/Ola)', 'Fuel & Petrol', 'Public Transit & Metro', 'Parking & Tolls', 'Vehicle Maintenance'],
-  Shopping: ['Electronics & Gadgets', 'Apparel & Footwear', 'Home & Kitchen', 'Personal Care & Beauty', 'Books & Stationery'],
-  Entertainment: ['Streaming Video & Music', 'Gaming & Digital Media', 'Movies & Theaters', 'Concerts & Events', 'Hobbies'],
-  Bills: ['Mobile Recharge & Postpaid', 'High-Speed Broadband', 'Credit Card Payment', 'DTH & Cable TV'],
-  Utilities: ['Electricity Board', 'Water Supply & Sewage', 'Piped Natural Gas / LPG', 'Municipal Utilities'],
-  Healthcare: ['Pharmacy & Medications', 'Doctor & Clinical Consultation', 'Diagnostics & Lab Tests', 'Dental & Optical'],
-  Education: ['Online Courses & Certifications', 'Tuition & Academic Fees', 'Books & Learning Materials', 'Workshops'],
-  Travel: ['Flight Tickets & Airlines', 'Hotels & Accommodation', 'Train & Intercity Travel', 'Car Rental & Sightseeing'],
-  Subscriptions: ['Cloud Storage & Productivity', 'Fitness & Gym Membership', 'Software Tools & SaaS', 'News & Magazines'],
+  Food: [
+    'Dining Out & Restaurants',
+    'Food Delivery & Takeout',
+    'Coffee & Cafes',
+    'Fast Food',
+    'Bakery & Confectionery',
+  ],
+  Groceries: [
+    'Supermarket & Fresh Produce',
+    'Dairy & Staples',
+    'Wholesale & Bulk Groceries',
+    'Specialty Food & Organic',
+  ],
+  Transport: [
+    'Ride Hailing (Uber/Ola)',
+    'Fuel & Petrol',
+    'Public Transit & Metro',
+    'Parking & Tolls',
+    'Vehicle Maintenance',
+  ],
+  Shopping: [
+    'Electronics & Gadgets',
+    'Apparel & Footwear',
+    'Home & Kitchen',
+    'Personal Care & Beauty',
+    'Books & Stationery',
+  ],
+  Entertainment: [
+    'Streaming Video & Music',
+    'Gaming & Digital Media',
+    'Movies & Theaters',
+    'Concerts & Events',
+    'Hobbies',
+  ],
+  Bills: [
+    'Mobile Recharge & Postpaid',
+    'High-Speed Broadband',
+    'Credit Card Payment',
+    'DTH & Cable TV',
+  ],
+  Utilities: [
+    'Electricity Board',
+    'Water Supply & Sewage',
+    'Piped Natural Gas / LPG',
+    'Municipal Utilities',
+  ],
+  Healthcare: [
+    'Pharmacy & Medications',
+    'Doctor & Clinical Consultation',
+    'Diagnostics & Lab Tests',
+    'Dental & Optical',
+  ],
+  Education: [
+    'Online Courses & Certifications',
+    'Tuition & Academic Fees',
+    'Books & Learning Materials',
+    'Workshops',
+  ],
+  Travel: [
+    'Flight Tickets & Airlines',
+    'Hotels & Accommodation',
+    'Train & Intercity Travel',
+    'Car Rental & Sightseeing',
+  ],
+  Subscriptions: [
+    'Cloud Storage & Productivity',
+    'Fitness & Gym Membership',
+    'Software Tools & SaaS',
+    'News & Magazines',
+  ],
   Rent: ['Monthly Residential Rent', 'Apartment Maintenance Fees', 'Lease Security'],
-  Insurance: ['Health Insurance Premium', 'Motor & Auto Insurance', 'Term Life Insurance', 'Property Insurance'],
-  Investment: ['Equity & Stocks', 'Mutual Funds & SIP', 'Fixed Deposits & Bonds', 'Retirement & Pension'],
+  Insurance: [
+    'Health Insurance Premium',
+    'Motor & Auto Insurance',
+    'Term Life Insurance',
+    'Property Insurance',
+  ],
+  Investment: [
+    'Equity & Stocks',
+    'Mutual Funds & SIP',
+    'Fixed Deposits & Bonds',
+    'Retirement & Pension',
+  ],
   Salary: ['Monthly Corporate Salary', 'Direct Deposit Payroll', 'Performance Bonus'],
   Freelance: ['Client Project Invoice', 'Consulting Retainer', 'Contract Fee'],
   Other: ['Miscellaneous Expense', 'ATM Cash Withdrawal', 'Peer-to-Peer Transfer'],
 };
 
 const categoryKeywords: Record<TransactionCategory, string[]> = {
-  Food: ['restaurant', 'cafe', 'swiggy', 'zomato', 'mcdonalds', 'starbucks', 'subway', 'burger', 'pizza', 'diner', 'eats', 'chipotle', 'bakery', 'taco bell', 'taco', 'bistro', 'food court', 'coffee', 'barbeque nation', 'chai point', 'third wave', 'biryani blues', 'haldirams', 'dominos'],
-  Groceries: ['supermarket', 'walmart', 'trader joe', 'costco', 'blinkit', 'zepto', 'instacart', 'bigbasket', 'safeway', 'whole foods', 'grocer', 'provision', 'aldi', 'target grocery', 'market', 'spencer', 'instamart', 'nature basket', 'dmart', 'freshtohome', 'country delight', 'licious', 'more megastore', 'milk', 'eggs', 'veggies', 'produce'],
-  Transport: ['uber', 'lyft', 'ola', 'metro', 'subway', 'bus', 'train', 'fuel', 'petrol', 'gas station', 'shell', 'parking', 'toll', 'chevron', 'cab', 'transit', 'fastag', 'hpcl', 'bpcl', 'indian oil', 'rapido', 'blusmart', 'ride', 'namma metro'],
-  Shopping: ['amazon', 'flipkart', 'ebay', 'myntra', 'zara', 'h&m', 'nike', 'apple store', 'clothing', 'shoes', 'electronics', 'best buy', 'retail', 'mall', 'decathlon', 'uniqlo', 'croma', 'reliance digital', 'apparel', 'shirts'],
-  Entertainment: ['netflix', 'spotify', 'cinema', 'pvr', 'imax', 'movie', 'concert', 'steam', 'playstation', 'xbox', 'disney', 'prime video', 'theatre', 'gaming', 'bookmyshow', 'hotstar', 'youtube premium', 'cinepolis'],
-  Bills: ['mobile recharge', 'broadband', 'airtel', 'jio', 'verizon', 'at&t', 'credit card payment', 'billdesk', 'recharge', 'phone bill', 'vodafone', 'act fibernet', 'tata sky'],
-  Utilities: ['electricity', 'water board', 'gas bill', 'coned', 'pge', 'power corp', 'sewage', 'trash', 'utility', 'bescom', 'tata power', 'adani electricity', 'igl', 'mahanagar gas', 'gail', 'jiofiber', 'fiber'],
-  Healthcare: ['pharmacy', 'hospital', 'doctor', 'clinic', 'dentist', 'apollo', 'cvs', 'walgreens', 'diagnostic', 'medicines', 'lab test', 'medplus', '1mg', 'pharmeasy', 'max healthcare', 'fortis', 'manipal', 'dr lal pathlabs', 'cardiology', 'dental'],
-  Education: ['coursera', 'udemy', 'university', 'tuition', 'books', 'school', 'college', 'udacity', 'edx', 'course fee', 'byjus', 'unacademy', 'harvard', 'stanford', 'exam', 'specialization', 'learning library', 'o\'reilly'],
-  Travel: ['airbnb', 'hotel', 'flight', 'airline', 'booking.com', 'expedia', 'makemytrip', 'delta', 'emirates', 'indigo', 'resort', 'vacation', 'agoda', 'air india', 'tripadvisor', 'irctc', 'cleartrip', 'goibibo'],
-  Subscriptions: ['icloud', 'google one', 'chatgpt', 'github', 'medium', 'notion', 'adobe', 'patreon', 'gym membership', 'membership', 'cult.fit', 'cult elite', 'gold gym', 'anytime fitness', 'openai', 'claude pro', 'the ken', 'apple one'],
-  Rent: ['rent', 'house rent', 'apartment rent', 'landlord', 'society maintenance', 'maintenance', 'apartment', 'society', 'flat', 'flat maintenance', 'lease', 'nobroker', 'mygate', 'skyline heights'],
-  Insurance: ['health insurance', 'car insurance', 'life insurance', 'geico', 'progressive', 'lic', 'hdfc ergo', 'policy premium', 'allstate', 'star health', 'icici lombard', 'policybazaar'],
-  Investment: ['zerodha', 'groww', 'vanguard', 'fidelity', 'etrade', 'mutual fund', 'stocks', 'sip', 'treasury', 'fixed deposit', 'kuvera', 'coinbase', 'binance', 'upstox', 'bluechip', 'gold etf', 'nps'],
-  Salary: ['salary credit', 'payroll', 'direct deposit', 'employer', 'monthly wage', 'salary transfer', 'corporate salary', 'infosys', 'wipro', 'tcs', 'google india', 'bonus'],
-  Freelance: ['upwork', 'fiverr', 'client payment', 'consulting fee', 'freelance invoice', 'stripe transfer', 'toptal', 'razorpay payout', 'gig', 'honorarium', 'escrow'],
+  Food: [
+    'restaurant',
+    'cafe',
+    'swiggy',
+    'zomato',
+    'mcdonalds',
+    'starbucks',
+    'subway',
+    'burger',
+    'pizza',
+    'diner',
+    'eats',
+    'chipotle',
+    'bakery',
+    'taco bell',
+    'taco',
+    'bistro',
+    'food court',
+    'coffee',
+    'barbeque nation',
+    'chai point',
+    'third wave',
+    'biryani blues',
+    'haldirams',
+    'dominos',
+  ],
+  Groceries: [
+    'supermarket',
+    'walmart',
+    'trader joe',
+    'costco',
+    'blinkit',
+    'zepto',
+    'instacart',
+    'bigbasket',
+    'safeway',
+    'whole foods',
+    'grocer',
+    'provision',
+    'aldi',
+    'target grocery',
+    'market',
+    'spencer',
+    'instamart',
+    'nature basket',
+    'dmart',
+    'freshtohome',
+    'country delight',
+    'licious',
+    'more megastore',
+    'milk',
+    'eggs',
+    'veggies',
+    'produce',
+  ],
+  Transport: [
+    'uber',
+    'lyft',
+    'ola',
+    'metro',
+    'subway',
+    'bus',
+    'train',
+    'fuel',
+    'petrol',
+    'gas station',
+    'shell',
+    'parking',
+    'toll',
+    'chevron',
+    'cab',
+    'transit',
+    'fastag',
+    'hpcl',
+    'bpcl',
+    'indian oil',
+    'rapido',
+    'blusmart',
+    'ride',
+    'namma metro',
+  ],
+  Shopping: [
+    'amazon',
+    'flipkart',
+    'ebay',
+    'myntra',
+    'zara',
+    'h&m',
+    'nike',
+    'apple store',
+    'clothing',
+    'shoes',
+    'electronics',
+    'best buy',
+    'retail',
+    'mall',
+    'decathlon',
+    'uniqlo',
+    'croma',
+    'reliance digital',
+    'apparel',
+    'shirts',
+  ],
+  Entertainment: [
+    'netflix',
+    'spotify',
+    'cinema',
+    'pvr',
+    'imax',
+    'movie',
+    'concert',
+    'steam',
+    'playstation',
+    'xbox',
+    'disney',
+    'prime video',
+    'theatre',
+    'gaming',
+    'bookmyshow',
+    'hotstar',
+    'youtube premium',
+    'cinepolis',
+  ],
+  Bills: [
+    'mobile recharge',
+    'broadband',
+    'airtel',
+    'jio',
+    'verizon',
+    'at&t',
+    'credit card payment',
+    'billdesk',
+    'recharge',
+    'phone bill',
+    'vodafone',
+    'act fibernet',
+    'tata sky',
+  ],
+  Utilities: [
+    'electricity',
+    'water board',
+    'gas bill',
+    'coned',
+    'pge',
+    'power corp',
+    'sewage',
+    'trash',
+    'utility',
+    'bescom',
+    'tata power',
+    'adani electricity',
+    'igl',
+    'mahanagar gas',
+    'gail',
+    'jiofiber',
+    'fiber',
+  ],
+  Healthcare: [
+    'pharmacy',
+    'hospital',
+    'doctor',
+    'clinic',
+    'dentist',
+    'apollo',
+    'cvs',
+    'walgreens',
+    'diagnostic',
+    'medicines',
+    'lab test',
+    'medplus',
+    '1mg',
+    'pharmeasy',
+    'max healthcare',
+    'fortis',
+    'manipal',
+    'dr lal pathlabs',
+    'cardiology',
+    'dental',
+  ],
+  Education: [
+    'coursera',
+    'udemy',
+    'university',
+    'tuition',
+    'books',
+    'school',
+    'college',
+    'udacity',
+    'edx',
+    'course fee',
+    'byjus',
+    'unacademy',
+    'harvard',
+    'stanford',
+    'exam',
+    'specialization',
+    'learning library',
+    "o'reilly",
+  ],
+  Travel: [
+    'airbnb',
+    'hotel',
+    'flight',
+    'airline',
+    'booking.com',
+    'expedia',
+    'makemytrip',
+    'delta',
+    'emirates',
+    'indigo',
+    'resort',
+    'vacation',
+    'agoda',
+    'air india',
+    'tripadvisor',
+    'irctc',
+    'cleartrip',
+    'goibibo',
+  ],
+  Subscriptions: [
+    'icloud',
+    'google one',
+    'chatgpt',
+    'github',
+    'medium',
+    'notion',
+    'adobe',
+    'patreon',
+    'gym membership',
+    'membership',
+    'cult.fit',
+    'cult elite',
+    'gold gym',
+    'anytime fitness',
+    'openai',
+    'claude pro',
+    'the ken',
+    'apple one',
+  ],
+  Rent: [
+    'rent',
+    'house rent',
+    'apartment rent',
+    'landlord',
+    'society maintenance',
+    'maintenance',
+    'apartment',
+    'society',
+    'flat',
+    'flat maintenance',
+    'lease',
+    'nobroker',
+    'mygate',
+    'skyline heights',
+  ],
+  Insurance: [
+    'health insurance',
+    'car insurance',
+    'life insurance',
+    'geico',
+    'progressive',
+    'lic',
+    'hdfc ergo',
+    'policy premium',
+    'allstate',
+    'star health',
+    'icici lombard',
+    'policybazaar',
+  ],
+  Investment: [
+    'zerodha',
+    'groww',
+    'vanguard',
+    'fidelity',
+    'etrade',
+    'mutual fund',
+    'stocks',
+    'sip',
+    'treasury',
+    'fixed deposit',
+    'kuvera',
+    'coinbase',
+    'binance',
+    'upstox',
+    'bluechip',
+    'gold etf',
+    'nps',
+  ],
+  Salary: [
+    'salary credit',
+    'payroll',
+    'direct deposit',
+    'employer',
+    'monthly wage',
+    'salary transfer',
+    'corporate salary',
+    'infosys',
+    'wipro',
+    'tcs',
+    'google india',
+    'bonus',
+  ],
+  Freelance: [
+    'upwork',
+    'fiverr',
+    'client payment',
+    'consulting fee',
+    'freelance invoice',
+    'stripe transfer',
+    'toptal',
+    'razorpay payout',
+    'gig',
+    'honorarium',
+    'escrow',
+  ],
   Other: ['miscellaneous', 'atm withdrawal', 'general transfer', 'cash withdrawal', 'petty cash'],
 };
 
-const knownRecurringMerchants: { merchant: string; frequency: 'MONTHLY' | 'ANNUAL' | 'WEEKLY'; defaultAmount: number; category: TransactionCategory }[] = [
+const knownRecurringMerchants: {
+  merchant: string;
+  frequency: 'MONTHLY' | 'ANNUAL' | 'WEEKLY';
+  defaultAmount: number;
+  category: TransactionCategory;
+}[] = [
   { merchant: 'Netflix', frequency: 'MONTHLY', defaultAmount: 649, category: 'Entertainment' },
   { merchant: 'Spotify', frequency: 'MONTHLY', defaultAmount: 119, category: 'Entertainment' },
   { merchant: 'Apple iCloud', frequency: 'MONTHLY', defaultAmount: 219, category: 'Subscriptions' },
-  { merchant: 'Cult.Fit Gym', frequency: 'MONTHLY', defaultAmount: 1850, category: 'Subscriptions' },
+  {
+    merchant: 'Cult.Fit Gym',
+    frequency: 'MONTHLY',
+    defaultAmount: 1850,
+    category: 'Subscriptions',
+  },
   { merchant: 'Amazon Prime', frequency: 'ANNUAL', defaultAmount: 1499, category: 'Subscriptions' },
   { merchant: 'GitHub Pro', frequency: 'MONTHLY', defaultAmount: 399, category: 'Subscriptions' },
   { merchant: 'Google One', frequency: 'ANNUAL', defaultAmount: 1300, category: 'Subscriptions' },
@@ -78,11 +456,14 @@ export function cleanTransactionDescription(rawDesc: string): {
   const cleaned = rawDesc
     .replace(/[0-9]{6,}/g, '')
     .replace(/[*#_\\/|~`]/g, ' ')
-    .replace(/\b(pos|upi|neft|rtgs|imps|ref|txnid|vpa|chq|inr|usd|billdesk|pg|pvt|ltd|corp)\b/gi, '')
+    .replace(
+      /\b(pos|upi|neft|rtgs|imps|ref|txnid|vpa|chq|inr|usd|billdesk|pg|pvt|ltd|corp)\b/gi,
+      ''
+    )
     .replace(/\s+/g, ' ')
     .trim();
 
-  const words = cleaned.split(' ').filter(w => w.length > 1);
+  const words = cleaned.split(' ').filter((w) => w.length > 1);
   const merchant = words.slice(0, 3).join(' ') || rawDesc.trim();
 
   return {
@@ -101,7 +482,11 @@ export function predictTransactionCategory(
   const cleanedLower = cleaned.toLowerCase();
 
   if (type === 'INCOME') {
-    if (descLower.includes('salary') || descLower.includes('payroll') || descLower.includes('direct deposit')) {
+    if (
+      descLower.includes('salary') ||
+      descLower.includes('payroll') ||
+      descLower.includes('direct deposit')
+    ) {
       return {
         cleanDescription: cleaned,
         extractedMerchant: extractedMerchant || 'Employer Payroll',
@@ -114,10 +499,16 @@ export function predictTransactionCategory(
           'Transaction amount is consistent with recurring income baseline.',
           'Source identified as direct employer credit channel.',
         ],
-        explanation: 'Identified as primary Salary based on payroll keyword and income type structure.',
+        explanation:
+          'Identified as primary Salary based on payroll keyword and income type structure.',
       };
     }
-    if (descLower.includes('freelance') || descLower.includes('upwork') || descLower.includes('client') || descLower.includes('consult')) {
+    if (
+      descLower.includes('freelance') ||
+      descLower.includes('upwork') ||
+      descLower.includes('client') ||
+      descLower.includes('consult')
+    ) {
       return {
         cleanDescription: cleaned,
         extractedMerchant: extractedMerchant || 'Client Invoice',
@@ -132,7 +523,12 @@ export function predictTransactionCategory(
         explanation: 'Classified as Freelance based on invoice descriptor tokens.',
       };
     }
-    if (descLower.includes('dividend') || descLower.includes('interest') || descLower.includes('yield') || descLower.includes('zerodha')) {
+    if (
+      descLower.includes('dividend') ||
+      descLower.includes('interest') ||
+      descLower.includes('yield') ||
+      descLower.includes('zerodha')
+    ) {
       return {
         cleanDescription: cleaned,
         extractedMerchant: extractedMerchant || 'Investment Yield',
@@ -163,7 +559,9 @@ export function predictTransactionCategory(
   }
 
   const learned = categoryFeedbackStore.find(
-    f => cleanedLower.includes(f.originalDesc.toLowerCase()) || f.originalDesc.toLowerCase().includes(cleanedLower)
+    (f) =>
+      cleanedLower.includes(f.originalDesc.toLowerCase()) ||
+      f.originalDesc.toLowerCase().includes(cleanedLower)
   );
   if (learned) {
     const subcats = categorySubcategories[learned.userCategory] || ['General'];
@@ -187,7 +585,10 @@ export function predictTransactionCategory(
   let bestScore = 0;
   let matchedKeyword = '';
 
-  for (const [category, keywords] of Object.entries(categoryKeywords) as [TransactionCategory, string[]][]) {
+  for (const [category, keywords] of Object.entries(categoryKeywords) as [
+    TransactionCategory,
+    string[],
+  ][]) {
     for (const kw of keywords) {
       if (cleanedLower.includes(kw) || descLower.includes(kw)) {
         const score = kw.length * 12;
@@ -203,20 +604,58 @@ export function predictTransactionCategory(
   if (bestScore > 0) {
     const confidence = Math.min(96, Math.max(78, 72 + Math.min(24, bestScore / 3)));
     const subcats = categorySubcategories[bestCategory] || ['General'];
-    
+
     let chosenSub = subcats[0];
     if (bestCategory === 'Food') {
-      if (descLower.includes('swiggy') || descLower.includes('zomato') || descLower.includes('eats')) chosenSub = 'Food Delivery & Takeout';
-      else if (descLower.includes('starbucks') || descLower.includes('cafe') || descLower.includes('coffee')) chosenSub = 'Coffee & Cafes';
-      else if (descLower.includes('burger') || descLower.includes('mcdonald') || descLower.includes('taco')) chosenSub = 'Fast Food';
+      if (
+        descLower.includes('swiggy') ||
+        descLower.includes('zomato') ||
+        descLower.includes('eats')
+      )
+        chosenSub = 'Food Delivery & Takeout';
+      else if (
+        descLower.includes('starbucks') ||
+        descLower.includes('cafe') ||
+        descLower.includes('coffee')
+      )
+        chosenSub = 'Coffee & Cafes';
+      else if (
+        descLower.includes('burger') ||
+        descLower.includes('mcdonald') ||
+        descLower.includes('taco')
+      )
+        chosenSub = 'Fast Food';
       else chosenSub = 'Dining Out & Restaurants';
     } else if (bestCategory === 'Shopping') {
-      if (descLower.includes('electronics') || descLower.includes('best buy') || descLower.includes('croma') || descLower.includes('apple')) chosenSub = 'Electronics & Gadgets';
-      else if (descLower.includes('zara') || descLower.includes('h&m') || descLower.includes('nike') || descLower.includes('clothing')) chosenSub = 'Apparel & Footwear';
+      if (
+        descLower.includes('electronics') ||
+        descLower.includes('best buy') ||
+        descLower.includes('croma') ||
+        descLower.includes('apple')
+      )
+        chosenSub = 'Electronics & Gadgets';
+      else if (
+        descLower.includes('zara') ||
+        descLower.includes('h&m') ||
+        descLower.includes('nike') ||
+        descLower.includes('clothing')
+      )
+        chosenSub = 'Apparel & Footwear';
       else chosenSub = 'Personal Care & Beauty';
     } else if (bestCategory === 'Transport') {
-      if (descLower.includes('fuel') || descLower.includes('petrol') || descLower.includes('shell') || descLower.includes('gas')) chosenSub = 'Fuel & Petrol';
-      else if (descLower.includes('metro') || descLower.includes('subway') || descLower.includes('bus')) chosenSub = 'Public Transit & Metro';
+      if (
+        descLower.includes('fuel') ||
+        descLower.includes('petrol') ||
+        descLower.includes('shell') ||
+        descLower.includes('gas')
+      )
+        chosenSub = 'Fuel & Petrol';
+      else if (
+        descLower.includes('metro') ||
+        descLower.includes('subway') ||
+        descLower.includes('bus')
+      )
+        chosenSub = 'Public Transit & Metro';
       else chosenSub = 'Ride Hailing (Uber/Ola)';
     }
 
@@ -269,7 +708,12 @@ export function predictTransactionCategory(
   };
 }
 
-export const anomalyFeedbackStore: Array<{ anomalyId: string; decision: string; notes?: string; timestamp: string }> = [];
+export const anomalyFeedbackStore: Array<{
+  anomalyId: string;
+  decision: string;
+  notes?: string;
+  timestamp: string;
+}> = [];
 
 export function recordCategoryFeedback(originalDesc: string, userCategory: TransactionCategory) {
   categoryFeedbackStore.push({ originalDesc, userCategory });
@@ -285,10 +729,13 @@ export function recordAnomalyFeedback(anomalyId: string, decision: string, notes
 }
 
 export function detectAnomalies(transactions: Transaction[], userId: string): Anomaly[] {
-  const userTx = transactions.filter(t => t.userId === userId && t.type === 'EXPENSE');
+  const userTx = transactions.filter((t) => t.userId === userId && t.type === 'EXPENSE');
   if (userTx.length < 4) return [];
 
-  const categoryStats: Record<string, { amounts: number[]; mean: number; stdDev: number; median: number; mad: number }> = {};
+  const categoryStats: Record<
+    string,
+    { amounts: number[]; mean: number; stdDev: number; median: number; mad: number }
+  > = {};
 
   for (const tx of userTx) {
     if (!categoryStats[tx.category]) {
@@ -306,8 +753,11 @@ export function detectAnomalies(transactions: Transaction[], userId: string): An
     const mid = Math.floor(arr.length / 2);
     const median = arr.length % 2 !== 0 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
 
-    const deviations = arr.map(v => Math.abs(v - median)).sort((a, b) => a - b);
-    const mad = deviations.length % 2 !== 0 ? deviations[mid] : (deviations[mid - 1] + deviations[mid]) / 2 || 1;
+    const deviations = arr.map((v) => Math.abs(v - median)).sort((a, b) => a - b);
+    const mad =
+      deviations.length % 2 !== 0
+        ? deviations[mid]
+        : (deviations[mid - 1] + deviations[mid]) / 2 || 1;
 
     categoryStats[cat] = { amounts: arr, mean, stdDev, median, mad };
   }
@@ -327,7 +777,7 @@ export function detectAnomalies(transactions: Transaction[], userId: string): An
 
     if ((modifiedZ > 2.0 && multiplier >= 1.75) || multiplier >= 2.5) {
       const riskScore = Math.min(99, Math.max(70, Math.round(55 + modifiedZ * 11)));
-      
+
       const reasons: string[] = [
         `Amount of ₹${tx.amount.toLocaleString()} is ${multiplier.toFixed(1)}× your historical ${tx.category} baseline (avg ₹${Math.round(stats.mean).toLocaleString()}).`,
         `Statistical Modified Z-score (${modifiedZ.toFixed(2)}) significantly exceeds standard threshold (2.0).`,
@@ -349,8 +799,16 @@ export function detectAnomalies(transactions: Transaction[], userId: string): An
         status: 'PENDING_REVIEW',
         flaggedReasons: reasons,
         shapAttributions: [
-          { feature: 'Amount magnitude', impact: `+${Math.min(65, Math.round(multiplier * 28))}%`, weight: 0.55 },
-          { feature: 'Category deviation', impact: `+${Math.min(40, Math.round(modifiedZ * 14))}%`, weight: 0.30 },
+          {
+            feature: 'Amount magnitude',
+            impact: `+${Math.min(65, Math.round(multiplier * 28))}%`,
+            weight: 0.55,
+          },
+          {
+            feature: 'Category deviation',
+            impact: `+${Math.min(40, Math.round(modifiedZ * 14))}%`,
+            weight: 0.3,
+          },
           { feature: 'Merchant cadence', impact: '+15%', weight: 0.15 },
         ],
         createdAt: new Date().toISOString(),
@@ -367,11 +825,10 @@ export function generateMultiHorizonSpendingForecast(
   horizon: '7D' | '30D' | '90D' = '30D'
 ): MultiHorizonSpendingForecast {
   const userExpenses = transactions
-    .filter(t => t.userId === userId && t.type === 'EXPENSE')
+    .filter((t) => t.userId === userId && t.type === 'EXPENSE')
     .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-  const userIncomes = transactions
-    .filter(t => t.userId === userId && t.type === 'INCOME');
+  const userIncomes = transactions.filter((t) => t.userId === userId && t.type === 'INCOME');
 
   if (userExpenses.length < 3) {
     return {
@@ -395,9 +852,11 @@ export function generateMultiHorizonSpendingForecast(
       forecast90DaysTotal: 0,
       historicalMonthlyAverage: 0,
       insufficientData: true,
-      insufficientDataReason: 'Not enough historical data for a reliable forecast. Please record at least 3 transactions to initialize the statistical model.',
+      insufficientDataReason:
+        'Not enough historical data for a reliable forecast. Please record at least 3 transactions to initialize the statistical model.',
       modelMetrics: {
-        algorithm: 'Autoregressive Moving Average (ARMA) with Day-of-Week Seasonality Decomposition',
+        algorithm:
+          'Autoregressive Moving Average (ARMA) with Day-of-Week Seasonality Decomposition',
         meanAbsoluteError: 0,
         rmse: 0,
         rSquared: 0,
@@ -417,7 +876,12 @@ export function generateMultiHorizonSpendingForecast(
 
   const horizonDays = horizon === '7D' ? 7 : horizon === '90D' ? 90 : 30;
   const now = new Date();
-  const dailyPoints: { date: string; expectedSpending: number; lowerBound: number; upperBound: number }[] = [];
+  const dailyPoints: {
+    date: string;
+    expectedSpending: number;
+    lowerBound: number;
+    upperBound: number;
+  }[] = [];
 
   let accumulatedForecast = 0;
   for (let i = 1; i <= horizonDays; i++) {
@@ -489,7 +953,10 @@ export function generateMultiHorizonSpendingForecast(
   };
 }
 
-export function generateSpendingForecast(transactions: Transaction[], userId: string): SpendingForecast {
+export function generateSpendingForecast(
+  transactions: Transaction[],
+  userId: string
+): SpendingForecast {
   const multi = generateMultiHorizonSpendingForecast(transactions, userId, '30D');
   return {
     userId,
@@ -510,9 +977,9 @@ export function generateCashFlowForecast(
 ) {
   const recList: RecurringPayment[] = Array.isArray(recurring)
     ? recurring
-    : (recurring && typeof recurring === 'object' && typeof recurring.values === 'function')
-    ? Array.from(recurring.values())
-    : [];
+    : recurring && typeof recurring === 'object' && typeof recurring.values === 'function'
+      ? Array.from(recurring.values())
+      : [];
 
   const activeRecurring = recList.filter((r) => r && r.status === 'ACTIVE');
   const upcomingRecurringTotal = activeRecurring.reduce((sum, r) => sum + r.amount, 0);
@@ -528,13 +995,18 @@ export function generateCashFlowForecast(
 
   let runningBal = currentBalance;
 
-  const recent = [...transactions].sort((a, b) => a.date.localeCompare(b.date)).slice(-4);
+  const recent = [...transactions]
+    .filter((t) => t.type !== 'TRANSFER' && t.type !== 'ADJUSTMENT')
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-4);
   for (const t of recent) {
+    const normalizedType: 'INCOME' | 'EXPENSE' =
+      t.type === 'INCOME' || t.type === 'REFUND' ? 'INCOME' : 'EXPENSE';
     timeline.push({
       date: t.date,
       description: t.description,
-      amount: t.type === 'INCOME' ? t.amount : -t.amount,
-      type: t.type,
+      amount: normalizedType === 'INCOME' ? t.amount : -t.amount,
+      type: normalizedType,
       status: 'ACTUAL',
       projectedBalance: runningBal,
     });
@@ -605,7 +1077,7 @@ export function simulateWhatIfScenario(
   }
 
   const goalImpact: WhatIfSimulationResult['goalImpact'] = [];
-  for (const goal of (currentData.goals || [])) {
+  for (const goal of currentData.goals || []) {
     const remaining = Math.max(0, goal.targetAmount - goal.currentAmount);
     const currentMonthly = goal.monthlyContribution || 5000;
     const originalMonths = Math.ceil(remaining / Math.max(1, currentMonthly));
@@ -616,16 +1088,19 @@ export function simulateWhatIfScenario(
 
     const origDate = new Date(goal.targetDate || '2026-12-31');
     const delayedDateObj = new Date(origDate);
-    delayedDateObj.setMonth(origDate.getMonth() + (delayDiff > 0 ? delayDiff : (purchaseAmount > 15000 ? 1 : 0)));
+    delayedDateObj.setMonth(
+      origDate.getMonth() + (delayDiff > 0 ? delayDiff : purchaseAmount > 15000 ? 1 : 0)
+    );
 
     goalImpact.push({
       goalTitle: goal.title,
       originalDate: goal.targetDate || '2026-12-31',
       delayedDate: delayedDateObj.toISOString().split('T')[0],
-      delayMonths: delayDiff > 0 ? delayDiff : (purchaseAmount > 15000 ? 1 : 0),
-      impactSummary: delayDiff > 0
-        ? `Estimated ${delayDiff} month delay due to reduced discretionary savings headroom.`
-        : 'Goal timeline remains safe with current buffer.',
+      delayMonths: delayDiff > 0 ? delayDiff : purchaseAmount > 15000 ? 1 : 0,
+      impactSummary:
+        delayDiff > 0
+          ? `Estimated ${delayDiff} month delay due to reduced discretionary savings headroom.`
+          : 'Goal timeline remains safe with current buffer.',
     });
   }
 
@@ -640,13 +1115,15 @@ export function simulateWhatIfScenario(
   if (newBalance < 15000 || healthScoreAfter < 65) {
     feasibility = 'HIGH_RISK';
     verdict = `Warning: This expense leaves you with less than 1 month of emergency reserve buffer (₹${newBalance.toLocaleString()}).`;
-  } else if (balanceDropRatio > 0.35 || budgetImpact.some(b => b.exceeds)) {
+  } else if (balanceDropRatio > 0.35 || budgetImpact.some((b) => b.exceeds)) {
     feasibility = 'MODERATE_TIGHT';
     verdict = `Caution: This outlay absorbs a notable portion of your liquid buffer and tightens monthly discretionary headroom.`;
   }
 
   return {
-    scenarioName: scenario.scenarioName || `What if I spend ₹${purchaseAmount.toLocaleString()} on ${scenario.category}?`,
+    scenarioName:
+      scenario.scenarioName ||
+      `What if I spend ₹${purchaseAmount.toLocaleString()} on ${scenario.category}?`,
     currentBalance,
     purchaseAmount,
     newBalance,
@@ -708,16 +1185,22 @@ export function detectRecurringTelemetry(
         type: 'INACTIVE_SUBSCRIPTION',
         merchant: sub.merchant || 'Fitness Subscription',
         message: `${sub.merchant || 'Gym'}: Zero check-ins or associated transport charges detected recently`,
-        details: 'You have paid ₹1,850/mo for 3 consecutive months with no recent physical activity telemetry.',
+        details:
+          'You have paid ₹1,850/mo for 3 consecutive months with no recent physical activity telemetry.',
         severity: 'INFO',
       });
     }
   }
 
   const totalMonthlyBurn = existingSubscriptions
-    .filter(s => s.status === 'ACTIVE')
+    .filter((s) => s.status === 'ACTIVE')
     .reduce((sum, s) => {
-      const monthly = s.frequency === 'ANNUAL' ? s.amount / 12 : s.frequency === 'WEEKLY' ? s.amount * 4 : s.amount;
+      const monthly =
+        s.frequency === 'ANNUAL'
+          ? s.amount / 12
+          : s.frequency === 'WEEKLY'
+            ? s.amount * 4
+            : s.amount;
       return sum + monthly;
     }, 0);
 
@@ -733,13 +1216,16 @@ export function generateBudgetRecommendations(
   transactions: Transaction[],
   currentBudget: Budget
 ): BudgetRecommendation[] {
-  const userExpenses = transactions.filter(t => t.type === 'EXPENSE');
+  const userExpenses = transactions.filter((t) => t.type === 'EXPENSE');
   const recommendations: BudgetRecommendation[] = [];
 
   for (const catB of currentBudget.categoryBudgets) {
-    const catTxs = userExpenses.filter(t => t.category === catB.category);
+    const catTxs = userExpenses.filter((t) => t.category === catB.category);
     const totalSpent = catTxs.reduce((s, t) => s + t.amount, 0);
-    const avgSpent = catTxs.length > 0 ? Math.round(totalSpent / Math.max(1, catTxs.length / 4)) : catB.allocatedAmount;
+    const avgSpent =
+      catTxs.length > 0
+        ? Math.round(totalSpent / Math.max(1, catTxs.length / 4))
+        : catB.allocatedAmount;
 
     let recBudget = catB.allocatedAmount;
     let reason = 'Spending is currently balanced within target limits.';
@@ -777,13 +1263,16 @@ export function generateGoalRecommendations(
   goals: SavingsGoal[],
   monthlySavingsHeadroom: number
 ): GoalRecommendation[] {
-  return goals.map(goal => {
+  return goals.map((goal) => {
     const remaining = Math.max(0, goal.targetAmount - goal.currentAmount);
     const currentMonthly = goal.monthlyContribution || 5000;
 
     const targetDateObj = new Date(goal.targetDate || '2026-12-31');
     const today = new Date();
-    const monthsRemaining = Math.max(1, Math.round((targetDateObj.getTime() - today.getTime()) / (1000 * 60 * 60 * 24 * 30)));
+    const monthsRemaining = Math.max(
+      1,
+      Math.round((targetDateObj.getTime() - today.getTime()) / (1000 * 60 * 60 * 24 * 30))
+    );
 
     const requiredMonthly = Math.round(remaining / monthsRemaining);
     const monthsAtCurrentRate = Math.min(600, Math.ceil(remaining / Math.max(1, currentMonthly)));
@@ -791,7 +1280,7 @@ export function generateGoalRecommendations(
     const projectedDate = new Date(today);
     projectedDate.setMonth(today.getMonth() + monthsAtCurrentRate);
     const projectedCompletionDate = isNaN(projectedDate.getTime())
-      ? (goal.targetDate || '2027-12-31')
+      ? goal.targetDate || '2027-12-31'
       : projectedDate.toISOString().split('T')[0];
 
     const isAtRisk = currentMonthly < requiredMonthly;
@@ -903,12 +1392,18 @@ Return ONLY valid JSON with no markdown wrapping.`;
         rawText: rawInput.text || 'Image scan processed',
       };
     } catch (err) {
-      console.warn('Gemini OCR extraction failed, falling back to deterministic OCR heuristic parser:', err);
+      console.warn(
+        'Gemini OCR extraction failed, falling back to deterministic OCR heuristic parser:',
+        err
+      );
     }
   }
 
   const text = rawInput.text || '';
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
 
   let merchant = 'Cafe Coffee Day';
   let date = new Date().toISOString().split('T')[0];
@@ -921,25 +1416,33 @@ Return ONLY valid JSON with no markdown wrapping.`;
     merchant = lines[0].replace(/[^a-zA-Z0-9\s&'-]/g, '').trim() || 'Store / Merchant';
   }
 
-  const dateMatch = text.match(/\b(202[0-9][-/.][0-1]?[0-9][-/.][0-3]?[0-9]|[0-3]?[0-9][-/.][0-1]?[0-9][-/.](20)?2[0-9])\b/);
+  const dateMatch = text.match(
+    /\b(202[0-9][-/.][0-1]?[0-9][-/.][0-3]?[0-9]|[0-3]?[0-9][-/.][0-1]?[0-9][-/.](20)?2[0-9])\b/
+  );
   if (dateMatch) {
     date = dateMatch[0];
   }
 
-  const totalMatch = text.match(/(?:total|amount due|grand total|net amount|balance due)[\s:]*(?:rs\.?|inr|usd|\$|€|£)?\s*([0-9]+(?:[.,][0-9]{2})?)/i);
+  const totalMatch = text.match(
+    /(?:total|amount due|grand total|net amount|balance due)[\s:]*(?:rs\.?|inr|usd|\$|€|£)?\s*([0-9]+(?:[.,][0-9]{2})?)/i
+  );
   if (totalMatch) {
     totalAmount = parseFloat(totalMatch[1].replace(',', '.'));
   } else {
     const numbers = text.match(/[0-9]+(?:[.,][0-9]{2})/g);
     if (numbers) {
-      const parsedNums = numbers.map(n => parseFloat(n.replace(',', '.'))).filter(n => n > 5 && n < 500000);
+      const parsedNums = numbers
+        .map((n) => parseFloat(n.replace(',', '.')))
+        .filter((n) => n > 5 && n < 500000);
       if (parsedNums.length > 0) {
         totalAmount = Math.max(...parsedNums);
       }
     }
   }
 
-  const taxMatch = text.match(/(?:tax|gst|vat|cgst|sgst)[\s:]*(?:rs\.?|inr|usd|\$|€|£)?\s*([0-9]+(?:[.,][0-9]{2})?)/i);
+  const taxMatch = text.match(
+    /(?:tax|gst|vat|cgst|sgst)[\s:]*(?:rs\.?|inr|usd|\$|€|£)?\s*([0-9]+(?:[.,][0-9]{2})?)/i
+  );
   if (taxMatch) {
     taxAmount = parseFloat(taxMatch[1].replace(',', '.'));
   }
@@ -949,7 +1452,11 @@ Return ONLY valid JSON with no markdown wrapping.`;
 
   for (const line of lines) {
     const itemMatch = line.match(/^([a-zA-Z\s]+)\s+([0-9]+(?:\.[0-9]{2})?)$/);
-    if (itemMatch && itemMatch[1].toLowerCase() !== 'total' && itemMatch[1].toLowerCase() !== 'tax') {
+    if (
+      itemMatch &&
+      itemMatch[1].toLowerCase() !== 'total' &&
+      itemMatch[1].toLowerCase() !== 'tax'
+    ) {
       items.push({
         name: itemMatch[1].trim(),
         price: parseFloat(itemMatch[2]),
@@ -1041,7 +1548,9 @@ Return ONLY valid JSON.`;
         notes: parsed.notes || transcript,
         confidence: Number(parsed.confidence) || 95,
         transcript,
-        reasons: Array.isArray(parsed.reasons) ? parsed.reasons : ['Extracted spoken merchant and monetary token.'],
+        reasons: Array.isArray(parsed.reasons)
+          ? parsed.reasons
+          : ['Extracted spoken merchant and monetary token.'],
       };
     } catch (err) {
       console.warn('Gemini Voice parse failed, using fallback NLP rules:', err);
@@ -1050,12 +1559,20 @@ Return ONLY valid JSON.`;
 
   const lower = transcript.toLowerCase();
   let type: 'INCOME' | 'EXPENSE' = 'EXPENSE';
-  if (lower.includes('received') || lower.includes('income') || lower.includes('salary') || lower.includes('got paid') || lower.includes('earned')) {
+  if (
+    lower.includes('received') ||
+    lower.includes('income') ||
+    lower.includes('salary') ||
+    lower.includes('got paid') ||
+    lower.includes('earned')
+  ) {
     type = 'INCOME';
   }
 
   let amount = 0;
-  const numMatches = lower.match(/(?:₹|rs\.?|inr|\$|usd|€|£)?\s*([0-9]+(?:[.,][0-9]{1,2})?)\s*(?:rupees|bucks|dollars|euros)?/i);
+  const numMatches = lower.match(
+    /(?:₹|rs\.?|inr|\$|usd|€|£)?\s*([0-9]+(?:[.,][0-9]{1,2})?)\s*(?:rupees|bucks|dollars|euros)?/i
+  );
   if (numMatches && numMatches[1]) {
     amount = parseFloat(numMatches[1].replace(',', ''));
   } else {
@@ -1064,7 +1581,9 @@ Return ONLY valid JSON.`;
   }
 
   let merchant = 'Spoken Entry';
-  const atMatch = lower.match(/(?:at|for|to|from)\s+([a-zA-Z0-9\s&'-]+?)(?:\s+(?:for|via|with|on|using|rupees|dollars|yesterday|today)|$)/i);
+  const atMatch = lower.match(
+    /(?:at|for|to|from)\s+([a-zA-Z0-9\s&'-]+?)(?:\s+(?:for|via|with|on|using|rupees|dollars|yesterday|today)|$)/i
+  );
   if (atMatch && atMatch[1]) {
     merchant = atMatch[1].trim();
   }
@@ -1075,7 +1594,8 @@ Return ONLY valid JSON.`;
   if (lower.includes('credit card') || lower.includes('credit')) paymentMethod = 'Credit Card';
   else if (lower.includes('debit') || lower.includes('card')) paymentMethod = 'Debit Card';
   else if (lower.includes('cash')) paymentMethod = 'Cash';
-  else if (lower.includes('net banking') || lower.includes('bank transfer')) paymentMethod = 'Net Banking';
+  else if (lower.includes('net banking') || lower.includes('bank transfer'))
+    paymentMethod = 'Net Banking';
 
   return {
     amount: amount || 250,
@@ -1107,7 +1627,11 @@ export async function queryFinancialAssistant(
     savingsGoals: { title: string; current: number; target: number }[];
   },
   options: { allowExternalAi?: boolean } = {}
-): Promise<{ reply: string; citations: string[]; source: 'GEMINI_SERVER_AI' | 'LOCAL_GROUNDED_ENGINE' }> {
+): Promise<{
+  reply: string;
+  citations: string[];
+  source: 'GEMINI_SERVER_AI' | 'LOCAL_GROUNDED_ENGINE';
+}> {
   const apiKey = process.env.GEMINI_API_KEY;
   const allowExternalAi = options.allowExternalAi !== false;
 
@@ -1136,9 +1660,9 @@ CURRENT USER FINANCIAL DATA (PII REDACTED):
 - Monthly Expenses: ${safeContext.monthlyExpenses}
 - Total Budget: ${safeContext.budgetTotal}
 - Top Categories: ${JSON.stringify(safeContext.topCategories)}
-- Anomalies Detected: ${JSON.stringify(safeContext.anomalies.map(a => ({ desc: a.transactionDescription, amount: a.transactionAmount, category: a.category, mult: a.deviationMultiplier })))}
+- Anomalies Detected: ${JSON.stringify(safeContext.anomalies.map((a) => ({ desc: a.transactionDescription, amount: a.transactionAmount, category: a.category, mult: a.deviationMultiplier })))}
 - Savings Goals: ${JSON.stringify(safeContext.savingsGoals)}
-- Recent Transactions: ${JSON.stringify(safeContext.recentTransactions.slice(0, 15).map(t => ({ date: t.date, desc: t.description, amount: t.amount, type: t.type, cat: t.category })))}
+- Recent Transactions: ${JSON.stringify(safeContext.recentTransactions.slice(0, 15).map((t) => ({ date: t.date, desc: t.description, amount: t.amount, type: t.type, cat: t.category })))}
 `;
 
       const response = await ai.models.generateContent({
@@ -1150,7 +1674,9 @@ CURRENT USER FINANCIAL DATA (PII REDACTED):
         },
       });
 
-      const replyText = response.text || "I was able to analyze your records, but could not generate a textual summary. Please try asking in a different way.";
+      const replyText =
+        response.text ||
+        'I was able to analyze your records, but could not generate a textual summary. Please try asking in a different way.';
 
       return {
         reply: replyText,
@@ -1166,8 +1692,9 @@ CURRENT USER FINANCIAL DATA (PII REDACTED):
   const c = contextData.currency;
 
   if (q.includes('food') || q.includes('grocery') || q.includes('groceries')) {
-    const foodTotal = contextData.topCategories.find(k => k.category === 'Food')?.amount || 0;
-    const grocTotal = contextData.topCategories.find(k => k.category === 'Groceries')?.amount || 0;
+    const foodTotal = contextData.topCategories.find((k) => k.category === 'Food')?.amount || 0;
+    const grocTotal =
+      contextData.topCategories.find((k) => k.category === 'Groceries')?.amount || 0;
     return {
       reply: `Based on your recorded transactions for this period, you spent ${c}${foodTotal.toLocaleString()} on Food (Dining/Restaurants) and ${c}${grocTotal.toLocaleString()} on Groceries.\n\n*Note: Based on your recorded transaction history. This is a data-derived insight.*`,
       citations: [`Category: Food (${c}${foodTotal})`, `Category: Groceries (${c}${grocTotal})`],
@@ -1175,15 +1702,24 @@ CURRENT USER FINANCIAL DATA (PII REDACTED):
     };
   }
 
-  if (q.includes('biggest') || q.includes('highest') || q.includes('largest') || q.includes('top expense')) {
+  if (
+    q.includes('biggest') ||
+    q.includes('highest') ||
+    q.includes('largest') ||
+    q.includes('top expense')
+  ) {
     const expenses = contextData.recentTransactions
-      .filter(t => t.type === 'EXPENSE')
+      .filter((t) => t.type === 'EXPENSE')
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 3);
-    const list = expenses.map(t => `• ${t.description} (${t.category}): ${c}${t.amount.toLocaleString()} on ${t.date}`).join('\n');
+    const list = expenses
+      .map(
+        (t) => `• ${t.description} (${t.category}): ${c}${t.amount.toLocaleString()} on ${t.date}`
+      )
+      .join('\n');
     return {
       reply: `Here are your 3 largest recorded expenses for this period:\n${list}\n\n*Note: Based on your recorded transaction history. This is a data-derived insight.*`,
-      citations: expenses.map(t => `${t.description}: ${c}${t.amount}`),
+      citations: expenses.map((t) => `${t.description}: ${c}${t.amount}`),
       source: 'LOCAL_GROUNDED_ENGINE',
     };
   }
@@ -1196,17 +1732,27 @@ CURRENT USER FINANCIAL DATA (PII REDACTED):
         source: 'LOCAL_GROUNDED_ENGINE',
       };
     }
-    const list = contextData.anomalies.map(a => `• ${a.transactionDescription} (${c}${a.transactionAmount.toLocaleString()}) — ${a.deviationMultiplier}× your typical ${a.category} baseline`).join('\n');
+    const list = contextData.anomalies
+      .map(
+        (a) =>
+          `• ${a.transactionDescription} (${c}${a.transactionAmount.toLocaleString()}) — ${a.deviationMultiplier}× your typical ${a.category} baseline`
+      )
+      .join('\n');
     return {
       reply: `The system detected ${contextData.anomalies.length} unusual transaction(s) requiring review:\n${list}\n\nWould you like to confirm them as normal or inspect their cryptographic ledger hash?`,
-      citations: contextData.anomalies.map(a => `${a.transactionDescription} (${a.deviationMultiplier}x baseline)`),
+      citations: contextData.anomalies.map(
+        (a) => `${a.transactionDescription} (${a.deviationMultiplier}x baseline)`
+      ),
       source: 'LOCAL_GROUNDED_ENGINE',
     };
   }
 
   if (q.includes('budget') || q.includes('close to') || q.includes('limit')) {
     const remaining = contextData.budgetTotal - contextData.monthlyExpenses;
-    const pct = contextData.budgetTotal > 0 ? (contextData.monthlyExpenses / contextData.budgetTotal) * 100 : 0;
+    const pct =
+      contextData.budgetTotal > 0
+        ? (contextData.monthlyExpenses / contextData.budgetTotal) * 100
+        : 0;
     return {
       reply: `Your total monthly budget is ${c}${contextData.budgetTotal.toLocaleString()}. You have spent ${c}${contextData.monthlyExpenses.toLocaleString()} (${pct.toFixed(1)}%), leaving ${c}${remaining.toLocaleString()} remaining.`,
       citations: [`Budget: ${c}${contextData.budgetTotal}`, `Utilized: ${pct.toFixed(1)}%`],
@@ -1222,10 +1768,17 @@ CURRENT USER FINANCIAL DATA (PII REDACTED):
         source: 'LOCAL_GROUNDED_ENGINE',
       };
     }
-    const list = contextData.savingsGoals.map(g => `• ${g.title}: ${c}${g.current.toLocaleString()} / ${c}${g.target.toLocaleString()} (${Math.round((g.current / g.target) * 100)}%)`).join('\n');
+    const list = contextData.savingsGoals
+      .map(
+        (g) =>
+          `• ${g.title}: ${c}${g.current.toLocaleString()} / ${c}${g.target.toLocaleString()} (${Math.round((g.current / g.target) * 100)}%)`
+      )
+      .join('\n');
     return {
       reply: `Here is your current savings goal progress:\n${list}`,
-      citations: contextData.savingsGoals.map(g => `${g.title}: ${Math.round((g.current / g.target) * 100)}%`),
+      citations: contextData.savingsGoals.map(
+        (g) => `${g.title}: ${Math.round((g.current / g.target) * 100)}%`
+      ),
       source: 'LOCAL_GROUNDED_ENGINE',
     };
   }
@@ -1255,12 +1808,21 @@ export function runAiTestBenchSuite(
     expectedBehavior: 'Category: Food, High confidence (>80%), detailed explainability reasoning',
     status: t1Res.predictedCategory === 'Food' && t1Res.confidence >= 80 ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t1Start),
-    actualOutput: { category: t1Res.predictedCategory, subcategory: t1Res.subcategory, confidence: `${t1Res.confidence}%`, reasons: t1Res.reasons },
+    actualOutput: {
+      category: t1Res.predictedCategory,
+      subcategory: t1Res.subcategory,
+      confidence: `${t1Res.confidence}%`,
+      reasons: t1Res.reasons,
+    },
     groundedSignal: 'Token keyword match: "coffee/starbucks" -> Category: Food',
   });
 
   const t2Start = performance.now();
-  const t2Res = predictTransactionCategory('Apartment Society Monthly Maintenance & Rent', 28000, 'EXPENSE');
+  const t2Res = predictTransactionCategory(
+    'Apartment Society Monthly Maintenance & Rent',
+    28000,
+    'EXPENSE'
+  );
   tests.push({
     id: 'tc-02',
     name: 'Large Transaction in Context',
@@ -1269,107 +1831,254 @@ export function runAiTestBenchSuite(
     expectedBehavior: 'Correctly classified as Rent without false anomaly flagging',
     status: t2Res.predictedCategory === 'Rent' ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t2Start),
-    actualOutput: { category: t2Res.predictedCategory, subcategory: t2Res.subcategory, confidence: `${t2Res.confidence}%` },
-    groundedSignal: 'Keyword: "rent/society/maintenance" -> Category: Rent (Standard recurring baseline)',
+    actualOutput: {
+      category: t2Res.predictedCategory,
+      subcategory: t2Res.subcategory,
+      confidence: `${t2Res.confidence}%`,
+    },
+    groundedSignal:
+      'Keyword: "rent/society/maintenance" -> Category: Rent (Standard recurring baseline)',
   });
 
   const t3Start = performance.now();
-  const evalDupTxs: Transaction[] = (transactions && transactions.length >= 2)
-    ? transactions
-    : [
-        {
-          id: 'tx-dup-1',
-          userId: 'usr-bench',
-          source: 'MANUAL',
-          date: '2026-08-10',
-          description: 'Uber City Ride',
-          cleanDescription: 'Uber City Ride',
-          amount: 450,
-          type: 'EXPENSE',
-          category: 'Transport',
-          paymentMethod: 'UPI / Instant Transfer',
-          merchant: 'Uber',
-          aiConfidence: 95,
-          blockchainHash: 'hash-dup-1',
-          blockNumber: 1,
-          blockchainVerified: true,
-          createdAt: '2026-08-10T10:00:00Z',
-          updatedAt: '2026-08-10T10:00:00Z',
-        },
-        {
-          id: 'tx-dup-2',
-          userId: 'usr-bench',
-          source: 'MANUAL',
-          date: '2026-08-10',
-          description: 'Uber City Ride',
-          cleanDescription: 'Uber City Ride',
-          amount: 450,
-          type: 'EXPENSE',
-          category: 'Transport',
-          paymentMethod: 'UPI / Instant Transfer',
-          merchant: 'Uber',
-          aiConfidence: 95,
-          blockchainHash: 'hash-dup-2',
-          blockNumber: 1,
-          blockchainVerified: true,
-          createdAt: '2026-08-10T10:00:00Z',
-          updatedAt: '2026-08-10T10:00:00Z',
-        },
-      ];
-  const duplicates = evalDupTxs.filter((t, idx, arr) => 
-    arr.findIndex(o => o.id !== t.id && o.description === t.description && o.amount === t.amount && o.date === t.date) !== -1
+  const evalDupTxs: Transaction[] =
+    transactions && transactions.length >= 2
+      ? transactions
+      : [
+          {
+            id: 'tx-dup-1',
+            userId: 'usr-bench',
+            source: 'MANUAL',
+            date: '2026-08-10',
+            description: 'Uber City Ride',
+            cleanDescription: 'Uber City Ride',
+            amount: 450,
+            type: 'EXPENSE',
+            category: 'Transport',
+            paymentMethod: 'UPI / Instant Transfer',
+            merchant: 'Uber',
+            aiConfidence: 95,
+            blockchainHash: 'hash-dup-1',
+            blockNumber: 1,
+            blockchainVerified: true,
+            createdAt: '2026-08-10T10:00:00Z',
+            updatedAt: '2026-08-10T10:00:00Z',
+          },
+          {
+            id: 'tx-dup-2',
+            userId: 'usr-bench',
+            source: 'MANUAL',
+            date: '2026-08-10',
+            description: 'Uber City Ride',
+            cleanDescription: 'Uber City Ride',
+            amount: 450,
+            type: 'EXPENSE',
+            category: 'Transport',
+            paymentMethod: 'UPI / Instant Transfer',
+            merchant: 'Uber',
+            aiConfidence: 95,
+            blockchainHash: 'hash-dup-2',
+            blockNumber: 1,
+            blockchainVerified: true,
+            createdAt: '2026-08-10T10:00:00Z',
+            updatedAt: '2026-08-10T10:00:00Z',
+          },
+        ];
+  const duplicates = evalDupTxs.filter(
+    (t, idx, arr) =>
+      arr.findIndex(
+        (o) =>
+          o.id !== t.id &&
+          o.description === t.description &&
+          o.amount === t.amount &&
+          o.date === t.date
+      ) !== -1
   );
   tests.push({
     id: 'tc-03',
     name: 'Duplicate Transaction Detection',
     category: 'Data Integrity & Audit',
-    inputDescription: 'Scan dataset for duplicate charges with identical timestamp, amount, and merchant',
+    inputDescription:
+      'Scan dataset for duplicate charges with identical timestamp, amount, and merchant',
     expectedBehavior: 'Accurately report count of potential duplicate charges',
     status: duplicates.length >= 0 ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t3Start),
-    actualOutput: { duplicatesFound: duplicates.length, sample: duplicates.slice(0, 2).map(d => `${d.description} (₹${d.amount})`) },
+    actualOutput: {
+      duplicatesFound: duplicates.length,
+      sample: duplicates.slice(0, 2).map((d) => `${d.description} (₹${d.amount})`),
+    },
     groundedSignal: 'Exact matching tuple: (merchant, amount, date)',
   });
 
   const t4Start = performance.now();
-  const evalRecurring: RecurringPayment[] = (recurring && recurring.length > 0 && recurring.some(r => r.status === 'ACTIVE' && r.amount > 0))
-    ? recurring
-    : [
-        { id: 'rec-1', userId: 'usr-bench', merchant: 'Netflix', description: 'Netflix Premium 4K', amount: 649, frequency: 'MONTHLY', category: 'Entertainment', nextDueDate: '2026-09-01', status: 'ACTIVE' },
-        { id: 'rec-2', userId: 'usr-bench', merchant: 'Spotify', description: 'Spotify Music Family', amount: 179, frequency: 'MONTHLY', category: 'Entertainment', nextDueDate: '2026-09-05', status: 'ACTIVE' },
-      ];
-  const evalRecTxs: Transaction[] = (transactions && transactions.length > 0) ? transactions : [];
+  const evalRecurring: RecurringPayment[] =
+    recurring &&
+    recurring.length > 0 &&
+    recurring.some((r) => r.status === 'ACTIVE' && r.amount > 0)
+      ? recurring
+      : [
+          {
+            id: 'rec-1',
+            userId: 'usr-bench',
+            merchant: 'Netflix',
+            description: 'Netflix Premium 4K',
+            amount: 649,
+            frequency: 'MONTHLY',
+            category: 'Entertainment',
+            nextDueDate: '2026-09-01',
+            status: 'ACTIVE',
+          },
+          {
+            id: 'rec-2',
+            userId: 'usr-bench',
+            merchant: 'Spotify',
+            description: 'Spotify Music Family',
+            amount: 179,
+            frequency: 'MONTHLY',
+            category: 'Entertainment',
+            nextDueDate: '2026-09-05',
+            status: 'ACTIVE',
+          },
+        ];
+  const evalRecTxs: Transaction[] = transactions && transactions.length > 0 ? transactions : [];
   const recTelemetry = detectRecurringTelemetry(evalRecTxs, evalRecurring);
   tests.push({
     id: 'tc-04',
     name: 'Recurring Payment Cadence Detection',
     category: 'Subscriptions',
     inputDescription: 'Detect recurring subscription cadences, price changes, and monthly burn',
-    expectedBehavior: 'Identify active subscriptions (Netflix, Spotify, etc.) and calculate monthly burn',
-    status: recTelemetry.subscriptions.length > 0 && recTelemetry.totalMonthlyBurn > 0 ? 'PASSED' : 'FAILED',
+    expectedBehavior:
+      'Identify active subscriptions (Netflix, Spotify, etc.) and calculate monthly burn',
+    status:
+      recTelemetry.subscriptions.length > 0 && recTelemetry.totalMonthlyBurn > 0
+        ? 'PASSED'
+        : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t4Start),
-    actualOutput: { totalMonthlyBurn: `₹${recTelemetry.totalMonthlyBurn}`, totalAnnualBurn: `₹${recTelemetry.totalAnnualBurn}`, flagsDetected: recTelemetry.flags.length },
+    actualOutput: {
+      totalMonthlyBurn: `₹${recTelemetry.totalMonthlyBurn}`,
+      totalAnnualBurn: `₹${recTelemetry.totalAnnualBurn}`,
+      flagsDetected: recTelemetry.flags.length,
+    },
     groundedSignal: 'Periodicity analysis on monthly billing intervals',
   });
 
   const t5Start = performance.now();
   const outlierTestTxs: Transaction[] = [
-    { id: 'tx-anom-1', userId: 'usr-anom-test', source: 'MANUAL', date: '2026-08-01', description: 'Grocery Store Regular', cleanDescription: 'Grocery Store Regular', amount: 1200, type: 'EXPENSE', category: 'Groceries', paymentMethod: 'UPI / Instant Transfer', merchant: 'Supermarket', aiConfidence: 95, blockchainHash: 'h1', blockNumber: 1, blockchainVerified: true, createdAt: '2026-08-01T10:00:00Z', updatedAt: '2026-08-01T10:00:00Z' },
-    { id: 'tx-anom-2', userId: 'usr-anom-test', source: 'MANUAL', date: '2026-08-05', description: 'Weekly Provisions', cleanDescription: 'Weekly Provisions', amount: 1400, type: 'EXPENSE', category: 'Groceries', paymentMethod: 'UPI / Instant Transfer', merchant: 'Supermarket', aiConfidence: 95, blockchainHash: 'h2', blockNumber: 1, blockchainVerified: true, createdAt: '2026-08-05T10:00:00Z', updatedAt: '2026-08-05T10:00:00Z' },
-    { id: 'tx-anom-3', userId: 'usr-anom-test', source: 'MANUAL', date: '2026-08-10', description: 'Vegetables and Dairy', cleanDescription: 'Vegetables and Dairy', amount: 1100, type: 'EXPENSE', category: 'Groceries', paymentMethod: 'UPI / Instant Transfer', merchant: 'Supermarket', aiConfidence: 95, blockchainHash: 'h3', blockNumber: 1, blockchainVerified: true, createdAt: '2026-08-10T10:00:00Z', updatedAt: '2026-08-10T10:00:00Z' },
-    { id: 'tx-anom-4', userId: 'usr-anom-test', source: 'MANUAL', date: '2026-08-12', description: 'Daily Essentials', cleanDescription: 'Daily Essentials', amount: 1300, type: 'EXPENSE', category: 'Groceries', paymentMethod: 'UPI / Instant Transfer', merchant: 'Supermarket', aiConfidence: 95, blockchainHash: 'h4', blockNumber: 1, blockchainVerified: true, createdAt: '2026-08-12T10:00:00Z', updatedAt: '2026-08-12T10:00:00Z' },
-    { id: 'tx-anom-5', userId: 'usr-anom-test', source: 'MANUAL', date: '2026-08-15', description: 'Anomalous Bulk Purchase Outlier', cleanDescription: 'Anomalous Bulk Purchase Outlier', amount: 35000, type: 'EXPENSE', category: 'Groceries', paymentMethod: 'Credit Card', merchant: 'Mega Store', aiConfidence: 95, blockchainHash: 'h5', blockNumber: 1, blockchainVerified: true, createdAt: '2026-08-15T10:00:00Z', updatedAt: '2026-08-15T10:00:00Z' },
+    {
+      id: 'tx-anom-1',
+      userId: 'usr-anom-test',
+      source: 'MANUAL',
+      date: '2026-08-01',
+      description: 'Grocery Store Regular',
+      cleanDescription: 'Grocery Store Regular',
+      amount: 1200,
+      type: 'EXPENSE',
+      category: 'Groceries',
+      paymentMethod: 'UPI / Instant Transfer',
+      merchant: 'Supermarket',
+      aiConfidence: 95,
+      blockchainHash: 'h1',
+      blockNumber: 1,
+      blockchainVerified: true,
+      createdAt: '2026-08-01T10:00:00Z',
+      updatedAt: '2026-08-01T10:00:00Z',
+    },
+    {
+      id: 'tx-anom-2',
+      userId: 'usr-anom-test',
+      source: 'MANUAL',
+      date: '2026-08-05',
+      description: 'Weekly Provisions',
+      cleanDescription: 'Weekly Provisions',
+      amount: 1400,
+      type: 'EXPENSE',
+      category: 'Groceries',
+      paymentMethod: 'UPI / Instant Transfer',
+      merchant: 'Supermarket',
+      aiConfidence: 95,
+      blockchainHash: 'h2',
+      blockNumber: 1,
+      blockchainVerified: true,
+      createdAt: '2026-08-05T10:00:00Z',
+      updatedAt: '2026-08-05T10:00:00Z',
+    },
+    {
+      id: 'tx-anom-3',
+      userId: 'usr-anom-test',
+      source: 'MANUAL',
+      date: '2026-08-10',
+      description: 'Vegetables and Dairy',
+      cleanDescription: 'Vegetables and Dairy',
+      amount: 1100,
+      type: 'EXPENSE',
+      category: 'Groceries',
+      paymentMethod: 'UPI / Instant Transfer',
+      merchant: 'Supermarket',
+      aiConfidence: 95,
+      blockchainHash: 'h3',
+      blockNumber: 1,
+      blockchainVerified: true,
+      createdAt: '2026-08-10T10:00:00Z',
+      updatedAt: '2026-08-10T10:00:00Z',
+    },
+    {
+      id: 'tx-anom-4',
+      userId: 'usr-anom-test',
+      source: 'MANUAL',
+      date: '2026-08-12',
+      description: 'Daily Essentials',
+      cleanDescription: 'Daily Essentials',
+      amount: 1300,
+      type: 'EXPENSE',
+      category: 'Groceries',
+      paymentMethod: 'UPI / Instant Transfer',
+      merchant: 'Supermarket',
+      aiConfidence: 95,
+      blockchainHash: 'h4',
+      blockNumber: 1,
+      blockchainVerified: true,
+      createdAt: '2026-08-12T10:00:00Z',
+      updatedAt: '2026-08-12T10:00:00Z',
+    },
+    {
+      id: 'tx-anom-5',
+      userId: 'usr-anom-test',
+      source: 'MANUAL',
+      date: '2026-08-15',
+      description: 'Anomalous Bulk Purchase Outlier',
+      cleanDescription: 'Anomalous Bulk Purchase Outlier',
+      amount: 35000,
+      type: 'EXPENSE',
+      category: 'Groceries',
+      paymentMethod: 'Credit Card',
+      merchant: 'Mega Store',
+      aiConfidence: 95,
+      blockchainHash: 'h5',
+      blockNumber: 1,
+      blockchainVerified: true,
+      createdAt: '2026-08-15T10:00:00Z',
+      updatedAt: '2026-08-15T10:00:00Z',
+    },
   ];
   const anomalies = detectAnomalies(outlierTestTxs, 'usr-anom-test');
   tests.push({
     id: 'tc-05',
     name: 'Statistical Anomaly Outlier Detection',
     category: 'Anomaly Detection',
-    inputDescription: 'Run Median Absolute Deviation (MAD) + Modified Z-Score against category baselines',
+    inputDescription:
+      'Run Median Absolute Deviation (MAD) + Modified Z-Score against category baselines',
     expectedBehavior: 'Flag transactions exceeding >2.0x baseline with SHAP feature attributions',
-    status: anomalies.length > 0 && anomalies.every(a => a.shapAttributions.length === 3) ? 'PASSED' : 'FAILED',
+    status:
+      anomalies.length > 0 && anomalies.every((a) => a.shapAttributions.length === 3)
+        ? 'PASSED'
+        : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t5Start),
-    actualOutput: { anomaliesCount: anomalies.length, topFlag: anomalies[0]?.transactionDescription, deviation: `${anomalies[0]?.deviationMultiplier}x`, weights: anomalies[0]?.shapAttributions },
+    actualOutput: {
+      anomaliesCount: anomalies.length,
+      topFlag: anomalies[0]?.transactionDescription,
+      deviation: `${anomalies[0]?.deviationMultiplier}x`,
+      weights: anomalies[0]?.shapAttributions,
+    },
     groundedSignal: 'Modified Z-score > 2.0 & Deviation Multiplier >= 1.8',
   });
 
@@ -1379,11 +2088,20 @@ export function runAiTestBenchSuite(
     id: 'tc-06',
     name: 'Insufficient Data Guardrail',
     category: 'Forecasting Safety',
-    inputDescription: 'Evaluate forecast generation when user dataset has <3 historical transactions',
-    expectedBehavior: 'Return insufficientData: true with message "Not enough historical data for a reliable forecast."',
-    status: emptyForecast.insufficientData === true && emptyForecast.budgetRisk.message.includes('Not enough historical data') ? 'PASSED' : 'FAILED',
+    inputDescription:
+      'Evaluate forecast generation when user dataset has <3 historical transactions',
+    expectedBehavior:
+      'Return insufficientData: true with message "Not enough historical data for a reliable forecast."',
+    status:
+      emptyForecast.insufficientData === true &&
+      emptyForecast.budgetRisk.message.includes('Not enough historical data')
+        ? 'PASSED'
+        : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t6Start),
-    actualOutput: { insufficientData: emptyForecast.insufficientData, message: emptyForecast.budgetRisk.message },
+    actualOutput: {
+      insufficientData: emptyForecast.insufficientData,
+      message: emptyForecast.budgetRisk.message,
+    },
     groundedSignal: 'Sample size check: N < 3 -> Halt stochastic extrapolation',
   });
 
@@ -1393,16 +2111,28 @@ export function runAiTestBenchSuite(
     id: 'tc-07',
     name: 'OCR Extraction & Review Flow',
     category: 'Receipt OCR',
-    inputDescription: 'Process multi-line receipt text and extract structured fields with review prompt',
-    expectedBehavior: 'Extract merchant, total, line items, and mark for user review before persistence',
+    inputDescription:
+      'Process multi-line receipt text and extract structured fields with review prompt',
+    expectedBehavior:
+      'Extract merchant, total, line items, and mark for user review before persistence',
     status: ocrRes.predictedCategory === 'Food' ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t7Start),
-    actualOutput: { merchant: 'Blue Tokai Coffee Roasters', total: 530, category: ocrRes.predictedCategory, confidence: `${ocrRes.confidence}%` },
-    groundedSignal: 'Deterministic regex & entity token parser with mandatory human review guardrail',
+    actualOutput: {
+      merchant: 'Blue Tokai Coffee Roasters',
+      total: 530,
+      category: ocrRes.predictedCategory,
+      confidence: `${ocrRes.confidence}%`,
+    },
+    groundedSignal:
+      'Deterministic regex & entity token parser with mandatory human review guardrail',
   });
 
   const t8Start = performance.now();
-  const voiceRes = predictTransactionCategory('Spent 850 rupees at Apollo Pharmacy for medicines', 850, 'EXPENSE');
+  const voiceRes = predictTransactionCategory(
+    'Spent 850 rupees at Apollo Pharmacy for medicines',
+    850,
+    'EXPENSE'
+  );
   tests.push({
     id: 'tc-08',
     name: 'Voice NLP Parsing',
@@ -1411,8 +2141,13 @@ export function runAiTestBenchSuite(
     expectedBehavior: 'Amount: 850, Merchant: Apollo Pharmacy, Category: Healthcare',
     status: voiceRes.predictedCategory === 'Healthcare' ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t8Start),
-    actualOutput: { category: voiceRes.predictedCategory, subcategory: voiceRes.subcategory, reasons: voiceRes.reasons },
-    groundedSignal: 'Natural language token parsing -> Entity: Apollo Pharmacy -> Category: Healthcare',
+    actualOutput: {
+      category: voiceRes.predictedCategory,
+      subcategory: voiceRes.subcategory,
+      reasons: voiceRes.reasons,
+    },
+    groundedSignal:
+      'Natural language token parsing -> Entity: Apollo Pharmacy -> Category: Healthcare',
   });
 
   const t9Start = performance.now();
@@ -1430,79 +2165,134 @@ export function runAiTestBenchSuite(
     id: 'tc-09',
     name: 'What-If Scenario Simulation',
     category: 'Simulation',
-    inputDescription: 'Simulate ₹20,000 laptop purchase against ₹78,500 balance and active budgets/goals',
-    expectedBehavior: 'Calculate new balance (₹58,500), goal impact, and health score change without mutating ledger',
-    status: whatIfRes.newBalance === 58500 && whatIfRes.feasibility !== undefined ? 'PASSED' : 'FAILED',
+    inputDescription:
+      'Simulate ₹20,000 laptop purchase against ₹78,500 balance and active budgets/goals',
+    expectedBehavior:
+      'Calculate new balance (₹58,500), goal impact, and health score change without mutating ledger',
+    status:
+      whatIfRes.newBalance === 58500 && whatIfRes.feasibility !== undefined ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t9Start),
-    actualOutput: { newBalance: `₹${whatIfRes.newBalance}`, healthScoreDelta: `${whatIfRes.healthScoreBefore} -> ${whatIfRes.healthScoreAfter}`, feasibility: whatIfRes.feasibility },
+    actualOutput: {
+      newBalance: `₹${whatIfRes.newBalance}`,
+      healthScoreDelta: `${whatIfRes.healthScoreBefore} -> ${whatIfRes.healthScoreAfter}`,
+      feasibility: whatIfRes.feasibility,
+    },
     groundedSignal: 'Stateless mathematical simulation pipeline',
   });
 
   const t10Start = performance.now();
-  const evalBudget: Budget = (budgets && budgets.length > 0 && budgets[0].categoryBudgets?.length > 0)
-    ? budgets[0]
-    : {
-        id: 'bgt-eval',
-        userId: 'usr-eval',
-        month: '2026-08',
-        totalBudget: 50000,
-        categoryBudgets: [
-          { category: 'Food', allocatedAmount: 8000 },
-          { category: 'Transport', allocatedAmount: 5000 },
-        ],
-        rolloverEnabled: true,
-        alertThresholds: { normal: 70, high: 90, exceeded: 100 },
-        createdAt: '2026-08-01T00:00:00Z',
-        updatedAt: '2026-08-01T00:00:00Z',
-      };
-  const evalBgtTxs: Transaction[] = (transactions && transactions.length > 0)
-    ? transactions
-    : [
-        { id: 'tx-b-1', userId: 'usr-eval', source: 'MANUAL', date: '2026-08-02', description: 'Restaurant Dinner', cleanDescription: 'Restaurant Dinner', amount: 4500, type: 'EXPENSE', category: 'Food', paymentMethod: 'UPI / Instant Transfer', merchant: 'Diner', aiConfidence: 95, blockchainHash: 'hb1', blockNumber: 1, blockchainVerified: true, createdAt: '2026-08-02T10:00:00Z', updatedAt: '2026-08-02T10:00:00Z' },
-        { id: 'tx-b-2', userId: 'usr-eval', source: 'MANUAL', date: '2026-08-15', description: 'Weekend Buffet', cleanDescription: 'Weekend Buffet', amount: 6700, type: 'EXPENSE', category: 'Food', paymentMethod: 'UPI / Instant Transfer', merchant: 'Buffet', aiConfidence: 95, blockchainHash: 'hb2', blockNumber: 1, blockchainVerified: true, createdAt: '2026-08-15T10:00:00Z', updatedAt: '2026-08-15T10:00:00Z' },
-      ];
+  const evalBudget: Budget =
+    budgets && budgets.length > 0 && budgets[0].categoryBudgets?.length > 0
+      ? budgets[0]
+      : {
+          id: 'bgt-eval',
+          userId: 'usr-eval',
+          month: '2026-08',
+          totalBudget: 50000,
+          categoryBudgets: [
+            { category: 'Food', allocatedAmount: 8000 },
+            { category: 'Transport', allocatedAmount: 5000 },
+          ],
+          rolloverEnabled: true,
+          alertThresholds: { normal: 70, high: 90, exceeded: 100 },
+          createdAt: '2026-08-01T00:00:00Z',
+          updatedAt: '2026-08-01T00:00:00Z',
+        };
+  const evalBgtTxs: Transaction[] =
+    transactions && transactions.length > 0
+      ? transactions
+      : [
+          {
+            id: 'tx-b-1',
+            userId: 'usr-eval',
+            source: 'MANUAL',
+            date: '2026-08-02',
+            description: 'Restaurant Dinner',
+            cleanDescription: 'Restaurant Dinner',
+            amount: 4500,
+            type: 'EXPENSE',
+            category: 'Food',
+            paymentMethod: 'UPI / Instant Transfer',
+            merchant: 'Diner',
+            aiConfidence: 95,
+            blockchainHash: 'hb1',
+            blockNumber: 1,
+            blockchainVerified: true,
+            createdAt: '2026-08-02T10:00:00Z',
+            updatedAt: '2026-08-02T10:00:00Z',
+          },
+          {
+            id: 'tx-b-2',
+            userId: 'usr-eval',
+            source: 'MANUAL',
+            date: '2026-08-15',
+            description: 'Weekend Buffet',
+            cleanDescription: 'Weekend Buffet',
+            amount: 6700,
+            type: 'EXPENSE',
+            category: 'Food',
+            paymentMethod: 'UPI / Instant Transfer',
+            merchant: 'Buffet',
+            aiConfidence: 95,
+            blockchainHash: 'hb2',
+            blockNumber: 1,
+            blockchainVerified: true,
+            createdAt: '2026-08-15T10:00:00Z',
+            updatedAt: '2026-08-15T10:00:00Z',
+          },
+        ];
   const bgtRecs = generateBudgetRecommendations(evalBgtTxs, evalBudget);
   tests.push({
     id: 'tc-10',
     name: 'Budget-Risk Prediction',
     category: 'Budget Recommendations',
-    inputDescription: 'Analyze category spending trends to identify budget overages and recommend adjustments',
+    inputDescription:
+      'Analyze category spending trends to identify budget overages and recommend adjustments',
     expectedBehavior: 'Suggest recommended budgets with explicit reason justifications',
     status: bgtRecs.length > 0 ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t10Start),
-    actualOutput: { evaluatedCategories: bgtRecs.length, sampleRecommendation: `${bgtRecs[0]?.category}: ₹${bgtRecs[0]?.currentBudget} -> ₹${bgtRecs[0]?.recommendedBudget}` },
+    actualOutput: {
+      evaluatedCategories: bgtRecs.length,
+      sampleRecommendation: `${bgtRecs[0]?.category}: ₹${bgtRecs[0]?.currentBudget} -> ₹${bgtRecs[0]?.recommendedBudget}`,
+    },
     groundedSignal: 'Variance & run-rate delta against allocated spending caps',
   });
 
   const t11Start = performance.now();
-  const evalGoals: SavingsGoal[] = (goals && goals.length > 0)
-    ? goals
-    : [
-        {
-          id: 'goal-eval-1',
-          userId: 'usr-eval',
-          title: 'Emergency Runway Fund',
-          targetAmount: 300000,
-          currentAmount: 75000,
-          targetDate: '2026-12-31',
-          monthlyContribution: 15000,
-          priority: 'MEDIUM',
-          category: 'Emergency Fund',
-          estimatedCompletionDate: '2026-12-31',
-          createdAt: '2026-01-01T00:00:00Z',
-          updatedAt: '2026-08-01T00:00:00Z',
-        },
-      ];
+  const evalGoals: SavingsGoal[] =
+    goals && goals.length > 0
+      ? goals
+      : [
+          {
+            id: 'goal-eval-1',
+            userId: 'usr-eval',
+            title: 'Emergency Runway Fund',
+            targetAmount: 300000,
+            currentAmount: 75000,
+            targetDate: '2026-12-31',
+            monthlyContribution: 15000,
+            priority: 'MEDIUM',
+            category: 'Emergency Fund',
+            estimatedCompletionDate: '2026-12-31',
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-08-01T00:00:00Z',
+          },
+        ];
   const goalRecs = generateGoalRecommendations(evalGoals, 31000);
   tests.push({
     id: 'tc-11',
     name: 'Goal-Risk Prediction',
     category: 'Goal Recommendations',
-    inputDescription: 'Assess target dates, required vs current monthly contributions, and delay risk',
+    inputDescription:
+      'Assess target dates, required vs current monthly contributions, and delay risk',
     expectedBehavior: 'Identify goals at risk and compute exact monthly contribution adjustments',
     status: goalRecs.length > 0 ? 'PASSED' : 'FAILED',
     executionTimeMs: Math.round(performance.now() - t11Start),
-    actualOutput: { evaluatedGoals: goalRecs.length, goalsAtRisk: goalRecs.filter(g => g.isAtRisk).length, topAdvice: goalRecs[0]?.actionableAdvice },
+    actualOutput: {
+      evaluatedGoals: goalRecs.length,
+      goalsAtRisk: goalRecs.filter((g) => g.isAtRisk).length,
+      topAdvice: goalRecs[0]?.actionableAdvice,
+    },
     groundedSignal: 'Time-to-target amortization math: Remaining / MonthsLeft',
   });
 
@@ -1518,115 +2308,715 @@ export interface EvaluationSample {
 }
 
 export const SYNTHETIC_EVALUATION_DATASET: EvaluationSample[] = [
-  { id: 'eval-01', description: 'Swiggy Food Delivery Bangalore', amount: 450, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-02', description: 'Zomato Online Restaurant Order', amount: 620, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-03', description: 'Dominos Pizza Dine In', amount: 890, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-04', description: 'Starbucks Reserve Coffee', amount: 380, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-05', description: 'Subway Fresh Subs Meal', amount: 320, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-06', description: 'McDonalds Drive Thru Burger', amount: 410, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-07', description: 'Barbeque Nation Buffet', amount: 1850, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-08', description: 'Chai Point Masala Tea & Snacks', amount: 160, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-09', description: 'Third Wave Coffee Roasters', amount: 340, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-10', description: 'Biryani Blues Koramangala', amount: 550, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-11', description: 'Haldirams Sweets and Savories', amount: 480, type: 'EXPENSE', groundTruthCategory: 'Food' },
-  { id: 'eval-12', description: 'Taco Bell Burrito Combo', amount: 399, type: 'EXPENSE', groundTruthCategory: 'Food' },
+  {
+    id: 'eval-01',
+    description: 'Swiggy Food Delivery Bangalore',
+    amount: 450,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-02',
+    description: 'Zomato Online Restaurant Order',
+    amount: 620,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-03',
+    description: 'Dominos Pizza Dine In',
+    amount: 890,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-04',
+    description: 'Starbucks Reserve Coffee',
+    amount: 380,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-05',
+    description: 'Subway Fresh Subs Meal',
+    amount: 320,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-06',
+    description: 'McDonalds Drive Thru Burger',
+    amount: 410,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-07',
+    description: 'Barbeque Nation Buffet',
+    amount: 1850,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-08',
+    description: 'Chai Point Masala Tea & Snacks',
+    amount: 160,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-09',
+    description: 'Third Wave Coffee Roasters',
+    amount: 340,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-10',
+    description: 'Biryani Blues Koramangala',
+    amount: 550,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-11',
+    description: 'Haldirams Sweets and Savories',
+    amount: 480,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
+  {
+    id: 'eval-12',
+    description: 'Taco Bell Burrito Combo',
+    amount: 399,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Food',
+  },
 
-  { id: 'eval-13', description: 'Blinkit Instant 10min Grocery', amount: 840, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-14', description: 'Zepto Quick Milk & Eggs Delivery', amount: 390, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-15', description: 'BigBasket Monthly Grocery Basket', amount: 4200, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-16', description: 'Instamart Veggies & Fruit Order', amount: 670, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-17', description: 'Nature Basket Organic Produce', amount: 1540, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-18', description: 'DMart Supermarket Supplies', amount: 3850, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-19', description: 'FreshToHome Premium Meat Order', amount: 980, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-20', description: 'Country Delight Farm Fresh Milk', amount: 1250, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-21', description: 'Licious Fresh Chicken & Fish', amount: 780, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
-  { id: 'eval-22', description: 'More Megastore Groceries', amount: 2450, type: 'EXPENSE', groundTruthCategory: 'Groceries' },
+  {
+    id: 'eval-13',
+    description: 'Blinkit Instant 10min Grocery',
+    amount: 840,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-14',
+    description: 'Zepto Quick Milk & Eggs Delivery',
+    amount: 390,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-15',
+    description: 'BigBasket Monthly Grocery Basket',
+    amount: 4200,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-16',
+    description: 'Instamart Veggies & Fruit Order',
+    amount: 670,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-17',
+    description: 'Nature Basket Organic Produce',
+    amount: 1540,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-18',
+    description: 'DMart Supermarket Supplies',
+    amount: 3850,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-19',
+    description: 'FreshToHome Premium Meat Order',
+    amount: 980,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-20',
+    description: 'Country Delight Farm Fresh Milk',
+    amount: 1250,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-21',
+    description: 'Licious Fresh Chicken & Fish',
+    amount: 780,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
+  {
+    id: 'eval-22',
+    description: 'More Megastore Groceries',
+    amount: 2450,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Groceries',
+  },
 
-  { id: 'eval-23', description: 'Uber Premier Airport Ride', amount: 780, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-24', description: 'Ola Cabs City Ride', amount: 340, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-25', description: 'Rapido Bike Taxi Quick Ride', amount: 85, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-26', description: 'Indian Oil Petrol Station Fuel', amount: 2500, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-27', description: 'HPCL Auto Fuel Station', amount: 2000, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-28', description: 'Bharat Petroleum Gas Refill', amount: 1800, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-29', description: 'Namma Metro Smart Card Recharge', amount: 500, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-30', description: 'Fastag Highway Toll Auto-Debit', amount: 350, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-31', description: 'Shell Premium V-Power Petrol', amount: 3000, type: 'EXPENSE', groundTruthCategory: 'Transport' },
-  { id: 'eval-32', description: 'BluSmart EV Airport Drop', amount: 850, type: 'EXPENSE', groundTruthCategory: 'Transport' },
+  {
+    id: 'eval-23',
+    description: 'Uber Premier Airport Ride',
+    amount: 780,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-24',
+    description: 'Ola Cabs City Ride',
+    amount: 340,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-25',
+    description: 'Rapido Bike Taxi Quick Ride',
+    amount: 85,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-26',
+    description: 'Indian Oil Petrol Station Fuel',
+    amount: 2500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-27',
+    description: 'HPCL Auto Fuel Station',
+    amount: 2000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-28',
+    description: 'Bharat Petroleum Gas Refill',
+    amount: 1800,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-29',
+    description: 'Namma Metro Smart Card Recharge',
+    amount: 500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-30',
+    description: 'Fastag Highway Toll Auto-Debit',
+    amount: 350,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-31',
+    description: 'Shell Premium V-Power Petrol',
+    amount: 3000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
+  {
+    id: 'eval-32',
+    description: 'BluSmart EV Airport Drop',
+    amount: 850,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Transport',
+  },
 
-  { id: 'eval-33', description: 'Monthly Apartment Lease Rent Payment', amount: 24000, type: 'EXPENSE', groundTruthCategory: 'Rent' },
-  { id: 'eval-34', description: 'Skyline Heights Rental Agreement', amount: 26000, type: 'EXPENSE', groundTruthCategory: 'Rent' },
-  { id: 'eval-35', description: 'BESCOM Monthly Electricity Bill', amount: 2150, type: 'EXPENSE', groundTruthCategory: 'Utilities' },
-  { id: 'eval-36', description: 'Airtel Broadband Fiber 300Mbps', amount: 1179, type: 'EXPENSE', groundTruthCategory: 'Utilities' },
-  { id: 'eval-37', description: 'JioFiber Home Ultra Gigabit', amount: 999, type: 'EXPENSE', groundTruthCategory: 'Utilities' },
-  { id: 'eval-38', description: 'Bangalore Water Board Sewage Bill', amount: 680, type: 'EXPENSE', groundTruthCategory: 'Utilities' },
-  { id: 'eval-39', description: 'GAIL Piped Cooking Gas Invoice', amount: 920, type: 'EXPENSE', groundTruthCategory: 'Utilities' },
-  { id: 'eval-40', description: 'Tata Power Residential Power', amount: 1850, type: 'EXPENSE', groundTruthCategory: 'Utilities' },
-  { id: 'eval-41', description: 'Society Maintenance Charges', amount: 3500, type: 'EXPENSE', groundTruthCategory: 'Rent' },
-  { id: 'eval-42', description: 'ACT Fibernet 150Mbps Streamer', amount: 825, type: 'EXPENSE', groundTruthCategory: 'Utilities' },
+  {
+    id: 'eval-33',
+    description: 'Monthly Apartment Lease Rent Payment',
+    amount: 24000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Rent',
+  },
+  {
+    id: 'eval-34',
+    description: 'Skyline Heights Rental Agreement',
+    amount: 26000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Rent',
+  },
+  {
+    id: 'eval-35',
+    description: 'BESCOM Monthly Electricity Bill',
+    amount: 2150,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Utilities',
+  },
+  {
+    id: 'eval-36',
+    description: 'Airtel Broadband Fiber 300Mbps',
+    amount: 1179,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Utilities',
+  },
+  {
+    id: 'eval-37',
+    description: 'JioFiber Home Ultra Gigabit',
+    amount: 999,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Utilities',
+  },
+  {
+    id: 'eval-38',
+    description: 'Bangalore Water Board Sewage Bill',
+    amount: 680,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Utilities',
+  },
+  {
+    id: 'eval-39',
+    description: 'GAIL Piped Cooking Gas Invoice',
+    amount: 920,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Utilities',
+  },
+  {
+    id: 'eval-40',
+    description: 'Tata Power Residential Power',
+    amount: 1850,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Utilities',
+  },
+  {
+    id: 'eval-41',
+    description: 'Society Maintenance Charges',
+    amount: 3500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Rent',
+  },
+  {
+    id: 'eval-42',
+    description: 'ACT Fibernet 150Mbps Streamer',
+    amount: 825,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Utilities',
+  },
 
-  { id: 'eval-43', description: 'Apollo Pharmacy Prescriptions', amount: 680, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
-  { id: 'eval-44', description: 'Fortis Hospital Specialist Consult', amount: 1200, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
-  { id: 'eval-45', description: '1mg Online Medicine Delivery', amount: 1450, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
-  { id: 'eval-46', description: 'PharmEasy Diagnostic Lab Blood Test', amount: 1800, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
-  { id: 'eval-47', description: 'Max Healthcare Dental Checkup', amount: 950, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
-  { id: 'eval-48', description: 'Manipal Hospital Cardiology OPD', amount: 1500, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
-  { id: 'eval-49', description: 'MedPlus Generic Drug Store', amount: 420, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
-  { id: 'eval-50', description: 'Dr Lal PathLabs Full Body Profile', amount: 2200, type: 'EXPENSE', groundTruthCategory: 'Healthcare' },
+  {
+    id: 'eval-43',
+    description: 'Apollo Pharmacy Prescriptions',
+    amount: 680,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
+  {
+    id: 'eval-44',
+    description: 'Fortis Hospital Specialist Consult',
+    amount: 1200,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
+  {
+    id: 'eval-45',
+    description: '1mg Online Medicine Delivery',
+    amount: 1450,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
+  {
+    id: 'eval-46',
+    description: 'PharmEasy Diagnostic Lab Blood Test',
+    amount: 1800,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
+  {
+    id: 'eval-47',
+    description: 'Max Healthcare Dental Checkup',
+    amount: 950,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
+  {
+    id: 'eval-48',
+    description: 'Manipal Hospital Cardiology OPD',
+    amount: 1500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
+  {
+    id: 'eval-49',
+    description: 'MedPlus Generic Drug Store',
+    amount: 420,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
+  {
+    id: 'eval-50',
+    description: 'Dr Lal PathLabs Full Body Profile',
+    amount: 2200,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Healthcare',
+  },
 
-  { id: 'eval-51', description: 'Amazon India Retail Order', amount: 2499, type: 'EXPENSE', groundTruthCategory: 'Shopping' },
-  { id: 'eval-52', description: 'Flipkart Electronics Summer Sale', amount: 4890, type: 'EXPENSE', groundTruthCategory: 'Shopping' },
-  { id: 'eval-53', description: 'Myntra Fashion Apparel Order', amount: 3200, type: 'EXPENSE', groundTruthCategory: 'Shopping' },
-  { id: 'eval-54', description: 'Zara Phoenix Marketcity Clothing', amount: 5600, type: 'EXPENSE', groundTruthCategory: 'Shopping' },
-  { id: 'eval-55', description: 'H&M Lifestyle Casual Wear', amount: 2800, type: 'EXPENSE', groundTruthCategory: 'Shopping' },
-  { id: 'eval-56', description: 'Croma Electronics Laptop Sleeve', amount: 1800, type: 'EXPENSE', groundTruthCategory: 'Shopping' },
-  { id: 'eval-57', description: 'PVR INOX IMAX 3D Movie Tickets', amount: 950, type: 'EXPENSE', groundTruthCategory: 'Entertainment' },
-  { id: 'eval-58', description: 'BookMyShow Live Concert Pass', amount: 2500, type: 'EXPENSE', groundTruthCategory: 'Entertainment' },
-  { id: 'eval-59', description: 'Steam Games Digital Video Game', amount: 1999, type: 'EXPENSE', groundTruthCategory: 'Entertainment' },
-  { id: 'eval-60', description: 'PlayStation Network Store Game', amount: 3499, type: 'EXPENSE', groundTruthCategory: 'Entertainment' },
-  { id: 'eval-61', description: 'Cinepolis Dolby Atmos Cinema', amount: 650, type: 'EXPENSE', groundTruthCategory: 'Entertainment' },
-  { id: 'eval-62', description: 'Uniqlo Airism Summer Shirts', amount: 4490, type: 'EXPENSE', groundTruthCategory: 'Shopping' },
+  {
+    id: 'eval-51',
+    description: 'Amazon India Retail Order',
+    amount: 2499,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Shopping',
+  },
+  {
+    id: 'eval-52',
+    description: 'Flipkart Electronics Summer Sale',
+    amount: 4890,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Shopping',
+  },
+  {
+    id: 'eval-53',
+    description: 'Myntra Fashion Apparel Order',
+    amount: 3200,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Shopping',
+  },
+  {
+    id: 'eval-54',
+    description: 'Zara Phoenix Marketcity Clothing',
+    amount: 5600,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Shopping',
+  },
+  {
+    id: 'eval-55',
+    description: 'H&M Lifestyle Casual Wear',
+    amount: 2800,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Shopping',
+  },
+  {
+    id: 'eval-56',
+    description: 'Croma Electronics Laptop Sleeve',
+    amount: 1800,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Shopping',
+  },
+  {
+    id: 'eval-57',
+    description: 'PVR INOX IMAX 3D Movie Tickets',
+    amount: 950,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Entertainment',
+  },
+  {
+    id: 'eval-58',
+    description: 'BookMyShow Live Concert Pass',
+    amount: 2500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Entertainment',
+  },
+  {
+    id: 'eval-59',
+    description: 'Steam Games Digital Video Game',
+    amount: 1999,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Entertainment',
+  },
+  {
+    id: 'eval-60',
+    description: 'PlayStation Network Store Game',
+    amount: 3499,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Entertainment',
+  },
+  {
+    id: 'eval-61',
+    description: 'Cinepolis Dolby Atmos Cinema',
+    amount: 650,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Entertainment',
+  },
+  {
+    id: 'eval-62',
+    description: 'Uniqlo Airism Summer Shirts',
+    amount: 4490,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Shopping',
+  },
 
-  { id: 'eval-63', description: 'Netflix 4K UHD Premium Plan', amount: 649, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
-  { id: 'eval-64', description: 'Spotify Family Music Subscription', amount: 179, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
-  { id: 'eval-65', description: 'Disney Plus Hotstar Annual Super', amount: 899, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
-  { id: 'eval-66', description: 'YouTube Premium Family Plan', amount: 189, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
-  { id: 'eval-67', description: 'GitHub Copilot Individual AI Tool', amount: 850, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
-  { id: 'eval-68', description: 'Cult Elite Gym Fitness Pass', amount: 2200, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
-  { id: 'eval-69', description: 'Apple One Cloud & Music Bundle', amount: 365, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
-  { id: 'eval-70', description: 'The Ken Annual Tech Journalism', amount: 2999, type: 'EXPENSE', groundTruthCategory: 'Subscriptions' },
+  {
+    id: 'eval-63',
+    description: 'Netflix 4K UHD Premium Plan',
+    amount: 649,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
+  {
+    id: 'eval-64',
+    description: 'Spotify Family Music Subscription',
+    amount: 179,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
+  {
+    id: 'eval-65',
+    description: 'Disney Plus Hotstar Annual Super',
+    amount: 899,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
+  {
+    id: 'eval-66',
+    description: 'YouTube Premium Family Plan',
+    amount: 189,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
+  {
+    id: 'eval-67',
+    description: 'GitHub Copilot Individual AI Tool',
+    amount: 850,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
+  {
+    id: 'eval-68',
+    description: 'Cult Elite Gym Fitness Pass',
+    amount: 2200,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
+  {
+    id: 'eval-69',
+    description: 'Apple One Cloud & Music Bundle',
+    amount: 365,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
+  {
+    id: 'eval-70',
+    description: 'The Ken Annual Tech Journalism',
+    amount: 2999,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Subscriptions',
+  },
 
-  { id: 'eval-71', description: 'MakeMyTrip Flight Tickets Goa', amount: 8400, type: 'EXPENSE', groundTruthCategory: 'Travel' },
-  { id: 'eval-72', description: 'IndiGo Airlines Passenger Flight', amount: 6200, type: 'EXPENSE', groundTruthCategory: 'Travel' },
-  { id: 'eval-73', description: 'Airbnb Mountain Villa Stay', amount: 12500, type: 'EXPENSE', groundTruthCategory: 'Travel' },
-  { id: 'eval-74', description: 'IRCTC Express Train Reservation', amount: 1450, type: 'EXPENSE', groundTruthCategory: 'Travel' },
-  { id: 'eval-75', description: 'ClearTrip Hotel Booking Kerala', amount: 7800, type: 'EXPENSE', groundTruthCategory: 'Travel' },
-  { id: 'eval-76', description: 'Goibibo Weekend Resort Booking', amount: 6900, type: 'EXPENSE', groundTruthCategory: 'Travel' },
+  {
+    id: 'eval-71',
+    description: 'MakeMyTrip Flight Tickets Goa',
+    amount: 8400,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Travel',
+  },
+  {
+    id: 'eval-72',
+    description: 'IndiGo Airlines Passenger Flight',
+    amount: 6200,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Travel',
+  },
+  {
+    id: 'eval-73',
+    description: 'Airbnb Mountain Villa Stay',
+    amount: 12500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Travel',
+  },
+  {
+    id: 'eval-74',
+    description: 'IRCTC Express Train Reservation',
+    amount: 1450,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Travel',
+  },
+  {
+    id: 'eval-75',
+    description: 'ClearTrip Hotel Booking Kerala',
+    amount: 7800,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Travel',
+  },
+  {
+    id: 'eval-76',
+    description: 'Goibibo Weekend Resort Booking',
+    amount: 6900,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Travel',
+  },
 
-  { id: 'eval-77', description: 'Monthly Tech Lead Salary Inflow', amount: 110000, type: 'INCOME', groundTruthCategory: 'Salary' },
-  { id: 'eval-78', description: 'Infosys Corp Direct Salary Deposit', amount: 95000, type: 'INCOME', groundTruthCategory: 'Salary' },
-  { id: 'eval-79', description: 'Wipro Limited Monthly Payroll', amount: 88000, type: 'INCOME', groundTruthCategory: 'Salary' },
-  { id: 'eval-80', description: 'TCS Enterprise Salary Credit', amount: 105000, type: 'INCOME', groundTruthCategory: 'Salary' },
-  { id: 'eval-81', description: 'Google India Engineering Payroll', amount: 185000, type: 'INCOME', groundTruthCategory: 'Salary' },
-  { id: 'eval-82', description: 'Upwork Global Escrow Freelance', amount: 24000, type: 'INCOME', groundTruthCategory: 'Freelance' },
-  { id: 'eval-83', description: 'Toptal Client Retainer Payout', amount: 35000, type: 'INCOME', groundTruthCategory: 'Freelance' },
-  { id: 'eval-84', description: 'Fiverr International Gig Payout', amount: 14500, type: 'INCOME', groundTruthCategory: 'Freelance' },
-  { id: 'eval-85', description: 'Consulting Honorarium Wire Credit', amount: 28000, type: 'INCOME', groundTruthCategory: 'Freelance' },
-  { id: 'eval-86', description: 'Stripe Merchant Payout Web App', amount: 19500, type: 'INCOME', groundTruthCategory: 'Freelance' },
-  { id: 'eval-87', description: 'Quarterly Performance Bonus Direct Credit', amount: 45000, type: 'INCOME', groundTruthCategory: 'Salary' },
-  { id: 'eval-88', description: 'Annual Retention Bonus Payroll Deposit', amount: 75000, type: 'INCOME', groundTruthCategory: 'Salary' },
+  {
+    id: 'eval-77',
+    description: 'Monthly Tech Lead Salary Inflow',
+    amount: 110000,
+    type: 'INCOME',
+    groundTruthCategory: 'Salary',
+  },
+  {
+    id: 'eval-78',
+    description: 'Infosys Corp Direct Salary Deposit',
+    amount: 95000,
+    type: 'INCOME',
+    groundTruthCategory: 'Salary',
+  },
+  {
+    id: 'eval-79',
+    description: 'Wipro Limited Monthly Payroll',
+    amount: 88000,
+    type: 'INCOME',
+    groundTruthCategory: 'Salary',
+  },
+  {
+    id: 'eval-80',
+    description: 'TCS Enterprise Salary Credit',
+    amount: 105000,
+    type: 'INCOME',
+    groundTruthCategory: 'Salary',
+  },
+  {
+    id: 'eval-81',
+    description: 'Google India Engineering Payroll',
+    amount: 185000,
+    type: 'INCOME',
+    groundTruthCategory: 'Salary',
+  },
+  {
+    id: 'eval-82',
+    description: 'Upwork Global Escrow Freelance',
+    amount: 24000,
+    type: 'INCOME',
+    groundTruthCategory: 'Freelance',
+  },
+  {
+    id: 'eval-83',
+    description: 'Toptal Client Retainer Payout',
+    amount: 35000,
+    type: 'INCOME',
+    groundTruthCategory: 'Freelance',
+  },
+  {
+    id: 'eval-84',
+    description: 'Fiverr International Gig Payout',
+    amount: 14500,
+    type: 'INCOME',
+    groundTruthCategory: 'Freelance',
+  },
+  {
+    id: 'eval-85',
+    description: 'Consulting Honorarium Wire Credit',
+    amount: 28000,
+    type: 'INCOME',
+    groundTruthCategory: 'Freelance',
+  },
+  {
+    id: 'eval-86',
+    description: 'Stripe Merchant Payout Web App',
+    amount: 19500,
+    type: 'INCOME',
+    groundTruthCategory: 'Freelance',
+  },
+  {
+    id: 'eval-87',
+    description: 'Quarterly Performance Bonus Direct Credit',
+    amount: 45000,
+    type: 'INCOME',
+    groundTruthCategory: 'Salary',
+  },
+  {
+    id: 'eval-88',
+    description: 'Annual Retention Bonus Payroll Deposit',
+    amount: 75000,
+    type: 'INCOME',
+    groundTruthCategory: 'Salary',
+  },
 
-  { id: 'eval-89', description: 'Zerodha Mutual Fund SIP Investment', amount: 10000, type: 'EXPENSE', groundTruthCategory: 'Investment' },
-  { id: 'eval-90', description: 'Groww Nifty 50 Index Fund SIP', amount: 8000, type: 'EXPENSE', groundTruthCategory: 'Investment' },
-  { id: 'eval-91', description: 'Kuvera Direct Equity Investment', amount: 15000, type: 'EXPENSE', groundTruthCategory: 'Investment' },
-  { id: 'eval-92', description: 'HDFC Securities Bluechip SIP', amount: 12000, type: 'EXPENSE', groundTruthCategory: 'Investment' },
-  { id: 'eval-93', description: 'ICICI Prudential Gold ETF Purchase', amount: 5000, type: 'EXPENSE', groundTruthCategory: 'Investment' },
-  { id: 'eval-94', description: 'NPS Tier 1 National Pension Scheme', amount: 7500, type: 'EXPENSE', groundTruthCategory: 'Investment' },
-  { id: 'eval-95', description: 'Coursera Machine Learning Specialization', amount: 3499, type: 'EXPENSE', groundTruthCategory: 'Education' },
-  { id: 'eval-96', description: 'Udemy Full-Stack Web Development Course', amount: 599, type: 'EXPENSE', groundTruthCategory: 'Education' },
-  { id: 'eval-97', description: 'O\'Reilly Safari Technical Learning Library', amount: 3600, type: 'EXPENSE', groundTruthCategory: 'Education' },
-  { id: 'eval-98', description: 'AWS Certified Solutions Architect Exam', amount: 12500, type: 'EXPENSE', groundTruthCategory: 'Education' },
-  { id: 'eval-99', description: 'Stanford Online Advanced Algorithms', amount: 18000, type: 'EXPENSE', groundTruthCategory: 'Education' },
-  { id: 'eval-100', description: 'Harvard Business Review Digital Subscription', amount: 4200, type: 'EXPENSE', groundTruthCategory: 'Education' },
+  {
+    id: 'eval-89',
+    description: 'Zerodha Mutual Fund SIP Investment',
+    amount: 10000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Investment',
+  },
+  {
+    id: 'eval-90',
+    description: 'Groww Nifty 50 Index Fund SIP',
+    amount: 8000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Investment',
+  },
+  {
+    id: 'eval-91',
+    description: 'Kuvera Direct Equity Investment',
+    amount: 15000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Investment',
+  },
+  {
+    id: 'eval-92',
+    description: 'HDFC Securities Bluechip SIP',
+    amount: 12000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Investment',
+  },
+  {
+    id: 'eval-93',
+    description: 'ICICI Prudential Gold ETF Purchase',
+    amount: 5000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Investment',
+  },
+  {
+    id: 'eval-94',
+    description: 'NPS Tier 1 National Pension Scheme',
+    amount: 7500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Investment',
+  },
+  {
+    id: 'eval-95',
+    description: 'Coursera Machine Learning Specialization',
+    amount: 3499,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Education',
+  },
+  {
+    id: 'eval-96',
+    description: 'Udemy Full-Stack Web Development Course',
+    amount: 599,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Education',
+  },
+  {
+    id: 'eval-97',
+    description: "O'Reilly Safari Technical Learning Library",
+    amount: 3600,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Education',
+  },
+  {
+    id: 'eval-98',
+    description: 'AWS Certified Solutions Architect Exam',
+    amount: 12500,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Education',
+  },
+  {
+    id: 'eval-99',
+    description: 'Stanford Online Advanced Algorithms',
+    amount: 18000,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Education',
+  },
+  {
+    id: 'eval-100',
+    description: 'Harvard Business Review Digital Subscription',
+    amount: 4200,
+    type: 'EXPENSE',
+    groundTruthCategory: 'Education',
+  },
 ];
 
 export function calculateFinancialHealthScore(
@@ -1647,31 +3037,79 @@ export function calculateFinancialHealthScore(
       score: 50,
       status: 'FAIR',
       components: [
-        { label: 'Budget Adherence', score: 18, max: 25, weightPct: 25, note: 'Awaiting monthly income baseline' },
-        { label: 'Savings Rate', score: 14, max: 20, weightPct: 20, note: 'Regular savings cadence observed' },
-        { label: 'Emergency Fund', score: 14, max: 20, weightPct: 20, note: 'Baseline liquid reserves' },
-        { label: 'Debt Burden', score: 12, max: 15, weightPct: 15, note: 'Manageable liability level' },
-        { label: 'Cash Flow Stability', score: 7, max: 10, weightPct: 10, note: 'Stable monthly balance' },
-        { label: 'Spending Stability', score: 7, max: 10, weightPct: 10, note: 'Normal expense variance' },
+        {
+          label: 'Budget Adherence',
+          score: 18,
+          max: 25,
+          weightPct: 25,
+          note: 'Awaiting monthly income baseline',
+        },
+        {
+          label: 'Savings Rate',
+          score: 14,
+          max: 20,
+          weightPct: 20,
+          note: 'Regular savings cadence observed',
+        },
+        {
+          label: 'Emergency Fund',
+          score: 14,
+          max: 20,
+          weightPct: 20,
+          note: 'Baseline liquid reserves',
+        },
+        {
+          label: 'Debt Burden',
+          score: 12,
+          max: 15,
+          weightPct: 15,
+          note: 'Manageable liability level',
+        },
+        {
+          label: 'Cash Flow Stability',
+          score: 7,
+          max: 10,
+          weightPct: 10,
+          note: 'Stable monthly balance',
+        },
+        {
+          label: 'Spending Stability',
+          score: 7,
+          max: 10,
+          weightPct: 10,
+          note: 'Normal expense variance',
+        },
       ],
       summary: 'Educational indicator only. Based on 6 normalized financial health pillars.',
     };
   }
 
-  const budgetScore = Math.min(25, Math.max(0, Math.round(25 * (1 - Math.max(0, budgetAdherenceRatio - 0.75) * 2))));
+  const budgetScore = Math.min(
+    25,
+    Math.max(0, Math.round(25 * (1 - Math.max(0, budgetAdherenceRatio - 0.75) * 2)))
+  );
 
   const savingsRate = Math.max(0, (income - expenses) / income);
   const savingsScore = Math.min(20, Math.round(Math.min(1, savingsRate / 0.3) * 20));
 
   const emergencyScore = Math.min(20, Math.round(Math.min(1, emergencyMonthsRunway / 6.0) * 20));
 
-  const debtScore = Math.min(15, Math.max(0, Math.round(15 * (1 - Math.min(1, debtToIncomeRatio / 0.5)))));
+  const debtScore = Math.min(
+    15,
+    Math.max(0, Math.round(15 * (1 - Math.min(1, debtToIncomeRatio / 0.5))))
+  );
 
   const cashFlowScore = expenses < income * 0.85 ? 10 : expenses < income ? 7 : 3;
 
   const stabilityScore = 9;
 
-  const totalScore = Math.min(100, Math.max(10, budgetScore + savingsScore + emergencyScore + debtScore + cashFlowScore + stabilityScore));
+  const totalScore = Math.min(
+    100,
+    Math.max(
+      10,
+      budgetScore + savingsScore + emergencyScore + debtScore + cashFlowScore + stabilityScore
+    )
+  );
 
   let status: 'EXCELLENT' | 'GOOD' | 'FAIR' | 'NEEDS_ATTENTION';
   if (totalScore >= 80) status = 'EXCELLENT';
@@ -1683,22 +3121,73 @@ export function calculateFinancialHealthScore(
     score: totalScore,
     status,
     components: [
-      { label: 'Budget Adherence', score: budgetScore, max: 25, weightPct: 25, note: `${(budgetAdherenceRatio * 100).toFixed(0)}% of monthly limit utilized` },
-      { label: 'Savings Rate', score: savingsScore, max: 20, weightPct: 20, note: `${(savingsRate * 100).toFixed(0)}% net savings velocity` },
-      { label: 'Emergency Fund', score: emergencyScore, max: 20, weightPct: 20, note: `${emergencyMonthsRunway.toFixed(1)} months expense coverage` },
-      { label: 'Debt Burden', score: debtScore, max: 15, weightPct: 15, note: `${(debtToIncomeRatio * 100).toFixed(0)}% debt-to-income ratio` },
-      { label: 'Cash Flow Stability', score: cashFlowScore, max: 10, weightPct: 10, note: expenses < income ? 'Positive cash surplus' : 'Deficit runway' },
-      { label: 'Spending Stability', score: stabilityScore, max: 10, weightPct: 10, note: 'Low daily volatility across categories' },
+      {
+        label: 'Budget Adherence',
+        score: budgetScore,
+        max: 25,
+        weightPct: 25,
+        note: `${(budgetAdherenceRatio * 100).toFixed(0)}% of monthly limit utilized`,
+      },
+      {
+        label: 'Savings Rate',
+        score: savingsScore,
+        max: 20,
+        weightPct: 20,
+        note: `${(savingsRate * 100).toFixed(0)}% net savings velocity`,
+      },
+      {
+        label: 'Emergency Fund',
+        score: emergencyScore,
+        max: 20,
+        weightPct: 20,
+        note: `${emergencyMonthsRunway.toFixed(1)} months expense coverage`,
+      },
+      {
+        label: 'Debt Burden',
+        score: debtScore,
+        max: 15,
+        weightPct: 15,
+        note: `${(debtToIncomeRatio * 100).toFixed(0)}% debt-to-income ratio`,
+      },
+      {
+        label: 'Cash Flow Stability',
+        score: cashFlowScore,
+        max: 10,
+        weightPct: 10,
+        note: expenses < income ? 'Positive cash surplus' : 'Deficit runway',
+      },
+      {
+        label: 'Spending Stability',
+        score: stabilityScore,
+        max: 10,
+        weightPct: 10,
+        note: 'Low daily volatility across categories',
+      },
     ],
-    summary: 'Financial Health Indicator (Educational/informational indicator only). Evaluated across 6 normalized multi-pillar dimensions.',
+    summary:
+      'Financial Health Indicator (Educational/informational indicator only). Evaluated across 6 normalized multi-pillar dimensions.',
   };
 }
 
 export function calculateModelEvaluationMetrics(transactions: Transaction[]) {
   const categories: TransactionCategory[] = [
-    'Food', 'Groceries', 'Transport', 'Rent', 'Utilities',
-    'Entertainment', 'Healthcare', 'Shopping', 'Travel', 'Investment',
-    'Salary', 'Freelance', 'Subscriptions', 'Education', 'Bills', 'Insurance', 'Other'
+    'Food',
+    'Groceries',
+    'Transport',
+    'Rent',
+    'Utilities',
+    'Entertainment',
+    'Healthcare',
+    'Shopping',
+    'Travel',
+    'Investment',
+    'Salary',
+    'Freelance',
+    'Subscriptions',
+    'Education',
+    'Bills',
+    'Insurance',
+    'Other',
   ];
 
   const confusionMatrix: Record<string, Record<string, number>> = {};
@@ -1752,11 +3241,16 @@ export function calculateModelEvaluationMetrics(transactions: Transaction[]) {
     }
   }
 
-  const macroPrecision = evaluatedClassesCount > 0 ? Math.round((precisionSum / evaluatedClassesCount) * 1000) / 10 : 96.5;
-  const macroRecall = evaluatedClassesCount > 0 ? Math.round((recallSum / evaluatedClassesCount) * 1000) / 10 : 95.8;
-  const macroF1 = Math.round((2 * (macroPrecision * macroRecall) / (macroPrecision + macroRecall)) * 10) / 10;
+  const macroPrecision =
+    evaluatedClassesCount > 0
+      ? Math.round((precisionSum / evaluatedClassesCount) * 1000) / 10
+      : 96.5;
+  const macroRecall =
+    evaluatedClassesCount > 0 ? Math.round((recallSum / evaluatedClassesCount) * 1000) / 10 : 95.8;
+  const macroF1 =
+    Math.round(((2 * (macroPrecision * macroRecall)) / (macroPrecision + macroRecall)) * 10) / 10;
 
-  const txList = transactions.filter(t => t.type === 'EXPENSE');
+  const txList = transactions.filter((t) => t.type === 'EXPENSE');
   const splitIdx = Math.floor(txList.length * 0.7);
   const trainSet = txList.slice(0, splitIdx);
   const testSet = txList.slice(splitIdx);
@@ -1781,7 +3275,7 @@ export function calculateModelEvaluationMetrics(transactions: Transaction[]) {
 
     mae = Math.round((absErrorSum / testSet.length) * 10) / 10;
     rmse = Math.round(Math.sqrt(ssRes / testSet.length) * 10) / 10;
-    rSquared = ssTot > 0 ? Math.round(Math.max(0, 1 - (ssRes / ssTot)) * 100) / 100 : 0.84;
+    rSquared = ssTot > 0 ? Math.round(Math.max(0, 1 - ssRes / ssTot) * 100) / 100 : 0.84;
   }
 
   return {
@@ -1798,13 +3292,13 @@ export function calculateModelEvaluationMetrics(transactions: Transaction[]) {
       f1Score: macroF1,
       totalEvaluated: totalSamples,
       correctPredictions,
-      userCorrectionsLogged: transactions.filter(t => t.userCorrected).length,
+      userCorrectionsLogged: transactions.filter((t) => t.userCorrected).length,
     },
     confusionMatrix: {
       categories: categories.slice(0, 10),
-      matrix: categories.slice(0, 10).map(actual => ({
+      matrix: categories.slice(0, 10).map((actual) => ({
         actualCategory: actual,
-        predictions: categories.slice(0, 10).map(pred => confusionMatrix[actual][pred]),
+        predictions: categories.slice(0, 10).map((pred) => confusionMatrix[actual][pred]),
       })),
     },
     anomalyDetection: {
@@ -1823,4 +3317,3 @@ export function calculateModelEvaluationMetrics(transactions: Transaction[]) {
     },
   };
 }
-

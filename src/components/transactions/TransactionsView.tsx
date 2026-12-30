@@ -1,18 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Search,
-  Filter,
   Plus,
   Upload,
   Download,
   ShieldCheck,
   Edit2,
   Trash2,
-  CheckCircle2,
-  AlertTriangle,
-  RefreshCw,
-  Sparkles,
-  Layers,
+  ArrowLeftRight,
+  RotateCcw,
   ChevronLeft,
   ChevronRight,
   ArrowUpDown,
@@ -20,17 +16,107 @@ import {
   FileText,
   Camera,
   Mic,
-  Building2,
   Eye,
-  Info,
-  Calendar,
-  CreditCard,
+  Paperclip,
+  AlertTriangle,
+  CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
-import { Transaction, TransactionCategory, TransactionType, PaymentMethod, FinancialAccount } from '../../types';
+import {
+  Transaction,
+  TransactionCategory,
+  TransactionType,
+  PaymentMethod,
+  FinancialAccount,
+} from '../../types';
 import { api } from '../../lib/api';
-import { formatCurrency, formatDate, truncateHash, CATEGORY_COLORS } from '../../lib/utils';
+import { formatCurrency, formatDate, truncateHash } from '../../lib/utils';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { TableSkeleton } from '../common/Skeleton';
+import {
+  Button,
+  CurrencyValue,
+  EmptyState,
+  ErrorState,
+  FinancialCard,
+  StatusBadge,
+  type BadgeTone,
+} from '../ui';
+
+const ALL_CATEGORIES: TransactionCategory[] = [
+  'Food',
+  'Groceries',
+  'Transport',
+  'Shopping',
+  'Entertainment',
+  'Bills',
+  'Utilities',
+  'Healthcare',
+  'Education',
+  'Travel',
+  'Subscriptions',
+  'Rent',
+  'Insurance',
+  'Investment',
+  'Salary',
+  'Freelance',
+  'Other',
+];
+
+const PAYMENT_METHODS: PaymentMethod[] = [
+  'Credit Card',
+  'Debit Card',
+  'UPI / Instant Transfer',
+  'Bank Transfer',
+  'Net Banking',
+  'Cash',
+];
+
+type ReceiptSummaryItem = {
+  id: string;
+  merchant?: string;
+  amount?: number;
+  date?: string;
+  linkedTransactionId?: string | null;
+};
+
+function makeIdempotencyKey(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getSignedFlow(tx: Transaction): {
+  sign: '+' | '-';
+  tone: 'positive' | 'negative' | 'neutral';
+  badgeLabel: string;
+  badgeTone: BadgeTone;
+} {
+  if (tx.type === 'INCOME') {
+    return { sign: '+', tone: 'positive', badgeLabel: 'Income', badgeTone: 'positive' };
+  }
+  if (tx.type === 'REFUND') {
+    return { sign: '+', tone: 'positive', badgeLabel: 'Refund', badgeTone: 'info' };
+  }
+  if (tx.type === 'TRANSFER') {
+    const isIn = tx.transferDirection === 'IN';
+    return {
+      sign: isIn ? '+' : '-',
+      tone: isIn ? 'positive' : 'neutral',
+      badgeLabel: isIn ? 'Transfer In' : 'Transfer Out',
+      badgeTone: 'info',
+    };
+  }
+  if (tx.type === 'ADJUSTMENT') {
+    const isCredit = tx.adjustmentDirection !== 'DEBIT';
+    return {
+      sign: isCredit ? '+' : '-',
+      tone: isCredit ? 'positive' : 'negative',
+      badgeLabel: isCredit ? 'Adj. Credit' : 'Adj. Debit',
+      badgeTone: 'warning',
+    };
+  }
+  return { sign: '-', tone: 'negative', badgeLabel: 'Expense', badgeTone: 'neutral' };
+}
 
 export const TransactionsView: React.FC = () => {
   const {
@@ -41,11 +127,24 @@ export const TransactionsView: React.FC = () => {
     isAddTxModalOpen,
     setIsAddTxModalOpen,
   } = useAuth();
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [pagination, setPagination] = useState({ page: 1, limit: 12, totalCount: 0, totalPages: 1 });
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const { pushToast } = useTheme();
 
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
+  const [receipts, setReceipts] = useState<ReceiptSummaryItem[]>([]);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: 12,
+    totalCount: 0,
+    totalPages: 1,
+  });
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+
+  // Filters & sorting
   const [search, setSearch] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedType, setSelectedType] = useState<string>('ALL');
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('ALL');
@@ -53,31 +152,36 @@ export const TransactionsView: React.FC = () => {
   const [endDate, setEndDate] = useState<string>('');
   const [minAmount, setMinAmount] = useState<string>('');
   const [maxAmount, setMaxAmount] = useState<string>('');
-  const [sortBy, setSortBy] = useState<string>('date');
+  const [sortBy, setSortBy] = useState<'date' | 'amount'>('date');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
+  // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState<boolean>(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [inspectingTx, setInspectingTx] = useState<Transaction | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Transaction | null>(null);
 
-  const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
-
+  // Add / Edit form state
   const [formData, setFormData] = useState<{
     description: string;
     amount: string;
     type: TransactionType;
+    adjustmentDirection: 'CREDIT' | 'DEBIT';
     category: TransactionCategory;
     paymentMethod: PaymentMethod;
     merchant: string;
     date: string;
     notes: string;
     isRecurring: boolean;
-    accountId?: string;
+    accountId: string;
+    receiptId: string;
   }>({
     description: '',
     amount: '',
     type: 'EXPENSE',
+    adjustmentDirection: 'CREDIT',
     category: 'Food',
     paymentMethod: 'Credit Card',
     merchant: '',
@@ -85,33 +189,89 @@ export const TransactionsView: React.FC = () => {
     notes: '',
     isRecurring: false,
     accountId: '',
+    receiptId: '',
   });
+  const [txIdempotencyKey, setTxIdempotencyKey] = useState<string>('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSavingTx, setIsSavingTx] = useState<boolean>(false);
 
+  // AI category suggestion preview
   const [aiPreview, setAiPreview] = useState<{
     predictedCategory: string;
     confidence: number;
     extractedMerchant: string;
     explanation: string;
-    reasons?: string[];
     subcategory?: string;
   } | null>(null);
-  const [isPreviewingAi, setIsPreviewingAi] = useState<boolean>(false);
 
+  // Transfer form state
+  const [transferForm, setTransferForm] = useState({
+    fromAccountId: '',
+    toAccountId: '',
+    amount: '',
+    date: new Date().toISOString().split('T')[0],
+    description: '',
+    notes: '',
+  });
+  const [transferIdempotencyKey, setTransferIdempotencyKey] = useState<string>('');
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [isSubmittingTransfer, setIsSubmittingTransfer] = useState<boolean>(false);
+
+  // Details inline category edit & reversal state
+  const [inlineCategory, setInlineCategory] = useState<TransactionCategory>('Other');
+  const [isUpdatingCategory, setIsUpdatingCategory] = useState<boolean>(false);
+  const [reversalReason, setReversalReason] = useState<string>('');
+  const [isReversing, setIsReversing] = useState<boolean>(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+
+  // Delete state
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Batch import state
   const [importText, setImportText] = useState<string>('');
   const [isImporting, setIsImporting] = useState<boolean>(false);
-  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<{
+    tone: 'positive' | 'negative';
+    text: string;
+  } | null>(null);
 
-  const fetchTransactions = async () => {
+  const activeAccounts = useMemo(() => accounts.filter((a) => a.status !== 'CLOSED'), [accounts]);
+
+  const accountById = useMemo(() => {
+    const map = new Map<string, FinancialAccount>();
+    for (const acc of accounts) {
+      map.set(acc.id, acc);
+    }
+    return map;
+  }, [accounts]);
+
+  const loadSupportingData = useCallback(async () => {
+    try {
+      const [accRes, recRes] = await Promise.all([
+        api.getAccounts().catch(() => ({ accounts: [] as FinancialAccount[] })),
+        api.getReceipts().catch(() => ({ receipts: [] as ReceiptSummaryItem[] })),
+      ]);
+      setAccounts(accRes.accounts || []);
+      setReceipts((recRes.receipts || []) as ReceiptSummaryItem[]);
+    } catch {
+      // Non-blocking supporting lookups
+    }
+  }, []);
+
+  const fetchTransactions = useCallback(async () => {
     try {
       setIsLoading(true);
+      setFetchError(null);
       const params: Record<string, string> = {
-        page: pagination.page.toString(),
-        limit: pagination.limit.toString(),
+        page: String(pagination.page),
+        limit: String(pagination.limit),
         sortBy,
         sortOrder,
       };
 
-      if (search) params.search = search;
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (selectedAccountId !== 'ALL') params.accountId = selectedAccountId;
       if (selectedCategory !== 'ALL') params.category = selectedCategory;
       if (selectedType !== 'ALL') params.type = selectedType;
       if (selectedPaymentMethod !== 'ALL') params.paymentMethod = selectedPaymentMethod;
@@ -121,46 +281,25 @@ export const TransactionsView: React.FC = () => {
       if (maxAmount) params.maxAmount = maxAmount;
 
       const res = await api.getTransactions(params);
-      setTransactions(res.transactions);
-      setPagination(res.pagination);
-    } catch (err) {
-      console.error(err);
+      setTransactions(res.transactions || []);
+      if (res.pagination) {
+        setPagination(res.pagination);
+      }
+    } catch (err: unknown) {
+      setFetchError(err instanceof Error ? err.message : 'Unable to load transactions right now.');
     } finally {
       setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    if (isAddTxModalOpen) {
-      setIsAddModalOpen(true);
-      setIsAddTxModalOpen(false);
-    }
-  }, [isAddTxModalOpen, setIsAddTxModalOpen]);
-
-  useEffect(() => {
-    if (!isAddModalOpen && !editingTx && !inspectingTx && !isImportModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsAddModalOpen(false);
-        setEditingTx(null);
-        setInspectingTx(null);
-        setIsImportModalOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isAddModalOpen, editingTx, inspectingTx, isImportModalOpen]);
-
-  useEffect(() => {
-    fetchTransactions();
-    api.getAccounts().then(res => setAccounts(res.accounts || [])).catch(() => { });
   }, [
     pagination.page,
+    pagination.limit,
+    sortBy,
+    sortOrder,
+    debouncedSearch,
+    selectedAccountId,
     selectedCategory,
     selectedType,
     selectedPaymentMethod,
-    sortBy,
-    sortOrder,
     startDate,
     endDate,
     minAmount,
@@ -168,137 +307,377 @@ export const TransactionsView: React.FC = () => {
   ]);
 
   useEffect(() => {
+    loadSupportingData();
+  }, [loadSupportingData]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
-      setPagination((p) => ({ ...p, page: 1 }));
-      fetchTransactions();
-    }, 300);
+      setDebouncedSearch(search.trim());
+      setPagination((p) => (p.page === 1 ? p : { ...p, page: 1 }));
+    }, 250);
     return () => clearTimeout(timer);
   }, [search]);
 
   useEffect(() => {
-    if (!formData.description || formData.description.length < 3) {
-      setAiPreview(null);
-      return;
-    }
+    fetchTransactions();
+  }, [fetchTransactions]);
 
-    const timer = setTimeout(async () => {
-      try {
-        setIsPreviewingAi(true);
-        const res = await api.previewCategorization({
-          description: formData.description,
-          amount: Number(formData.amount) || 100,
-          type: formData.type,
-        });
-        setAiPreview(res);
-        if (!editingTx && !formData.merchant && res.extractedMerchant) {
-          setFormData((f) => ({ ...f, merchant: res.extractedMerchant }));
-        }
-      } catch {
-        // ignore
-      } finally {
-        setIsPreviewingAi(false);
-      }
-    }, 250);
-
-    return () => clearTimeout(timer);
-  }, [formData.description, formData.amount, formData.type]);
-
-  const handleOpenAddModal = () => {
+  const handleOpenAddModal = useCallback(() => {
     setEditingTx(null);
+    setFormError(null);
+    setTxIdempotencyKey(makeIdempotencyKey('tx-create'));
     setFormData({
       description: '',
       amount: '',
       type: 'EXPENSE',
+      adjustmentDirection: 'CREDIT',
       category: 'Food',
       paymentMethod: 'Credit Card',
       merchant: '',
       date: new Date().toISOString().split('T')[0],
       notes: '',
       isRecurring: false,
-      accountId: accounts.length > 0 ? accounts[0].id : '',
+      accountId: activeAccounts[0]?.id || '',
+      receiptId: '',
     });
     setAiPreview(null);
     setIsAddModalOpen(true);
-  };
+  }, [activeAccounts]);
+
+  useEffect(() => {
+    if (isAddTxModalOpen) {
+      handleOpenAddModal();
+      setIsAddTxModalOpen(false);
+    }
+  }, [isAddTxModalOpen, setIsAddTxModalOpen, handleOpenAddModal]);
+
+  useEffect(() => {
+    if (
+      !isAddModalOpen &&
+      !isTransferModalOpen &&
+      !inspectingTx &&
+      !isImportModalOpen &&
+      !deleteTarget
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsAddModalOpen(false);
+        setIsTransferModalOpen(false);
+        setInspectingTx(null);
+        setIsImportModalOpen(false);
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAddModalOpen, isTransferModalOpen, inspectingTx, isImportModalOpen, deleteTarget]);
+
+  // Live AI category suggestion for quick entry
+  useEffect(() => {
+    if (!isAddModalOpen || editingTx || formData.description.trim().length < 3) {
+      setAiPreview(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.previewCategorization({
+          description: formData.description,
+          amount: Number(formData.amount) || 100,
+          type: formData.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+        });
+        setAiPreview(res);
+      } catch {
+        setAiPreview(null);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isAddModalOpen, editingTx, formData.description, formData.amount, formData.type]);
 
   const handleOpenEditModal = (tx: Transaction) => {
     setEditingTx(tx);
+    setFormError(null);
+    setTxIdempotencyKey('');
     setFormData({
       description: tx.description,
-      amount: tx.amount.toString(),
+      amount: String(tx.amount),
       type: tx.type,
+      adjustmentDirection: tx.adjustmentDirection || 'CREDIT',
       category: tx.category,
       paymentMethod: tx.paymentMethod,
       merchant: tx.merchant,
       date: tx.date,
       notes: tx.notes || '',
-      isRecurring: tx.isRecurring || false,
+      isRecurring: Boolean(tx.isRecurring),
       accountId: tx.accountId || '',
+      receiptId: tx.receiptId || '',
     });
+    setAiPreview(null);
     setIsAddModalOpen(true);
+  };
+
+  const handleOpenTransferModal = () => {
+    setTransferError(null);
+    setTransferIdempotencyKey(makeIdempotencyKey('tx-transfer'));
+    const first = activeAccounts[0];
+    const matchingSecond =
+      activeAccounts.find((a) => first && a.id !== first.id && a.currency === first.currency) ||
+      activeAccounts[1];
+    setTransferForm({
+      fromAccountId: first?.id || '',
+      toAccountId: matchingSecond?.id || '',
+      amount: '',
+      date: new Date().toISOString().split('T')[0],
+      description: '',
+      notes: '',
+    });
+    setIsTransferModalOpen(true);
+  };
+
+  const handleOpenInspect = (tx: Transaction) => {
+    setInspectingTx(tx);
+    setInlineCategory(tx.category);
+    setReversalReason('');
+    setInspectError(null);
   };
 
   const handleSaveTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.description || !formData.amount) return;
+    setFormError(null);
+
+    const trimmedDesc = formData.description.trim();
+    const numericAmount = Number(formData.amount);
+    if (!trimmedDesc) {
+      setFormError('Description is required.');
+      return;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setFormError('Amount must be greater than zero.');
+      return;
+    }
 
     try {
+      setIsSavingTx(true);
       if (editingTx) {
-        await api.updateTransaction(editingTx.id, {
-          ...formData,
-          amount: Number(formData.amount),
+        const payload: Partial<Transaction> =
+          editingTx.type === 'TRANSFER'
+            ? {
+                description: trimmedDesc,
+                category: formData.category,
+                notes: formData.notes,
+              }
+            : {
+                description: trimmedDesc,
+                amount: numericAmount,
+                type: formData.type,
+                adjustmentDirection:
+                  formData.type === 'ADJUSTMENT' ? formData.adjustmentDirection : undefined,
+                category: formData.category,
+                paymentMethod: formData.paymentMethod,
+                merchant: formData.merchant.trim() || trimmedDesc,
+                date: formData.date,
+                notes: formData.notes,
+                isRecurring: formData.isRecurring,
+                accountId: formData.accountId || undefined,
+                receiptId: formData.receiptId || undefined,
+              };
+        await api.updateTransaction(editingTx.id, payload);
+        pushToast({
+          title: 'Transaction updated and account balance reconciled.',
+          variant: 'success',
         });
       } else {
-        await api.createTransaction({
-          ...formData,
-          amount: Number(formData.amount),
-          category: formData.category || (aiPreview?.predictedCategory as any) || 'Other',
-        });
+        await api.createTransaction(
+          {
+            description: trimmedDesc,
+            amount: numericAmount,
+            type: formData.type,
+            adjustmentDirection:
+              formData.type === 'ADJUSTMENT' ? formData.adjustmentDirection : undefined,
+            category: formData.category,
+            paymentMethod: formData.paymentMethod,
+            merchant: formData.merchant.trim() || aiPreview?.extractedMerchant || trimmedDesc,
+            date: formData.date,
+            notes: formData.notes,
+            isRecurring: formData.isRecurring,
+            accountId: formData.accountId || undefined,
+            receiptId: formData.receiptId || undefined,
+          },
+          txIdempotencyKey
+        );
+        pushToast({ title: 'Transaction recorded atomically.', variant: 'success' });
       }
+
       setIsAddModalOpen(false);
-      fetchTransactions();
-    } catch (err) {
-      console.error(err);
+      await Promise.all([fetchTransactions(), loadSupportingData()]);
+    } catch (err: unknown) {
+      setFormError(
+        err instanceof Error ? err.message : 'Unable to save transaction. Please try again.'
+      );
+    } finally {
+      setIsSavingTx(false);
     }
   };
 
-  const handleDeleteTransaction = async (id: string) => {
-    if (confirm('Delete this transaction from your private database?')) {
-      try {
-        await api.deleteTransaction(id);
-        fetchTransactions();
-      } catch (err) {
-        console.error(err);
-      }
+  const handleSubmitTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTransferError(null);
+
+    if (!transferForm.fromAccountId || !transferForm.toAccountId) {
+      setTransferError('Select both source and destination accounts.');
+      return;
+    }
+    if (transferForm.fromAccountId === transferForm.toAccountId) {
+      setTransferError('Source and destination accounts must be different.');
+      return;
+    }
+    const fromAcc = accountById.get(transferForm.fromAccountId);
+    const toAcc = accountById.get(transferForm.toAccountId);
+    if (fromAcc && toAcc && fromAcc.currency !== toAcc.currency) {
+      setTransferError(
+        `Currency mismatch: ${fromAcc.name} (${fromAcc.currency}) and ${toAcc.name} (${toAcc.currency}) must use the same currency.`
+      );
+      return;
+    }
+
+    const numericAmount = Number(transferForm.amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setTransferError('Transfer amount must be greater than zero.');
+      return;
+    }
+
+    try {
+      setIsSubmittingTransfer(true);
+      await api.createTransfer(
+        {
+          fromAccountId: transferForm.fromAccountId,
+          toAccountId: transferForm.toAccountId,
+          amount: numericAmount,
+          date: transferForm.date,
+          description: transferForm.description.trim() || undefined,
+          notes: transferForm.notes.trim() || undefined,
+        },
+        transferIdempotencyKey
+      );
+      setIsTransferModalOpen(false);
+      pushToast({
+        title: 'Transfer completed atomically across both accounts.',
+        variant: 'success',
+      });
+      await Promise.all([fetchTransactions(), loadSupportingData()]);
+    } catch (err: unknown) {
+      setTransferError(err instanceof Error ? err.message : 'Transfer failed.');
+    } finally {
+      setIsSubmittingTransfer(false);
+    }
+  };
+
+  const handleInlineCategorySave = async () => {
+    if (!inspectingTx || inlineCategory === inspectingTx.category) return;
+    try {
+      setIsUpdatingCategory(true);
+      setInspectError(null);
+      const res = await api.updateTransaction(inspectingTx.id, { category: inlineCategory });
+      setInspectingTx(res.transaction);
+      pushToast({ title: `Category updated to ${inlineCategory}.`, variant: 'success' });
+      await fetchTransactions();
+    } catch (err: unknown) {
+      setInspectError(err instanceof Error ? err.message : 'Failed to update category.');
+    } finally {
+      setIsUpdatingCategory(false);
+    }
+  };
+
+  const handleReverseTransaction = async () => {
+    if (!inspectingTx || inspectingTx.isReversed) return;
+    try {
+      setIsReversing(true);
+      setInspectError(null);
+      await api.reverseTransaction(
+        inspectingTx.id,
+        reversalReason.trim() || undefined,
+        makeIdempotencyKey(`tx-reverse-${inspectingTx.id}`)
+      );
+      setInspectingTx(null);
+      pushToast({
+        title: 'Compensating reversal posted and account balance restored.',
+        variant: 'success',
+      });
+      await Promise.all([fetchTransactions(), loadSupportingData()]);
+    } catch (err: unknown) {
+      setInspectError(err instanceof Error ? err.message : 'Failed to reverse transaction.');
+    } finally {
+      setIsReversing(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      setIsDeleting(true);
+      setDeleteError(null);
+      await api.deleteTransaction(deleteTarget.id);
+      setDeleteTarget(null);
+      pushToast({
+        title: 'Transaction deleted and account balance adjusted.',
+        variant: 'success',
+      });
+      await Promise.all([fetchTransactions(), loadSupportingData()]);
+    } catch (err: unknown) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete transaction.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
   const handleExport = (format: 'csv' | 'json') => {
     if (transactions.length === 0) return;
     if (format === 'csv') {
-      const headers = ['Date', 'Description', 'Amount', 'Type', 'Category', 'PaymentMethod', 'Merchant', 'BlockchainHash', 'BlockNumber'];
+      const headers = [
+        'Date',
+        'Description',
+        'Amount',
+        'Type',
+        'TransferDirection',
+        'AdjustmentDirection',
+        'Reversed',
+        'Category',
+        'Account',
+        'PaymentMethod',
+        'Merchant',
+        'LedgerHash',
+        'BlockNumber',
+      ];
       const rows = transactions.map((t) => [
         t.date,
         `"${(t.description || '').replace(/"/g, '""')}"`,
         t.amount,
         t.type,
+        t.transferDirection || '',
+        t.adjustmentDirection || '',
+        t.isReversed ? 'YES' : 'NO',
         t.category,
+        `"${(t.accountName || accountById.get(t.accountId || '')?.name || '').replace(/"/g, '""')}"`,
         `"${(t.paymentMethod || '').replace(/"/g, '""')}"`,
         `"${(t.merchant || '').replace(/"/g, '""')}"`,
         t.blockchainHash || '',
         t.blockNumber || 0,
       ]);
-      const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-      const encodedUri = encodeURI(csvContent);
+      const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `cipherledger-transactions-${new Date().toISOString().split('T')[0]}.csv`);
+      link.href = url;
+      link.download = `cipherledger-transactions-${new Date().toISOString().split('T')[0]}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
     } else {
-      const jsonStr = JSON.stringify(transactions, null, 2);
-      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(transactions, null, 2)], {
+        type: 'application/json',
+      });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -316,7 +695,7 @@ export const TransactionsView: React.FC = () => {
       setIsImporting(true);
       setImportStatus(null);
 
-      let items: any[] = [];
+      let items: Array<Record<string, unknown>> = [];
       if (importText.trim().startsWith('[') || importText.trim().startsWith('{')) {
         const parsed = JSON.parse(importText);
         items = Array.isArray(parsed) ? parsed : [parsed];
@@ -328,7 +707,7 @@ export const TransactionsView: React.FC = () => {
             items.push({
               date: cols[0] || new Date().toISOString().split('T')[0],
               description: cols[1],
-              amount: parseFloat(cols[2]) || 100,
+              amount: parseFloat(cols[2]) || 0,
               category: cols[3] || undefined,
               type: cols[4]?.toUpperCase() || 'EXPENSE',
               paymentMethod: cols[5] || 'Credit Card',
@@ -338,134 +717,233 @@ export const TransactionsView: React.FC = () => {
       }
 
       const res = await api.importTransactions(items);
-      setImportStatus(`Successfully verified and anchored ${res.count} transactions to blockchain!`);
+      setImportStatus({
+        tone: 'positive',
+        text: `Imported and hashed ${res.count} transactions.`,
+      });
+      await Promise.all([fetchTransactions(), loadSupportingData()]);
       setTimeout(() => {
         setIsImportModalOpen(false);
         setImportText('');
         setImportStatus(null);
-        fetchTransactions();
-      }, 1500);
-    } catch (err: any) {
-      setImportStatus(`Import failed: ${err.message || 'Invalid format'}`);
+      }, 900);
+    } catch (err: unknown) {
+      setImportStatus({
+        tone: 'negative',
+        text: `Import failed: ${err instanceof Error ? err.message : 'Invalid format'}`,
+      });
     } finally {
       setIsImporting(false);
     }
   };
 
-  const allCategories: TransactionCategory[] = [
-    'Food',
-    'Groceries',
-    'Transport',
-    'Shopping',
-    'Entertainment',
-    'Bills',
-    'Utilities',
-    'Healthcare',
-    'Education',
-    'Travel',
-    'Subscriptions',
-    'Rent',
-    'Insurance',
-    'Investment',
-    'Salary',
-    'Freelance',
-    'Other',
-  ];
+  const hasActiveFilters = Boolean(
+    search ||
+    selectedAccountId !== 'ALL' ||
+    selectedCategory !== 'ALL' ||
+    selectedType !== 'ALL' ||
+    selectedPaymentMethod !== 'ALL' ||
+    startDate ||
+    endDate ||
+    minAmount ||
+    maxAmount
+  );
+
+  const resetFilters = () => {
+    setSearch('');
+    setDebouncedSearch('');
+    setSelectedAccountId('ALL');
+    setSelectedCategory('ALL');
+    setSelectedType('ALL');
+    setSelectedPaymentMethod('ALL');
+    setStartDate('');
+    setEndDate('');
+    setMinAmount('');
+    setMaxAmount('');
+    setPagination((p) => ({ ...p, page: 1 }));
+  };
+
+  const toggleSort = (field: 'date' | 'amount') => {
+    if (sortBy === field) {
+      setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(field);
+      setSortOrder('desc');
+    }
+    setPagination((p) => ({ ...p, page: 1 }));
+  };
+
+  const selectableReceipts = useMemo(
+    () =>
+      receipts.filter(
+        (r) => !r.linkedTransactionId || (editingTx && r.linkedTransactionId === editingTx.id)
+      ),
+    [receipts, editingTx]
+  );
+
+  const inputClass =
+    'w-full rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-3 py-2 text-xs text-[var(--cl-text)] placeholder:text-[var(--cl-text-muted)] focus:border-[var(--cl-primary)] focus:outline-none transition-colors';
 
   return (
-    <div className="space-y-6 pb-12 animate-in fade-in duration-200">
-      {/* View Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-5 pb-12" data-testid="transactions-view">
+      {/* Header */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Financial Transactions Ledger</h1>
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
-              Double-Entry Ledger
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold tracking-tight text-[var(--cl-text)]">
+              Transactions &amp; Transfers
+            </h1>
+            <StatusBadge tone="info">Atomic Ledger</StatusBadge>
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Real-time AI categorization • Fabric-Compatible Ledger Simulation
+          <p className="mt-0.5 text-xs text-[var(--cl-text-secondary)]">
+            Every entry updates account balances atomically and appends a SHA-256 verification
+            digest.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Export Buttons */}
-          <button
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={<Download className="h-3.5 w-3.5" />}
+            disabled={transactions.length === 0}
             onClick={() => handleExport('csv')}
-            disabled={transactions.length === 0}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold shadow-xs transition-colors disabled:opacity-40"
-            title="Export filtered transactions as CSV"
           >
-            <Download className="w-3.5 h-3.5 text-slate-500" />
-            <span>CSV</span>
-          </button>
-          <button
+            CSV
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={<Download className="h-3.5 w-3.5" />}
+            disabled={transactions.length === 0}
             onClick={() => handleExport('json')}
-            disabled={transactions.length === 0}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold shadow-xs transition-colors disabled:opacity-40"
-            title="Export filtered transactions as JSON"
           >
-            <Download className="w-3.5 h-3.5 text-slate-500" />
-            <span>JSON</span>
-          </button>
-          <button
+            JSON
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<Camera className="h-3.5 w-3.5" />}
             onClick={() => setIsReceiptModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold shadow-xs transition-all"
-            title="Scan Receipt / Invoice"
           >
-            <Camera className="w-3.5 h-3.5 text-emerald-700" />
-            <span>Scan Receipt</span>
-          </button>
-          <button
+            Receipt
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<Mic className="h-3.5 w-3.5" />}
             onClick={() => setIsVoiceModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold shadow-xs transition-all"
-            title="Voice Expense Input"
           >
-            <Mic className="w-3.5 h-3.5 text-emerald-700" />
-            <span>Voice Entry</span>
-          </button>
-          <button
+            Voice
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<Upload className="h-3.5 w-3.5" />}
             onClick={() => setIsImportModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold shadow-xs transition-all"
           >
-            <Upload className="w-3.5 h-3.5 text-slate-500" />
-            <span>Import</span>
-          </button>
-          <button
+            Import
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<ArrowLeftRight className="h-3.5 w-3.5" />}
+            disabled={activeAccounts.length < 2}
+            onClick={handleOpenTransferModal}
+            data-testid="open-transfer-modal-btn"
+          >
+            Transfer
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<Plus className="h-3.5 w-3.5" />}
             onClick={handleOpenAddModal}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold shadow-xs transition-all"
+            data-testid="open-add-tx-modal-btn"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Transaction</span>
-          </button>
+            Add Transaction
+          </Button>
         </div>
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="p-4 rounded-2xl bg-white border border-slate-200/90 shadow-xs space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      {/* Filter & Search Surface */}
+      <FinancialCard padding="md" className="space-y-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
           <div className="relative lg:col-span-2">
+            <label htmlFor="tx-search" className="sr-only">
+              Search transactions
+            </label>
             <input
+              id="tx-search"
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search description, merchant, or notes..."
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 pl-9 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-600 focus:bg-white transition-colors"
+              className={`${inputClass} pl-9`}
             />
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cl-text-muted)]" />
           </div>
 
           <div>
+            <label htmlFor="tx-account-filter" className="sr-only">
+              Filter by account
+            </label>
             <select
+              id="tx-account-filter"
+              value={selectedAccountId}
+              onChange={(e) => {
+                setSelectedAccountId(e.target.value);
+                setPagination((p) => ({ ...p, page: 1 }));
+              }}
+              className={inputClass}
+            >
+              <option value="ALL">All Accounts</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name} ({acc.currency})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="tx-type-filter" className="sr-only">
+              Filter by flow type
+            </label>
+            <select
+              id="tx-type-filter"
+              value={selectedType}
+              onChange={(e) => {
+                setSelectedType(e.target.value);
+                setPagination((p) => ({ ...p, page: 1 }));
+              }}
+              className={inputClass}
+              data-testid="tx-type-filter"
+            >
+              <option value="ALL">All Types</option>
+              <option value="EXPENSE">Expenses</option>
+              <option value="INCOME">Income</option>
+              <option value="TRANSFER">Transfers</option>
+              <option value="REFUND">Refunds</option>
+              <option value="ADJUSTMENT">Adjustments</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="tx-category-filter" className="sr-only">
+              Filter by category
+            </label>
+            <select
+              id="tx-category-filter"
               value={selectedCategory}
               onChange={(e) => {
                 setSelectedCategory(e.target.value);
                 setPagination((p) => ({ ...p, page: 1 }));
               }}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-600 focus:bg-white"
+              className={inputClass}
             >
               <option value="ALL">All Categories</option>
-              {allCategories.map((c) => (
+              {ALL_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -474,229 +952,311 @@ export const TransactionsView: React.FC = () => {
           </div>
 
           <div>
+            <label htmlFor="tx-method-filter" className="sr-only">
+              Filter by payment method
+            </label>
             <select
-              value={selectedType}
-              onChange={(e) => {
-                setSelectedType(e.target.value);
-                setPagination((p) => ({ ...p, page: 1 }));
-              }}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-600 focus:bg-white"
-            >
-              <option value="ALL">All Flow Types</option>
-              <option value="EXPENSE">Expense Outflows</option>
-              <option value="INCOME">Income Inflows</option>
-            </select>
-          </div>
-
-          <div>
-            <select
+              id="tx-method-filter"
               value={selectedPaymentMethod}
               onChange={(e) => {
                 setSelectedPaymentMethod(e.target.value);
                 setPagination((p) => ({ ...p, page: 1 }));
               }}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-600 focus:bg-white"
+              className={inputClass}
             >
-              <option value="ALL">All Payment Methods</option>
-              <option value="Credit Card">Credit Card</option>
-              <option value="Debit Card">Debit Card</option>
-              <option value="UPI / Instant Transfer">UPI / Instant Transfer</option>
-              <option value="Bank Transfer">Bank Transfer</option>
-              <option value="Net Banking">Net Banking</option>
+              <option value="ALL">All Methods</option>
+              {PAYMENT_METHODS.map((pm) => (
+                <option key={pm} value={pm}>
+                  {pm}
+                </option>
+              ))}
             </select>
           </div>
         </div>
 
-        {/* Date and Amount Filters */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+        {/* Date, Amount Bounds & Status Summary */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--cl-border)] pt-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-slate-500 font-medium">Date:</span>
+            <span className="font-medium text-[var(--cl-text-secondary)]">Date:</span>
             <input
               type="date"
+              aria-label="Start date"
               value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-700"
+              onChange={(e) => {
+                setStartDate(e.target.value);
+                setPagination((p) => ({ ...p, page: 1 }));
+              }}
+              className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-2 py-1 text-xs text-[var(--cl-text)]"
             />
-            <span className="text-slate-400">to</span>
+            <span className="text-[var(--cl-text-muted)]">to</span>
             <input
               type="date"
+              aria-label="End date"
               value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-700"
+              onChange={(e) => {
+                setEndDate(e.target.value);
+                setPagination((p) => ({ ...p, page: 1 }));
+              }}
+              className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-2 py-1 text-xs text-[var(--cl-text)]"
             />
 
-            <span className="text-slate-300 mx-1">|</span>
+            <span className="hidden text-[var(--cl-border-strong)] sm:inline">|</span>
 
-            <span className="text-slate-500 font-medium">Amount:</span>
+            <span className="font-medium text-[var(--cl-text-secondary)]">Amount:</span>
             <input
               type="number"
+              aria-label="Minimum amount"
               placeholder="Min"
               value={minAmount}
-              onChange={(e) => setMinAmount(e.target.value)}
-              className="w-20 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-700 font-mono"
+              onChange={(e) => {
+                setMinAmount(e.target.value);
+                setPagination((p) => ({ ...p, page: 1 }));
+              }}
+              className="w-20 rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-2 py-1 font-mono text-xs text-[var(--cl-text)]"
             />
-            <span className="text-slate-400">to</span>
+            <span className="text-[var(--cl-text-muted)]">to</span>
             <input
               type="number"
+              aria-label="Maximum amount"
               placeholder="Max"
               value={maxAmount}
-              onChange={(e) => setMaxAmount(e.target.value)}
-              className="w-20 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-700 font-mono"
+              onChange={(e) => {
+                setMaxAmount(e.target.value);
+                setPagination((p) => ({ ...p, page: 1 }));
+              }}
+              className="w-20 rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-2 py-1 font-mono text-xs text-[var(--cl-text)]"
             />
 
-            {(startDate || endDate || minAmount || maxAmount || selectedCategory !== 'ALL' || selectedType !== 'ALL' || selectedPaymentMethod !== 'ALL' || search) && (
+            {hasActiveFilters && (
               <button
-                onClick={() => {
-                  setSearch('');
-                  setSelectedCategory('ALL');
-                  setSelectedType('ALL');
-                  setSelectedPaymentMethod('ALL');
-                  setStartDate('');
-                  setEndDate('');
-                  setMinAmount('');
-                  setMaxAmount('');
-                }}
-                className="text-emerald-700 hover:text-emerald-900 text-xs underline ml-2 font-medium"
+                type="button"
+                onClick={resetFilters}
+                className="ml-1 text-xs font-semibold text-[var(--cl-primary)] hover:underline"
               >
-                Reset Filters
+                Reset filters
               </button>
             )}
           </div>
 
-          <div className="text-slate-500 text-xs font-mono">
-            Showing <strong className="text-slate-900">{transactions.length}</strong> of{' '}
-            <strong className="text-slate-900">{pagination.totalCount}</strong> records
+          <div className="flex items-center gap-2 font-mono text-xs text-[var(--cl-text-secondary)]">
+            <span>
+              Showing <strong className="text-[var(--cl-text)]">{transactions.length}</strong> of{' '}
+              <strong className="text-[var(--cl-text)]">{pagination.totalCount}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={fetchTransactions}
+              aria-label="Refresh transactions"
+              className="rounded-md p-1 text-[var(--cl-text-muted)] hover:bg-[var(--cl-surface-2)] hover:text-[var(--cl-text)]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
-      </div>
+      </FinancialCard>
 
-      {/* Main Transactions Table */}
-      <div className="p-5 rounded-2xl bg-white border border-slate-200/90 shadow-xs">
-        {isLoading ? (
-          <TableSkeleton rows={8} />
+      {/* Main Transactions Ledger Table */}
+      <FinancialCard padding="none" className="overflow-hidden">
+        {fetchError ? (
+          <div className="p-6">
+            <ErrorState
+              title="Unable to load transactions"
+              description={fetchError}
+              onRetry={fetchTransactions}
+            />
+          </div>
+        ) : isLoading ? (
+          <div className="p-5">
+            <TableSkeleton rows={8} />
+          </div>
         ) : transactions.length === 0 ? (
-          <div className="py-16 text-center space-y-3">
-            <FileText className="w-10 h-10 text-slate-300 mx-auto" />
-            <h4 className="text-sm font-semibold text-slate-700">No transactions match your search filter</h4>
-            <p className="text-xs text-slate-400 max-w-sm mx-auto">
-              Try adjusting your date range, amount bounds, or search query.
-            </p>
+          <div className="p-8">
+            <EmptyState
+              icon={<FileText className="h-7 w-7" />}
+              title={
+                hasActiveFilters
+                  ? 'No transactions match your filters'
+                  : 'No transactions recorded yet'
+              }
+              description={
+                hasActiveFilters
+                  ? 'Clear one or more active filters to inspect your full ledger.'
+                  : 'Add an expense, income, refund, or transfer to begin tracking atomic balances.'
+              }
+              actionLabel={hasActiveFilters ? 'Reset Filters' : 'Add First Transaction'}
+              onAction={hasActiveFilters ? resetFilters : handleOpenAddModal}
+            />
           </div>
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs min-w-[760px]">
+              <table className="w-full min-w-[820px] text-left text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 text-[10px] font-semibold text-slate-500 uppercase tracking-wider bg-slate-50/60">
-                    <th
-                      className="py-2.5 pl-4 pr-3 w-28 cursor-pointer select-none"
-                      onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
-                    >
-                      <div className="flex items-center gap-1">
+                  <tr className="border-b border-[var(--cl-border)] bg-[var(--cl-surface-2)]/70 text-[11px] font-semibold uppercase tracking-wider text-[var(--cl-text-muted)]">
+                    <th className="w-28 py-3 pl-5 pr-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('date')}
+                        className="inline-flex items-center gap-1 hover:text-[var(--cl-text)]"
+                      >
                         <span>Date</span>
-                        <ArrowUpDown className="w-3 h-3 text-slate-400" />
-                      </div>
+                        <ArrowUpDown className="h-3 w-3" />
+                      </button>
                     </th>
-                    <th className="py-2.5 px-3">Description & Merchant</th>
-                    <th className="py-2.5 px-3 w-28">Category</th>
-                    <th className="py-2.5 px-3 w-28">AI Confidence</th>
-                    <th className="py-2.5 px-3 w-44">Blockchain Digest</th>
-                    <th className="py-2.5 px-3 text-right w-32">Amount</th>
-                    <th className="py-2.5 pl-3 pr-4 text-right w-28">Actions</th>
+                    <th className="px-3 py-3">Description &amp; Account</th>
+                    <th className="w-28 px-3 py-3">Type</th>
+                    <th className="w-28 px-3 py-3">Category</th>
+                    <th className="w-40 px-3 py-3">Hash Digest</th>
+                    <th className="w-32 px-3 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('amount')}
+                        className="inline-flex items-center gap-1 hover:text-[var(--cl-text)]"
+                      >
+                        <span>Amount</span>
+                        <ArrowUpDown className="h-3 w-3" />
+                      </button>
+                    </th>
+                    <th className="w-40 py-3 pl-3 pr-5 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[var(--cl-border)]">
                   {transactions.map((tx) => {
-                    const colors = CATEGORY_COLORS[tx.category] || CATEGORY_COLORS.Other;
+                    const flow = getSignedFlow(tx);
+                    const acc = tx.accountId ? accountById.get(tx.accountId) : undefined;
+                    const txCurrency = acc?.currency || currency;
+                    const accLabel = tx.accountName || acc?.name;
+
                     return (
-                      <tr key={tx.id} className="hover:bg-slate-50/80 transition-colors group">
-                        <td className="py-3 pl-4 pr-3 font-mono tabular-nums text-slate-500 whitespace-nowrap text-xs">
+                      <tr
+                        key={tx.id}
+                        data-testid={`tx-row-${tx.id}`}
+                        className={`transition-colors hover:bg-[var(--cl-surface-hover)]/50 ${
+                          tx.isReversed ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <td className="whitespace-nowrap py-3 pl-5 pr-3 font-mono text-xs tabular-nums text-[var(--cl-text-secondary)]">
                           {formatDate(tx.date)}
                         </td>
-                        <td className="py-3 px-3">
-                          <button
-                            onClick={() => setInspectingTx(tx)}
-                            className="font-medium text-slate-900 truncate max-w-sm text-left hover:text-emerald-700 transition-colors block"
-                          >
-                            {tx.description}
-                          </button>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5">
-                            <span className="text-slate-600">{tx.merchant}</span>
-                            <span>•</span>
-                            <span>{tx.paymentMethod}</span>
-                            {tx.accountId && (
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-slate-100 text-slate-700 border border-slate-200">
-                                {accounts.find((a) => a.id === tx.accountId)?.name || 'Account'}
+                        <td className="px-3 py-3">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInspect(tx)}
+                              className={`max-w-[260px] truncate text-left font-medium text-[var(--cl-text)] hover:text-[var(--cl-primary)] ${
+                                tx.isReversed ? 'line-through' : ''
+                              }`}
+                            >
+                              {tx.description}
+                            </button>
+                            {tx.isReversed && <StatusBadge tone="warning">Reversed</StatusBadge>}
+                            {tx.receiptId && (
+                              <span
+                                title="Receipt attached"
+                                className="inline-flex items-center text-[var(--cl-primary)]"
+                              >
+                                <Paperclip className="h-3 w-3" />
                               </span>
                             )}
-                            {tx.isRecurring && <span className="text-emerald-700 font-medium">• Recurring</span>}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--cl-text-muted)]">
+                            <span>{tx.merchant}</span>
+                            <span>·</span>
+                            <span>{tx.paymentMethod}</span>
+                            {accLabel && (
+                              <>
+                                <span>·</span>
+                                <span className="font-mono text-[var(--cl-text-secondary)]">
+                                  {accLabel}
+                                </span>
+                              </>
+                            )}
+                            {tx.type === 'TRANSFER' && tx.counterpartyAccountName && (
+                              <span className="text-[var(--cl-text-secondary)]">
+                                ({tx.transferDirection === 'IN' ? 'from' : 'to'}{' '}
+                                {tx.counterpartyAccountName})
+                              </span>
+                            )}
                           </div>
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-medium border ${colors.bg} ${colors.text} ${colors.border}`}
-                          >
+                        <td className="whitespace-nowrap px-3 py-3">
+                          <StatusBadge tone={flow.badgeTone}>{flow.badgeLabel}</StatusBadge>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3">
+                          <span className="rounded-md border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--cl-text-secondary)]">
                             {tx.category}
                           </span>
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${(tx.aiConfidence || 95) >= 90
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : (tx.aiConfidence || 95) >= 70
-                                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                : 'bg-rose-50 text-rose-800 border-rose-200'
-                              }`}
-                            title={`Categorization confidence: ${tx.aiConfidence || 95}%`}
-                          >
-                            {tx.aiConfidence || 95}% match
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap font-mono text-[11px] text-slate-500">
+                        <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-[var(--cl-text-muted)]">
                           <div className="flex items-center gap-1.5">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 shrink-0"></span>
-                            <span title={tx.blockchainHash} className="text-slate-700">
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--cl-primary)]"
+                              aria-hidden="true"
+                            />
+                            <span
+                              title={tx.blockchainHash}
+                              className="text-[var(--cl-text-secondary)]"
+                            >
                               {truncateHash(tx.blockchainHash, 6, 4)}
                             </span>
-                            <span className="text-[10px] text-slate-400 font-mono">#{tx.blockNumber}</span>
+                            <span>#{tx.blockNumber}</span>
                           </div>
                         </td>
-                        <td className="py-3 px-3 text-right whitespace-nowrap font-mono font-semibold tabular-nums text-xs">
-                          <span className={tx.type === 'INCOME' ? 'text-emerald-700' : 'text-slate-900'}>
-                            {tx.type === 'INCOME' ? '+' : '-'}
-                            {formatCurrency(tx.amount, currency)}
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs font-semibold tabular-nums">
+                          <span
+                            className={
+                              flow.tone === 'positive'
+                                ? 'text-[var(--cl-primary)]'
+                                : flow.tone === 'negative'
+                                  ? 'text-[var(--cl-text)]'
+                                  : 'text-[var(--cl-text-secondary)]'
+                            }
+                          >
+                            {flow.sign}
+                            <CurrencyValue amount={tx.amount} currency={txCurrency} />
                           </span>
                         </td>
-                        <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-1">
+                        <td className="whitespace-nowrap py-3 pl-3 pr-5 text-right">
+                          <div className="inline-flex items-center justify-end gap-1">
                             <button
-                              onClick={() => setInspectingTx(tx)}
-                              className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-                              title="Inspect Details"
+                              type="button"
+                              onClick={() => handleOpenInspect(tx)}
+                              aria-label={`Inspect ${tx.description}`}
+                              title="Details, category & reversal"
+                              className="rounded-md p-1.5 text-[var(--cl-text-muted)] hover:bg-[var(--cl-surface-2)] hover:text-[var(--cl-text)]"
                             >
-                              <Eye className="w-3.5 h-3.5" />
+                              <Eye className="h-3.5 w-3.5" />
                             </button>
                             <button
+                              type="button"
                               onClick={() => openVerifyModal(tx)}
-                              className="px-2 py-1 rounded bg-slate-100 hover:bg-emerald-700 hover:text-white text-slate-700 font-medium text-[10px] border border-slate-200 transition-colors flex items-center gap-1 group/btn"
-                              title="Audit SHA-256 On Blockchain"
+                              aria-label={`Verify ${tx.description}`}
+                              title="Verify SHA-256 hash"
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--cl-text-secondary)] hover:border-[var(--cl-primary)] hover:text-[var(--cl-primary)]"
                             >
-                              <ShieldCheck className="w-3 h-3 text-emerald-700 group-hover/btn:text-white" />
+                              <ShieldCheck className="h-3 w-3" />
                               <span>Verify</span>
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleOpenEditModal(tx)}
-                              className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                              aria-label={`Edit ${tx.description}`}
                               title="Edit"
+                              className="rounded-md p-1.5 text-[var(--cl-text-muted)] hover:bg-[var(--cl-surface-2)] hover:text-[var(--cl-text)]"
                             >
-                              <Edit2 className="w-3.5 h-3.5" />
+                              <Edit2 className="h-3.5 w-3.5" />
                             </button>
                             <button
-                              onClick={() => handleDeleteTransaction(tx.id)}
-                              className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              type="button"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(tx);
+                              }}
+                              aria-label={`Delete ${tx.description}`}
                               title="Delete"
+                              className="rounded-md p-1.5 text-[var(--cl-text-muted)] hover:bg-[var(--cl-expense-subtle)] hover:text-[var(--cl-expense)]"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </td>
@@ -707,496 +1267,943 @@ export const TransactionsView: React.FC = () => {
               </table>
             </div>
 
-            {/* Pagination Controls */}
-            <div className="flex items-center justify-between pt-4 border-t border-slate-100 mt-4 text-xs">
-              <span className="text-slate-500 font-mono">
-                Page <strong className="text-slate-800">{pagination.page}</strong> of{' '}
-                <strong className="text-slate-800">{pagination.totalPages || 1}</strong>
+            {/* Pagination */}
+            <div className="flex items-center justify-between border-t border-[var(--cl-border)] px-5 py-3.5 text-xs">
+              <span className="font-mono text-[var(--cl-text-secondary)]">
+                Page <strong className="text-[var(--cl-text)]">{pagination.page}</strong> of{' '}
+                <strong className="text-[var(--cl-text)]">{pagination.totalPages || 1}</strong>
               </span>
-
               <div className="flex items-center gap-2">
-                <button
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={pagination.page <= 1}
+                  leftIcon={<ChevronLeft className="h-3.5 w-3.5" />}
                   onClick={() => setPagination((p) => ({ ...p, page: p.page - 1 }))}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40 transition-colors flex items-center gap-1 font-medium"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>Prev</span>
-                </button>
-                <button
+                  Prev
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={pagination.page >= pagination.totalPages}
+                  rightIcon={<ChevronRight className="h-3.5 w-3.5" />}
                   onClick={() => setPagination((p) => ({ ...p, page: p.page + 1 }))}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-40 transition-colors flex items-center gap-1 font-medium"
                 >
-                  <span>Next</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+                  Next
+                </Button>
               </div>
             </div>
           </>
         )}
-      </div>
-
-      {/* Transaction Details Inspection Modal */}
-      {inspectingTx && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="relative w-full max-w-lg bg-white border border-slate-200 rounded-3xl shadow-xl overflow-hidden">
-            <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-slate-900">Transaction Record Details</h3>
-                  <p className="text-xs text-slate-500 font-mono">ID: {inspectingTx.id}</p>
-                </div>
-              </div>
-              <button onClick={() => setInspectingTx(null)} className="p-1.5 text-slate-400 hover:text-slate-700">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto text-xs">
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500 font-medium">Recorded Description</span>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${inspectingTx.type === 'INCOME' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-800'}`}>
-                    {inspectingTx.type}
-                  </span>
-                </div>
-                <h4 className="text-sm font-bold text-slate-900">{inspectingTx.description}</h4>
-                {inspectingTx.cleanDescription && inspectingTx.cleanDescription !== inspectingTx.description && (
-                  <p className="text-[11px] text-slate-500 font-mono">Normalized: {inspectingTx.cleanDescription}</p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Total Amount</span>
-                  <span className="text-base font-bold font-mono tabular-nums text-slate-900 mt-0.5 block">
-                    {formatCurrency(inspectingTx.amount, currency)}
-                  </span>
-                </div>
-                <div className="p-3 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Accounting Date</span>
-                  <span className="text-base font-semibold font-mono tabular-nums text-slate-900 mt-0.5 block">
-                    {formatDate(inspectingTx.date)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Category</span>
-                  <span className="text-xs font-semibold text-slate-800 mt-1 block">{inspectingTx.category}</span>
-                </div>
-                <div className="p-3 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Merchant / Channel</span>
-                  <span className="text-xs font-semibold text-slate-800 mt-1 block">{inspectingTx.merchant || 'Unspecified'}</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Payment Method</span>
-                  <span className="text-xs font-semibold text-slate-800 mt-1 block">{inspectingTx.paymentMethod}</span>
-                </div>
-                <div className="p-3 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">AI Classification</span>
-                  <span className="text-xs font-semibold text-emerald-800 font-mono mt-1 block">
-                    {inspectingTx.aiConfidence || 95}% Match
-                  </span>
-                </div>
-              </div>
-
-              {inspectingTx.notes && (
-                <div className="p-3 rounded-xl border border-slate-200">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Notes / Reference</span>
-                  <p className="text-xs text-slate-700 mt-1">{inspectingTx.notes}</p>
-                </div>
-              )}
-
-              {/* Blockchain Anchor Details */}
-              <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200/80 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-emerald-800 font-semibold text-xs">
-                    <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                    <span>Fabric Ledger Simulation Anchor</span>
-                  </div>
-                  <span className="text-[10px] font-mono text-emerald-700 font-bold">
-                    Block #{inspectingTx.blockNumber}
-                  </span>
-                </div>
-                <p className="text-[10px] font-mono text-slate-600 break-all bg-white p-2 rounded-lg border border-emerald-100">
-                  {inspectingTx.blockchainHash || 'Pending consensus commit...'}
-                </p>
-                <div className="flex justify-end pt-1">
-                  <button
-                    onClick={() => {
-                      setInspectingTx(null);
-                      openVerifyModal(inspectingTx);
-                    }}
-                    className="text-xs text-emerald-800 hover:underline font-semibold flex items-center gap-1"
-                  >
-                    <span>Run Cryptographic Verification</span>
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
-              <button
-                onClick={() => setInspectingTx(null)}
-                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors"
-              >
-                Close Details
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </FinancialCard>
 
       {/* Add / Edit Transaction Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="relative w-full max-w-lg bg-white border border-slate-200 rounded-3xl shadow-xl overflow-hidden">
-            <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-slate-900">
-                    {editingTx ? 'Edit Transaction & Re-anchor' : 'Record New Transaction'}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Auto-categorized by AI • Fabric-Compatible Enterprise Ledger Simulation
-                  </p>
-                </div>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tx-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsAddModalOpen(false);
+          }}
+        >
+          <div className="cl-card w-full max-w-lg overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--cl-border)] px-5 py-4">
+              <div>
+                <h2 id="tx-modal-title" className="text-base font-semibold text-[var(--cl-text)]">
+                  {editingTx ? 'Edit Transaction' : 'Add Transaction'}
+                </h2>
+                <p className="text-xs text-[var(--cl-text-secondary)]">
+                  Updates account balance atomically in PostgreSQL.
+                </p>
               </div>
-              <button onClick={() => setIsAddModalOpen(false)} className="p-1.5 text-slate-400 hover:text-slate-700">
-                <X className="w-5 h-5" />
+              <button
+                type="button"
+                aria-label="Close transaction dialog"
+                onClick={() => setIsAddModalOpen(false)}
+                className="rounded-md p-1 text-[var(--cl-text-muted)] hover:bg-[var(--cl-surface-2)] hover:text-[var(--cl-text)]"
+              >
+                <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveTransaction} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+            <form
+              onSubmit={handleSaveTransaction}
+              className="max-h-[80vh] space-y-4 overflow-y-auto p-5"
+            >
+              {formError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[var(--cl-radius-sm)] border border-[var(--cl-expense-border)] bg-[var(--cl-expense-subtle)] px-3 py-2 text-xs text-[var(--cl-expense)]"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              {editingTx?.type === 'TRANSFER' && (
+                <div className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-3 py-2 text-xs text-[var(--cl-text-secondary)]">
+                  Transfer amounts and linked accounts are locked to preserve double-entry balance
+                  parity. Use <strong>Reverse</strong> from the Details panel to undo a transfer.
+                </div>
+              )}
+
+              {!editingTx && (
+                <div>
+                  <span className="mb-1.5 block text-xs font-medium text-[var(--cl-text-secondary)]">
+                    Transaction Type
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['EXPENSE', 'INCOME', 'REFUND', 'ADJUSTMENT'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setFormData((f) => ({ ...f, type: t }))}
+                        className={`rounded-[var(--cl-radius-sm)] border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                          formData.type === t
+                            ? 'border-[var(--cl-primary-border)] bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)]'
+                            : 'border-[var(--cl-border)] bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)]'
+                        }`}
+                      >
+                        {t === 'EXPENSE'
+                          ? 'Expense'
+                          : t === 'INCOME'
+                            ? 'Income'
+                            : t === 'REFUND'
+                              ? 'Refund'
+                              : 'Adjustment'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {formData.type === 'ADJUSTMENT' && !editingTx && (
+                <div>
+                  <span className="mb-1.5 block text-xs font-medium text-[var(--cl-text-secondary)]">
+                    Adjustment Direction
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFormData((f) => ({ ...f, adjustmentDirection: 'CREDIT' }))}
+                      className={`rounded-[var(--cl-radius-sm)] border px-3 py-1.5 text-xs font-semibold ${
+                        formData.adjustmentDirection === 'CREDIT'
+                          ? 'border-[var(--cl-primary-border)] bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)]'
+                          : 'border-[var(--cl-border)] bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)]'
+                      }`}
+                    >
+                      Credit (+ Increase Balance)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData((f) => ({ ...f, adjustmentDirection: 'DEBIT' }))}
+                      className={`rounded-[var(--cl-radius-sm)] border px-3 py-1.5 text-xs font-semibold ${
+                        formData.adjustmentDirection === 'DEBIT'
+                          ? 'border-[var(--cl-expense-border)] bg-[var(--cl-expense-subtle)] text-[var(--cl-expense)]'
+                          : 'border-[var(--cl-border)] bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)]'
+                      }`}
+                    >
+                      Debit (- Reduce Balance)
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Transaction Description</label>
+                <label
+                  htmlFor="tx-desc-input"
+                  className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                >
+                  Description
+                </label>
                 <input
+                  id="tx-desc-input"
                   type="text"
                   required
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  placeholder="e.g. Nature Basket Groceries, Netflix Subscription, Salary"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white transition-colors"
+                  placeholder="e.g. Trader Joe's Groceries, Payroll Deposit, Airline Refund"
+                  className={inputClass}
                 />
               </div>
 
-              {aiPreview && (
-                <div
-                  className={`p-4 rounded-2xl border space-y-2.5 animate-in fade-in transition-all ${aiPreview.confidence >= 90
-                    ? 'bg-emerald-50/70 border-emerald-200'
-                    : aiPreview.confidence >= 70
-                      ? 'bg-amber-50/70 border-amber-200'
-                      : 'bg-rose-50/70 border-rose-200'
-                    }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                      <Sparkles className={`w-4 h-4 ${aiPreview.confidence >= 90 ? 'text-emerald-700' : aiPreview.confidence >= 70 ? 'text-amber-600' : 'text-rose-600'}`} />
-                      <span>AI Classification:</span>
-                      <span className="px-2 py-0.5 rounded bg-white font-mono font-bold text-slate-900 border border-slate-200 shadow-2xs">
-                        {aiPreview.predictedCategory}
-                      </span>
-                      {aiPreview.subcategory && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[10px] text-slate-600 border border-slate-200">
-                          {aiPreview.subcategory}
-                        </span>
-                      )}
-                    </div>
-
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border ${aiPreview.confidence >= 90
-                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                        : aiPreview.confidence >= 70
-                          ? 'bg-amber-100 text-amber-800 border-amber-300'
-                          : 'bg-rose-100 text-rose-800 border-rose-300'
-                        }`}
-                    >
-                      {aiPreview.confidence}% Confidence
+              {aiPreview && !editingTx && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-3 py-2 text-xs">
+                  <div>
+                    <span className="text-[var(--cl-text-muted)]">Suggested category: </span>
+                    <strong className="text-[var(--cl-text)]">{aiPreview.predictedCategory}</strong>
+                    <span className="ml-2 font-mono text-[11px] text-[var(--cl-text-muted)]">
+                      ({aiPreview.confidence}% heuristic confidence)
                     </span>
                   </div>
-
-                  {aiPreview.confidence < 70 && (
-                    <div className="flex items-center gap-1.5 text-[11px] text-rose-800 font-medium">
-                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                      <span>Category uncertain — please review and verify manually.</span>
-                    </div>
-                  )}
-
-                  {aiPreview.reasons && aiPreview.reasons.length > 0 ? (
-                    <div className="space-y-1 pt-0.5">
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Reasoning Factors:</p>
-                      <ul className="space-y-0.5">
-                        {aiPreview.reasons.map((r, idx) => (
-                          <li key={idx} className="text-[11px] text-slate-600 flex items-start gap-1.5">
-                            <span className="text-slate-400 mt-0.5">•</span>
-                            <span>{r}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-slate-600 leading-relaxed">
-                      {aiPreview.explanation}
-                    </p>
-                  )}
-
-                  <div className="flex items-center gap-2 pt-1">
+                  {formData.category !== aiPreview.predictedCategory && (
                     <button
                       type="button"
-                      onClick={() => setFormData((f) => ({ ...f, category: aiPreview.predictedCategory as any }))}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-[11px] font-semibold transition-all shadow-2xs"
+                      onClick={() =>
+                        setFormData((f) => ({
+                          ...f,
+                          category: aiPreview.predictedCategory as TransactionCategory,
+                          merchant: f.merchant || aiPreview.extractedMerchant || '',
+                        }))
+                      }
+                      className="text-xs font-semibold text-[var(--cl-primary)] hover:underline"
                     >
-                      ✓ Accept ({aiPreview.predictedCategory})
+                      Apply suggestion
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setAiPreview(null)}
-                      className="px-2 py-1 rounded-lg text-slate-500 hover:text-slate-800 text-[11px]"
-                    >
-                      Dismiss
-                    </button>
-                  </div>
+                  )}
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Amount</label>
+                  <label
+                    htmlFor="tx-amount-input"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                  >
+                    Amount
+                  </label>
                   <input
+                    id="tx-amount-input"
                     type="number"
-                    step="any"
+                    step="0.01"
+                    min="0.01"
                     required
+                    disabled={editingTx?.type === 'TRANSFER'}
                     value={formData.amount}
                     onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
-                    placeholder="e.g. 2400"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 font-mono focus:outline-none focus:border-emerald-600 focus:bg-white"
+                    placeholder="0.00"
+                    className={`${inputClass} font-mono`}
                   />
                 </div>
-
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Flow Type</label>
-                  <select
-                    value={formData.type}
-                    onChange={(e) => setFormData({ ...formData, type: e.target.value as any })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
+                  <label
+                    htmlFor="tx-date-input"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
                   >
-                    <option value="EXPENSE">Expense Outflow</option>
-                    <option value="INCOME">Income Inflow</option>
-                  </select>
+                    Date
+                  </label>
+                  <input
+                    id="tx-date-input"
+                    type="date"
+                    required
+                    disabled={editingTx?.type === 'TRANSFER'}
+                    value={formData.date}
+                    onChange={(e) => setFormData({ ...formData, date: e.target.value })}
+                    className={inputClass}
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Category (or Override)</label>
-                  <select
-                    value={formData.category}
-                    onChange={(e) => setFormData({ ...formData, category: e.target.value as any })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
+                  <label
+                    htmlFor="tx-account-input"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
                   >
-                    {allCategories.map((c) => (
+                    Account
+                  </label>
+                  <select
+                    id="tx-account-input"
+                    disabled={editingTx?.type === 'TRANSFER'}
+                    value={formData.accountId}
+                    onChange={(e) => setFormData({ ...formData, accountId: e.target.value })}
+                    className={inputClass}
+                  >
+                    <option value="">Unassigned (Ledger Only)</option>
+                    {activeAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({formatCurrency(acc.currentBalance, acc.currency)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="tx-category-input"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                  >
+                    Category
+                  </label>
+                  <select
+                    id="tx-category-input"
+                    value={formData.category}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        category: e.target.value as TransactionCategory,
+                      })
+                    }
+                    className={inputClass}
+                  >
+                    {ALL_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
                     ))}
                   </select>
                 </div>
+              </div>
 
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Financial Account</label>
-                  <select
-                    value={formData.accountId}
-                    onChange={(e) => setFormData({ ...formData, accountId: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
+                  <label
+                    htmlFor="tx-merchant-input"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
                   >
-                    <option value="">Default / Unlinked</option>
-                    {accounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.institution} {acc.maskedIdentifier})
+                    Merchant / Counterparty
+                  </label>
+                  <input
+                    id="tx-merchant-input"
+                    type="text"
+                    disabled={editingTx?.type === 'TRANSFER'}
+                    value={formData.merchant}
+                    onChange={(e) => setFormData({ ...formData, merchant: e.target.value })}
+                    placeholder="Optional"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="tx-method-input"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                  >
+                    Payment Method
+                  </label>
+                  <select
+                    id="tx-method-input"
+                    disabled={editingTx?.type === 'TRANSFER'}
+                    value={formData.paymentMethod}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        paymentMethod: e.target.value as PaymentMethod,
+                      })
+                    }
+                    className={inputClass}
+                  >
+                    {PAYMENT_METHODS.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {pm}
                       </option>
                     ))}
                   </select>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              {selectableReceipts.length > 0 && editingTx?.type !== 'TRANSFER' && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Payment Method</label>
-                  <select
-                    value={formData.paymentMethod}
-                    onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value as any })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
+                  <label
+                    htmlFor="tx-receipt-input"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
                   >
-                    <option value="Credit Card">Credit Card</option>
-                    <option value="Debit Card">Debit Card</option>
-                    <option value="UPI / Instant Transfer">UPI / Instant Transfer</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
-                    <option value="Net Banking">Net Banking</option>
-                    <option value="Cash">Cash</option>
+                    Attach Receipt (Optional)
+                  </label>
+                  <select
+                    id="tx-receipt-input"
+                    value={formData.receiptId}
+                    onChange={(e) => setFormData({ ...formData, receiptId: e.target.value })}
+                    className={inputClass}
+                  >
+                    <option value="">No receipt attached</option>
+                    {selectableReceipts.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.merchant || 'Receipt'}{' '}
+                        {r.amount ? `(${formatCurrency(r.amount, currency)})` : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
+              )}
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Merchant / Entity</label>
-                  <input
-                    type="text"
-                    value={formData.merchant}
-                    onChange={(e) => setFormData({ ...formData, merchant: e.target.value })}
-                    placeholder="e.g. Swiggy, Netflix, Apex Inc"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={formData.date}
-                    onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Notes / Reference</label>
-                  <input
-                    type="text"
-                    value={formData.notes}
-                    onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                    placeholder="Optional memo or invoice #"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 pt-2">
-                <input
-                  type="checkbox"
-                  id="recCheck"
-                  checked={formData.isRecurring}
-                  onChange={(e) => setFormData({ ...formData, isRecurring: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
-                />
-                <label htmlFor="recCheck" className="text-xs text-slate-700 cursor-pointer">
-                  Mark as recurring regular commitment (e.g. monthly bill or subscription)
+              <div>
+                <label
+                  htmlFor="tx-notes-input"
+                  className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                >
+                  Notes
                 </label>
+                <textarea
+                  id="tx-notes-input"
+                  rows={2}
+                  value={formData.notes}
+                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                  placeholder="Optional reference or memo..."
+                  className={inputClass}
+                />
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span>
-                  Upon submission, a canonical SHA-256 fingerprint is immediately committed to the Fabric ledger simulation tree.
-                </span>
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
-                <button
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--cl-border)] pt-4">
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="sm"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-slate-900"
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white transition-all shadow-xs"
+                  variant="primary"
+                  size="sm"
+                  isLoading={isSavingTx}
+                  data-testid="submit-tx-btn"
                 >
-                  {editingTx ? 'Save & Re-anchor Block' : 'Commit to Encrypted Vault'}
-                </button>
+                  {editingTx ? 'Save Changes' : 'Record Transaction'}
+                </Button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* Statement Batch Import Modal */}
-      {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="relative w-full max-w-xl bg-white border border-slate-200 rounded-3xl shadow-xl overflow-hidden">
-            <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  <Upload className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-slate-900">Batch Statement Import</h3>
-                  <p className="text-xs text-slate-500">Import CSV or JSON format with automatic ledger anchoring</p>
-                </div>
+      {/* Atomic Account-to-Account Transfer Modal */}
+      {isTransferModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="transfer-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsTransferModalOpen(false);
+          }}
+        >
+          <div className="cl-card w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--cl-border)] px-5 py-4">
+              <div>
+                <h2
+                  id="transfer-modal-title"
+                  className="text-base font-semibold text-[var(--cl-text)]"
+                >
+                  Transfer Funds Between Accounts
+                </h2>
+                <p className="text-xs text-[var(--cl-text-secondary)]">
+                  Double-entry atomic debit &amp; credit with zero net-worth distortion.
+                </p>
               </div>
-              <button onClick={() => setIsImportModalOpen(false)} className="p-1.5 text-slate-400 hover:text-slate-700">
-                <X className="w-5 h-5" />
+              <button
+                type="button"
+                aria-label="Close transfer dialog"
+                onClick={() => setIsTransferModalOpen(false)}
+                className="rounded-md p-1 text-[var(--cl-text-muted)] hover:bg-[var(--cl-surface-2)] hover:text-[var(--cl-text)]"
+              >
+                <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="p-6 space-y-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-700 font-medium">Paste CSV or JSON payload:</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setImportText(
-                      `date,description,amount,category,type,paymentMethod\n2026-08-27,Blue Tokai Coffee Roast,420,Food,EXPENSE,Credit Card\n2026-08-28,Freelance Web Development,35000,Freelance,INCOME,Bank Transfer`
-                    )
-                  }
-                  className="text-emerald-700 hover:underline font-medium"
+            <form onSubmit={handleSubmitTransfer} className="space-y-4 p-5">
+              {transferError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[var(--cl-radius-sm)] border border-[var(--cl-expense-border)] bg-[var(--cl-expense-subtle)] px-3 py-2 text-xs text-[var(--cl-expense)]"
                 >
-                  Paste Sample CSV
-                </button>
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{transferError}</span>
+                </div>
+              )}
+
+              <div className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] px-3 py-2 text-xs text-[var(--cl-text-secondary)]">
+                Transfers update both accounts in a single database transaction and are excluded
+                from Dashboard income and expense totals.
               </div>
 
+              <div>
+                <label
+                  htmlFor="transfer-from-account"
+                  className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                >
+                  From Account
+                </label>
+                <select
+                  id="transfer-from-account"
+                  required
+                  value={transferForm.fromAccountId}
+                  onChange={(e) =>
+                    setTransferForm({ ...transferForm, fromAccountId: e.target.value })
+                  }
+                  className={inputClass}
+                >
+                  {activeAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} — {formatCurrency(acc.currentBalance, acc.currency)} (
+                      {acc.currency})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="transfer-to-account"
+                  className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                >
+                  To Account
+                </label>
+                <select
+                  id="transfer-to-account"
+                  required
+                  value={transferForm.toAccountId}
+                  onChange={(e) =>
+                    setTransferForm({ ...transferForm, toAccountId: e.target.value })
+                  }
+                  className={inputClass}
+                >
+                  {activeAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} — {formatCurrency(acc.currentBalance, acc.currency)} (
+                      {acc.currency})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="transfer-amount"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                  >
+                    Amount
+                  </label>
+                  <input
+                    id="transfer-amount"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={transferForm.amount}
+                    onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })}
+                    placeholder="0.00"
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="transfer-date"
+                    className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                  >
+                    Transfer Date
+                  </label>
+                  <input
+                    id="transfer-date"
+                    type="date"
+                    required
+                    value={transferForm.date}
+                    onChange={(e) => setTransferForm({ ...transferForm, date: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="transfer-desc"
+                  className="mb-1 block text-xs font-medium text-[var(--cl-text-secondary)]"
+                >
+                  Description (Optional)
+                </label>
+                <input
+                  id="transfer-desc"
+                  type="text"
+                  value={transferForm.description}
+                  onChange={(e) =>
+                    setTransferForm({ ...transferForm, description: e.target.value })
+                  }
+                  placeholder="e.g. Monthly emergency reserve sweep"
+                  className={inputClass}
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--cl-border)] pt-4">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setIsTransferModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  isLoading={isSubmittingTransfer}
+                  data-testid="submit-transfer-btn"
+                >
+                  Execute Transfer
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Transaction Inspection, Inline Category Edit & Safe Reversal Modal */}
+      {inspectingTx && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="inspect-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspectingTx(null);
+          }}
+        >
+          <div className="cl-card w-full max-w-lg overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--cl-border)] px-5 py-4">
+              <div>
+                <h2
+                  id="inspect-modal-title"
+                  className="text-base font-semibold text-[var(--cl-text)]"
+                >
+                  Transaction Details
+                </h2>
+                <p className="font-mono text-[11px] text-[var(--cl-text-muted)]">
+                  ID: {inspectingTx.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close transaction details"
+                onClick={() => setInspectingTx(null)}
+                className="rounded-md p-1 text-[var(--cl-text-muted)] hover:bg-[var(--cl-surface-2)] hover:text-[var(--cl-text)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="max-h-[76vh] space-y-4 overflow-y-auto p-5 text-xs">
+              {inspectError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[var(--cl-radius-sm)] border border-[var(--cl-expense-border)] bg-[var(--cl-expense-subtle)] px-3 py-2 text-xs text-[var(--cl-expense)]"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{inspectError}</span>
+                </div>
+              )}
+
+              <div className="rounded-[var(--cl-radius-md)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <StatusBadge tone={getSignedFlow(inspectingTx).badgeTone}>
+                    {getSignedFlow(inspectingTx).badgeLabel}
+                  </StatusBadge>
+                  {inspectingTx.isReversed && <StatusBadge tone="warning">Reversed</StatusBadge>}
+                </div>
+                <p className="mt-2 text-sm font-semibold text-[var(--cl-text)]">
+                  {inspectingTx.description}
+                </p>
+                <div className="mt-2 font-mono text-lg font-bold tabular-nums text-[var(--cl-text)]">
+                  {getSignedFlow(inspectingTx).sign}
+                  <CurrencyValue
+                    amount={inspectingTx.amount}
+                    currency={
+                      (inspectingTx.accountId
+                        ? accountById.get(inspectingTx.accountId)?.currency
+                        : undefined) || currency
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--cl-text-muted)]">
+                    Accounting Date
+                  </span>
+                  <p className="mt-1 font-mono font-medium text-[var(--cl-text)]">
+                    {formatDate(inspectingTx.date)}
+                  </p>
+                </div>
+                <div className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--cl-text-muted)]">
+                    Account
+                  </span>
+                  <p className="mt-1 font-medium text-[var(--cl-text)]">
+                    {inspectingTx.accountName ||
+                      (inspectingTx.accountId
+                        ? accountById.get(inspectingTx.accountId)?.name
+                        : 'Unassigned')}
+                  </p>
+                </div>
+                <div className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--cl-text-muted)]">
+                    Merchant / Counterparty
+                  </span>
+                  <p className="mt-1 font-medium text-[var(--cl-text)]">
+                    {inspectingTx.counterpartyAccountName || inspectingTx.merchant || 'Unspecified'}
+                  </p>
+                </div>
+                <div className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] p-3">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--cl-text-muted)]">
+                    Payment Method
+                  </span>
+                  <p className="mt-1 font-medium text-[var(--cl-text)]">
+                    {inspectingTx.paymentMethod}
+                  </p>
+                </div>
+              </div>
+
+              {/* Inline Category Editor */}
+              <div className="rounded-[var(--cl-radius-md)] border border-[var(--cl-border)] p-3.5">
+                <label
+                  htmlFor="inline-category-select"
+                  className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-[var(--cl-text-muted)]"
+                >
+                  Quick Category Override
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    id="inline-category-select"
+                    value={inlineCategory}
+                    onChange={(e) => setInlineCategory(e.target.value as TransactionCategory)}
+                    className={inputClass}
+                  >
+                    {ALL_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    isLoading={isUpdatingCategory}
+                    disabled={inlineCategory === inspectingTx.category}
+                    onClick={handleInlineCategorySave}
+                    data-testid="save-inline-category-btn"
+                  >
+                    Update
+                  </Button>
+                </div>
+              </div>
+
+              {/* Safe Audit-Preserving Reversal */}
+              <div className="rounded-[var(--cl-radius-md)] border border-[var(--cl-border)] p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cl-text-muted)]">
+                    Safe Reversal
+                  </span>
+                  {inspectingTx.isReversed && (
+                    <span className="text-[11px] font-medium text-[var(--cl-warning)]">
+                      Already reversed
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--cl-text-secondary)]">
+                  Preserves the original entry in the ledger and posts a compensating reversal
+                  {inspectingTx.type === 'TRANSFER' ? ' across both transfer accounts.' : '.'}
+                </p>
+                {!inspectingTx.isReversed && (
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <input
+                      type="text"
+                      aria-label="Reversal reason"
+                      value={reversalReason}
+                      onChange={(e) => setReversalReason(e.target.value)}
+                      placeholder="Optional reversal reason..."
+                      className={inputClass}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+                      isLoading={isReversing}
+                      onClick={handleReverseTransaction}
+                      data-testid="reverse-tx-btn"
+                    >
+                      Reverse
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {/* Integrity Hash */}
+              <div className="rounded-[var(--cl-radius-md)] border border-[var(--cl-border)] bg-[var(--cl-surface-2)] p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--cl-text)]">
+                    <ShieldCheck className="h-4 w-4 text-[var(--cl-primary)]" />
+                    SHA-256 Ledger Digest
+                  </span>
+                  <span className="font-mono text-[11px] text-[var(--cl-text-muted)]">
+                    Block #{inspectingTx.blockNumber}
+                  </span>
+                </div>
+                <p className="mt-2 break-all rounded border border-[var(--cl-border)] bg-[var(--cl-surface)] p-2 font-mono text-[11px] text-[var(--cl-text-secondary)]">
+                  {inspectingTx.blockchainHash || 'Unanchored'}
+                </p>
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = inspectingTx;
+                      setInspectingTx(null);
+                      openVerifyModal(target);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--cl-primary)] hover:underline"
+                  >
+                    <span>Verify Cryptographic Integrity</span>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end border-t border-[var(--cl-border)] px-5 py-3.5">
+              <Button variant="secondary" size="sm" onClick={() => setInspectingTx(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Accessible Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-tx-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null);
+          }}
+        >
+          <div className="cl-card w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="p-5">
+              <div className="flex items-start gap-3">
+                <div className="rounded-lg bg-[var(--cl-expense-subtle)] p-2 text-[var(--cl-expense)]">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2
+                    id="delete-tx-title"
+                    className="text-base font-semibold text-[var(--cl-text)]"
+                  >
+                    Delete Transaction?
+                  </h2>
+                  <p className="text-xs text-[var(--cl-text-secondary)]">
+                    Permanently removing{' '}
+                    <strong className="text-[var(--cl-text)]">{deleteTarget.description}</strong>{' '}
+                    will restore{' '}
+                    {deleteTarget.type === 'TRANSFER'
+                      ? 'both linked transfer account balances and remove both transfer legs.'
+                      : 'the linked account balance.'}{' '}
+                    To keep an immutable audit trail, use <strong>Reverse</strong> instead.
+                  </p>
+                </div>
+              </div>
+
+              {deleteError && (
+                <div
+                  role="alert"
+                  className="mt-3 rounded-[var(--cl-radius-sm)] border border-[var(--cl-expense-border)] bg-[var(--cl-expense-subtle)] px-3 py-2 text-xs text-[var(--cl-expense)]"
+                >
+                  {deleteError}
+                </div>
+              )}
+
+              <div className="mt-5 flex items-center justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  isLoading={isDeleting}
+                  onClick={handleConfirmDelete}
+                  data-testid="confirm-delete-tx-btn"
+                >
+                  Delete Permanently
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Import Modal */}
+      {isImportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="import-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsImportModalOpen(false);
+          }}
+        >
+          <div className="cl-card w-full max-w-lg overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--cl-border)] px-5 py-4">
+              <div>
+                <h2
+                  id="import-modal-title"
+                  className="text-base font-semibold text-[var(--cl-text)]"
+                >
+                  Batch Import Transactions
+                </h2>
+                <p className="text-xs text-[var(--cl-text-secondary)]">
+                  Paste CSV rows (Date, Description, Amount, Category, Type, Method) or a JSON
+                  array.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close import dialog"
+                onClick={() => setIsImportModalOpen(false)}
+                className="rounded-md p-1 text-[var(--cl-text-muted)] hover:bg-[var(--cl-surface-2)] hover:text-[var(--cl-text)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5">
               <textarea
                 rows={7}
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
-                placeholder={`date,description,amount,category,type,paymentMethod\n2026-08-20,Groceries at Supermart,2450,Groceries,EXPENSE,UPI`}
-                className="w-full bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-xs text-slate-900 font-mono focus:outline-none focus:border-emerald-600 focus:bg-white transition-colors"
+                placeholder={
+                  'Date,Description,Amount,Category,Type,PaymentMethod\n2026-03-10,Whole Foods Market,84.50,Groceries,EXPENSE,Debit Card'
+                }
+                className={`${inputClass} font-mono`}
               />
 
               {importStatus && (
                 <div
-                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${importStatus.includes('failed')
-                    ? 'bg-rose-50 border border-rose-200 text-rose-800'
-                    : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-                    }`}
+                  role="status"
+                  className={`flex items-center gap-2 rounded-[var(--cl-radius-sm)] border px-3 py-2 text-xs ${
+                    importStatus.tone === 'positive'
+                      ? 'border-[var(--cl-primary-border)] bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)]'
+                      : 'border-[var(--cl-expense-border)] bg-[var(--cl-expense-subtle)] text-[var(--cl-expense)]'
+                  }`}
                 >
-                  {importStatus.includes('failed') ? <AlertTriangle className="w-4 h-4 text-rose-600" /> : <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
-                  <span>{importStatus}</span>
+                  {importStatus.tone === 'positive' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{importStatus.text}</span>
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsImportModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-slate-900"
-                >
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setIsImportModalOpen(false)}>
                   Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isImporting || !importText.trim()}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  isLoading={isImporting}
+                  disabled={!importText.trim()}
                   onClick={handleBatchImport}
-                  className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white transition-all shadow-xs disabled:opacity-40 flex items-center gap-2"
                 >
-                  {isImporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  <span>{isImporting ? 'Processing Batch...' : 'Process & Anchor Hashes'}</span>
-                </button>
+                  Import Rows
+                </Button>
               </div>
             </div>
           </div>

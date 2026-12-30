@@ -99,11 +99,25 @@ export function normalizeCurrency(code: unknown, fallback = 'INR'): string {
   return upper;
 }
 
-export function computeTransactionBalanceDelta(type: string, amount: number | string): number {
+export function computeTransactionBalanceDelta(
+  type: string,
+  amount: number | string,
+  options?: { transferDirection?: string | null; adjustmentDirection?: string | null }
+): number {
   const normalized = roundMoney(amount, 'Transaction amount');
   const upperType = String(type).toUpperCase();
   if (upperType === 'INCOME' || upperType === 'REFUND') {
     return normalized;
+  }
+  if (upperType === 'TRANSFER') {
+    return String(options?.transferDirection || 'OUT').toUpperCase() === 'IN'
+      ? normalized
+      : -normalized;
+  }
+  if (upperType === 'ADJUSTMENT') {
+    return String(options?.adjustmentDirection || 'DEBIT').toUpperCase() === 'CREDIT'
+      ? normalized
+      : -normalized;
   }
   return -normalized;
 }

@@ -1,4 +1,4 @@
-export type TransactionType = 'INCOME' | 'EXPENSE';
+export type TransactionType = 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'ADJUSTMENT';
 
 export type TransactionCategory =
   | 'Food'
@@ -103,7 +103,13 @@ export interface Subscription {
   updatedAt: string;
 }
 
-export type LoanType = 'PERSONAL_LOAN' | 'EDUCATION_LOAN' | 'HOME_LOAN' | 'VEHICLE_LOAN' | 'CREDIT_CARD_DEBT' | 'OTHER_DEBT';
+export type LoanType =
+  | 'PERSONAL_LOAN'
+  | 'EDUCATION_LOAN'
+  | 'HOME_LOAN'
+  | 'VEHICLE_LOAN'
+  | 'CREDIT_CARD_DEBT'
+  | 'OTHER_DEBT';
 export type LoanStatus = 'ACTIVE' | 'CLOSED' | 'DEFAULTED';
 
 export interface Loan {
@@ -219,10 +225,24 @@ export interface Transaction {
   recurringFrequency?: 'MONTHLY' | 'WEEKLY' | 'ANNUAL';
   receiptId?: string;
   billId?: string;
-  source?: 'MANUAL' | 'CSV_IMPORT' | 'SANDBOX_BANK' | 'SANDBOX_UPI' | 'RECEIPT_SCAN' | 'VOICE_ENTRY' | 'VOICE_ASSISTANT';
+  source?:
+    | 'MANUAL'
+    | 'CSV_IMPORT'
+    | 'SANDBOX_BANK'
+    | 'SANDBOX_UPI'
+    | 'RECEIPT_SCAN'
+    | 'VOICE_ENTRY'
+    | 'VOICE_ASSISTANT';
   aiConfidence: number;
   aiPredictedCategory?: TransactionCategory;
   userCorrected?: boolean;
+  transferGroupId?: string;
+  transferDirection?: 'OUT' | 'IN';
+  counterpartyAccountId?: string;
+  counterpartyAccountName?: string;
+  adjustmentDirection?: 'CREDIT' | 'DEBIT';
+  reversedTransactionId?: string;
+  isReversed?: boolean;
   blockchainHash: string;
   blockNumber: number;
   blockchainVerified: boolean;
@@ -306,7 +326,14 @@ export interface Anomaly {
 export interface AIInsight {
   id: string;
   userId: string;
-  type: 'SPENDING_PATTERN' | 'UNUSUAL_TRANSACTION' | 'FORECAST' | 'BUDGET_SUGGESTION' | 'SAVINGS_SUGGESTION' | 'RECURRING_ALERT' | 'BEHAVIOUR_TREND';
+  type:
+    | 'SPENDING_PATTERN'
+    | 'UNUSUAL_TRANSACTION'
+    | 'FORECAST'
+    | 'BUDGET_SUGGESTION'
+    | 'SAVINGS_SUGGESTION'
+    | 'RECURRING_ALERT'
+    | 'BEHAVIOUR_TREND';
   title: string;
   message: string;
   severity: 'INFO' | 'WARNING' | 'ALERT' | 'SUCCESS';
@@ -355,7 +382,13 @@ export interface BlockchainRecord {
   id: string;
   blockNumber: number;
   channelId: string;
-  eventType: 'TRANSACTION_RECORDED' | 'USER_IDENTITY_REGISTERED' | 'CONSENT_GRANTED' | 'CONSENT_REVOKED' | 'BUDGET_COMMITTED' | 'SECURITY_EVENT';
+  eventType:
+    | 'TRANSACTION_RECORDED'
+    | 'USER_IDENTITY_REGISTERED'
+    | 'CONSENT_GRANTED'
+    | 'CONSENT_REVOKED'
+    | 'BUDGET_COMMITTED'
+    | 'SECURITY_EVENT';
   recordId: string;
   sha256Hash: string;
   mspId: string;
@@ -710,13 +743,7 @@ export interface UserSession {
 
 export type KycStatus = 'NOT_STARTED' | 'PENDING' | 'UNDER_REVIEW' | 'VERIFIED' | 'REJECTED';
 export type KycDocumentType =
-  | 'DEMO_ID'
-  | 'PASSPORT'
-  | 'DRIVING_LICENSE'
-  | 'NATIONAL_ID'
-  | 'VOTER_ID'
-  | 'PAN'
-  | 'AADHAAR';
+  'DEMO_ID' | 'PASSPORT' | 'DRIVING_LICENSE' | 'NATIONAL_ID' | 'VOTER_ID' | 'PAN' | 'AADHAAR';
 
 export interface KycRecord {
   id: string;
@@ -747,4 +774,3 @@ export interface KycRecord {
   createdAt: string;
   updatedAt: string;
 }
-

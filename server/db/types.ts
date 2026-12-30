@@ -56,7 +56,10 @@ export interface IDatabaseAdapter {
   execute(sql: string, params?: any[]): Promise<number>;
 
   withTransaction<T>(callback: (client: IDatabaseAdapter) => Promise<T>): Promise<T>;
-  withTenantContext<T>(userId: string, callback: (client: IDatabaseAdapter) => Promise<T>): Promise<T>;
+  withTenantContext<T>(
+    userId: string,
+    callback: (client: IDatabaseAdapter) => Promise<T>
+  ): Promise<T>;
 
   getAccountForUser(accountId: string, userId: string): Promise<FinancialAccount | null>;
   getAccountsForUser(userId: string): Promise<FinancialAccount[]>;
@@ -142,7 +145,52 @@ export interface IDatabaseAdapter {
     account?: FinancialAccount;
     revertedBalance?: number;
     auditEvent?: AuditEvent;
-  }): Promise<{ success: boolean; revertedBalance?: number; revertedAvailableBalance?: number }>;
+  }): Promise<{
+    success: boolean;
+    revertedBalance?: number;
+    revertedAvailableBalance?: number;
+    deletedTransactionIds?: string[];
+    updatedAccounts?: Array<{
+      accountId: string;
+      currentBalance: number;
+      availableBalance: number;
+    }>;
+  }>;
+
+  createTransferAtomic(data: {
+    userId: string;
+    fromAccountId: string;
+    toAccountId: string;
+    amount: number;
+    outgoingTransaction: Transaction;
+    incomingTransaction: Transaction;
+    auditEvent?: AuditEvent;
+    ledgerRecords?: BlockchainRecord[];
+  }): Promise<{
+    success: boolean;
+    outgoingTransaction: Transaction;
+    incomingTransaction: Transaction;
+    fromAccountBalance: number;
+    fromAccountAvailableBalance: number;
+    toAccountBalance: number;
+    toAccountAvailableBalance: number;
+  }>;
+
+  reverseTransactionAtomic(data: {
+    userId: string;
+    originalTransactionIds: string[];
+    reversalTransactions: Transaction[];
+    auditEvent?: AuditEvent;
+    ledgerRecords?: BlockchainRecord[];
+  }): Promise<{
+    success: boolean;
+    reversalTransactions: Transaction[];
+    updatedAccounts: Array<{
+      accountId: string;
+      currentBalance: number;
+      availableBalance: number;
+    }>;
+  }>;
 
   payBillAtomic(data: {
     bill: Bill;

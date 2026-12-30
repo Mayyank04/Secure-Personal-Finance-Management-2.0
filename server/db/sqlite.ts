@@ -109,7 +109,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
     error?: string;
   }> {
     if (!this.db) {
-      return { status: 'error', provider: 'sqlite', connected: false, error: 'SQLite not initialized' };
+      return {
+        status: 'error',
+        provider: 'sqlite',
+        connected: false,
+        error: 'SQLite not initialized',
+      };
     }
     return { status: 'ok', provider: 'sqlite', connected: true, migrationVersion: '002' };
   }
@@ -213,6 +218,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
         ai_confidence REAL,
         ai_predicted_category TEXT,
         user_corrected INTEGER NOT NULL DEFAULT 0,
+        transfer_group_id TEXT,
+        transfer_direction TEXT,
+        counterparty_account_id TEXT,
+        adjustment_direction TEXT,
+        reversed_transaction_id TEXT,
+        is_reversed INTEGER NOT NULL DEFAULT 0,
         blockchain_hash TEXT NOT NULL,
         block_number INTEGER NOT NULL,
         blockchain_verified INTEGER NOT NULL DEFAULT 1,
@@ -546,6 +557,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
       `ALTER TABLE profiles ADD COLUMN consent_updated_at TEXT;`,
       `ALTER TABLE receipts ADD COLUMN private_file_id TEXT;`,
       `ALTER TABLE kyc_records ADD COLUMN private_file_id TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN transfer_group_id TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN transfer_direction TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN counterparty_account_id TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN adjustment_direction TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN reversed_transaction_id TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN is_reversed INTEGER NOT NULL DEFAULT 0;`,
     ];
     for (const stmt of alterStatements) {
       try {
@@ -579,7 +596,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async query<T = any>(sql: string, params: any[] = []): Promise<T[]> {
     if (!this.db) throw new Error('[SqliteAdapter] Database not initialized');
-    const cleanParams = params.map(p => (p === undefined ? null : p));
+    const cleanParams = params.map((p) => (p === undefined ? null : p));
     const stmt = this.db.prepare(sql);
     stmt.bind(cleanParams);
     const results: T[] = [];
@@ -592,7 +609,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async execute(sql: string, params: any[] = []): Promise<number> {
     if (!this.db) throw new Error('[SqliteAdapter] Database not initialized');
-    const cleanParams = params.map(p => (p === undefined ? null : p));
+    const cleanParams = params.map((p) => (p === undefined ? null : p));
     this.db.run(sql, cleanParams);
     this.scheduleSave();
     return 1;
@@ -645,7 +662,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
       openingBalance: Number(r.opening_balance),
       currentBalance: Number(r.current_balance),
       availableBalance: Number(r.available_balance),
-      creditLimit: r.credit_limit !== null && r.credit_limit !== undefined ? Number(r.credit_limit) : undefined,
+      creditLimit:
+        r.credit_limit !== null && r.credit_limit !== undefined
+          ? Number(r.credit_limit)
+          : undefined,
       status: r.status,
       isDemo: Boolean(r.is_demo),
       createdAt: r.created_at,
@@ -745,6 +765,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
         r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
       aiPredictedCategory: r.ai_predicted_category || r.category,
       userCorrected: Boolean(r.user_corrected),
+      transferGroupId: r.transfer_group_id || undefined,
+      transferDirection: r.transfer_direction || undefined,
+      counterpartyAccountId: r.counterparty_account_id || undefined,
+      adjustmentDirection: r.adjustment_direction || undefined,
+      reversedTransactionId: r.reversed_transaction_id || undefined,
+      isReversed: Boolean(r.is_reversed),
       blockchainHash: r.blockchain_hash,
       blockNumber: Number(r.block_number),
       blockchainVerified: Boolean(r.blockchain_verified),
@@ -968,8 +994,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getAccountForUser(accountId: string, userId: string): Promise<FinancialAccount | null> {
-    const rows = await this.query(`SELECT * FROM accounts WHERE id = ? AND user_id = ?`, [accountId, userId]);
+  public async getAccountForUser(
+    accountId: string,
+    userId: string
+  ): Promise<FinancialAccount | null> {
+    const rows = await this.query(`SELECT * FROM accounts WHERE id = ? AND user_id = ?`, [
+      accountId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -991,8 +1023,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
     };
   }
 
-  public async getTransactionForUser(transactionId: string, userId: string): Promise<Transaction | null> {
-    const rows = await this.query(`SELECT * FROM transactions WHERE id = ? AND user_id = ?`, [transactionId, userId]);
+  public async getTransactionForUser(
+    transactionId: string,
+    userId: string
+  ): Promise<Transaction | null> {
+    const rows = await this.query(`SELECT * FROM transactions WHERE id = ? AND user_id = ?`, [
+      transactionId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -1013,9 +1051,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
       notes: r.notes || undefined,
       isRecurring: Boolean(r.is_recurring),
       recurringFrequency: r.recurring_frequency || undefined,
-      aiConfidence: r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
+      aiConfidence:
+        r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
       aiPredictedCategory: r.ai_predicted_category || undefined,
       userCorrected: Boolean(r.user_corrected),
+      transferGroupId: r.transfer_group_id || undefined,
+      transferDirection: r.transfer_direction || undefined,
+      counterpartyAccountId: r.counterparty_account_id || undefined,
+      adjustmentDirection: r.adjustment_direction || undefined,
+      reversedTransactionId: r.reversed_transaction_id || undefined,
+      isReversed: Boolean(r.is_reversed),
       blockchainHash: r.blockchain_hash,
       blockNumber: Number(r.block_number),
       blockchainVerified: Boolean(r.blockchain_verified),
@@ -1025,7 +1070,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async getBillForUser(billId: string, userId: string): Promise<Bill | null> {
-    const rows = await this.query(`SELECT * FROM bills WHERE id = ? AND user_id = ?`, [billId, userId]);
+    const rows = await this.query(`SELECT * FROM bills WHERE id = ? AND user_id = ?`, [
+      billId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -1048,7 +1096,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async getGoalForUser(goalId: string, userId: string): Promise<SavingsGoal | null> {
-    const rows = await this.query(`SELECT * FROM goals WHERE id = ? AND user_id = ?`, [goalId, userId]);
+    const rows = await this.query(`SELECT * FROM goals WHERE id = ? AND user_id = ?`, [
+      goalId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -1068,7 +1119,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async getLoanForUser(loanId: string, userId: string): Promise<Loan | null> {
-    const rows = await this.query(`SELECT * FROM loans WHERE id = ? AND user_id = ?`, [loanId, userId]);
+    const rows = await this.query(`SELECT * FROM loans WHERE id = ? AND user_id = ?`, [
+      loanId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -1092,8 +1146,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
     };
   }
 
-  public async getSubscriptionForUser(subscriptionId: string, userId: string): Promise<Subscription | null> {
-    const rows = await this.query(`SELECT * FROM subscriptions WHERE id = ? AND user_id = ?`, [subscriptionId, userId]);
+  public async getSubscriptionForUser(
+    subscriptionId: string,
+    userId: string
+  ): Promise<Subscription | null> {
+    const rows = await this.query(`SELECT * FROM subscriptions WHERE id = ? AND user_id = ?`, [
+      subscriptionId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -1120,7 +1180,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async getReceiptForUser(receiptId: string, userId: string): Promise<ReceiptRecord | null> {
-    const rows = await this.query(`SELECT * FROM receipts WHERE id = ? AND user_id = ?`, [receiptId, userId]);
+    const rows = await this.query(`SELECT * FROM receipts WHERE id = ? AND user_id = ?`, [
+      receiptId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -1146,7 +1209,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async getBudgetForUser(budgetId: string, userId: string): Promise<Budget | null> {
-    const rows = await this.query(`SELECT * FROM budgets WHERE id = ? AND user_id = ?;`, [budgetId, userId]);
+    const rows = await this.query(`SELECT * FROM budgets WHERE id = ? AND user_id = ?;`, [
+      budgetId,
+      userId,
+    ]);
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
@@ -1156,7 +1222,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
       totalBudget: Number(r.total_budget),
       categoryBudgets: r.category_budgets_json ? JSON.parse(r.category_budgets_json) : {},
       rolloverEnabled: Boolean(r.rollover_enabled),
-      alertThresholds: r.alert_thresholds_json ? JSON.parse(r.alert_thresholds_json) : { normal: 70, high: 90, exceeded: 100 },
+      alertThresholds: r.alert_thresholds_json
+        ? JSON.parse(r.alert_thresholds_json)
+        : { normal: 70, high: 90, exceeded: 100 },
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -1225,7 +1293,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async updateAccount(acc: Partial<FinancialAccount> & { id: string; userId: string }): Promise<void> {
+  public async updateAccount(
+    acc: Partial<FinancialAccount> & { id: string; userId: string }
+  ): Promise<void> {
     const existing = await this.getAccountForUser(acc.id, acc.userId);
     if (!existing) throw new Error('Account not found');
     const merged = { ...existing, ...acc, updatedAt: new Date().toISOString() };
@@ -1233,7 +1303,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async getAccountTransactionsCount(accountId: string, userId: string): Promise<number> {
-    const rows = await this.query(`SELECT COUNT(*) as count FROM transactions WHERE account_id = ? AND user_id = ?;`, [accountId, userId]);
+    const rows = await this.query(
+      `SELECT COUNT(*) as count FROM transactions WHERE account_id = ? AND user_id = ?;`,
+      [accountId, userId]
+    );
     return Number(rows[0]?.count || 0);
   }
 
@@ -1346,7 +1419,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async updateSubscription(s: Partial<Subscription> & { id: string; userId: string }): Promise<void> {
+  public async updateSubscription(
+    s: Partial<Subscription> & { id: string; userId: string }
+  ): Promise<void> {
     const existing = await this.getSubscriptionForUser(s.id, s.userId);
     if (!existing) throw new Error('Subscription not found');
     const merged = { ...existing, ...s, updatedAt: new Date().toISOString() };
@@ -1386,7 +1461,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
   public async saveKycRecord(k: KycRecord): Promise<void> {
     const encDob = k.dateOfBirth ? encryptSensitiveField(k.dateOfBirth) : null;
     const encAddress = k.address ? encryptSensitiveField(k.address) : null;
-    const encDocNum = k.documentNumber ? encryptSensitiveField(k.documentNumber) : encryptSensitiveField(k.maskedDocumentNumber);
+    const encDocNum = k.documentNumber
+      ? encryptSensitiveField(k.documentNumber)
+      : encryptSensitiveField(k.maskedDocumentNumber);
     const encOcr = k.ocrExtractedData
       ? encryptSensitiveField(JSON.stringify(k.ocrExtractedData))
       : null;
@@ -1418,7 +1495,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async updateKycRecord(k: Partial<KycRecord> & { id: string; userId: string }): Promise<void> {
+  public async updateKycRecord(
+    k: Partial<KycRecord> & { id: string; userId: string }
+  ): Promise<void> {
     const existing = await this.getKycRecordForUser(k.userId);
     if (!existing) throw new Error('KYC record not found');
     const merged = { ...existing, ...k, updatedAt: new Date().toISOString() };
@@ -1448,7 +1527,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
       if (targetAccountId) {
         const acc = await tx.getAccountForUser(targetAccountId, t.userId);
         if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
-        const delta = computeTransactionBalanceDelta(t.type, exactAmount);
+        const delta = computeTransactionBalanceDelta(t.type, exactAmount, {
+          transferDirection: t.transferDirection,
+          adjustmentDirection: t.adjustmentDirection,
+        });
         updatedBalance = addMoney(acc.currentBalance, delta);
         updatedAvailableBalance =
           acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
@@ -1456,13 +1538,19 @@ export class SqliteAdapter implements IDatabaseAdapter {
             : updatedBalance;
         await tx.execute(
           `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-          [updatedBalance, updatedAvailableBalance, new Date().toISOString(), targetAccountId, t.userId]
+          [
+            updatedBalance,
+            updatedAvailableBalance,
+            new Date().toISOString(),
+            targetAccountId,
+            t.userId,
+          ]
         );
       }
 
       await tx.execute(
-        `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           t.id,
           t.userId,
@@ -1484,6 +1572,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
           t.aiConfidence || 95,
           t.aiPredictedCategory || t.category,
           t.userCorrected ? 1 : 0,
+          t.transferGroupId || null,
+          t.transferDirection || null,
+          t.counterpartyAccountId || null,
+          t.adjustmentDirection || null,
+          t.reversedTransactionId || null,
+          t.isReversed ? 1 : 0,
           t.blockchainHash,
           t.blockNumber || 0,
           t.blockchainVerified ? 1 : 0,
@@ -1497,7 +1591,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.execute(
           `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-          [a.id, a.userId, a.eventType, a.description, a.ipAddress, a.blockchainTxId || null, null, a.timestamp]
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
         );
       }
 
@@ -1531,8 +1634,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
       const oldAccountId = prevTx.accountId || null;
       const newAccountId = t.accountId || data.account?.id || null;
-      const oldDelta = computeTransactionBalanceDelta(prevTx.type, prevTx.amount);
-      const newDelta = computeTransactionBalanceDelta(t.type, exactAmount);
+      const oldDelta = computeTransactionBalanceDelta(prevTx.type, prevTx.amount, {
+        transferDirection: prevTx.transferDirection,
+        adjustmentDirection: prevTx.adjustmentDirection,
+      });
+      const newDelta = computeTransactionBalanceDelta(t.type, exactAmount, {
+        transferDirection: t.transferDirection,
+        adjustmentDirection: t.adjustmentDirection,
+      });
       const nowIso = new Date().toISOString();
 
       let updatedBalance: number | undefined;
@@ -1584,10 +1693,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       await tx.execute(
-        `UPDATE transactions SET account_id = ?, date = ?, description = ?, clean_description = ?, amount = ?, type = ?, category = ?, payment_method = ?, merchant = ?, notes = ?, is_recurring = ?, recurring_frequency = ?, ai_confidence = ?, ai_predicted_category = ?, user_corrected = ?, blockchain_hash = ?, block_number = ?, blockchain_verified = ?, updated_at = ?
+        `UPDATE transactions SET account_id = ?, receipt_id = ?, date = ?, description = ?, clean_description = ?, amount = ?, type = ?, category = ?, payment_method = ?, merchant = ?, notes = ?, is_recurring = ?, recurring_frequency = ?, ai_confidence = ?, ai_predicted_category = ?, user_corrected = ?, adjustment_direction = ?, blockchain_hash = ?, block_number = ?, blockchain_verified = ?, updated_at = ?
          WHERE id = ? AND user_id = ?;`,
         [
           newAccountId,
+          t.receiptId || null,
           t.date,
           t.description,
           t.cleanDescription || t.description,
@@ -1602,6 +1712,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
           t.aiConfidence || 95,
           t.aiPredictedCategory || t.category,
           t.userCorrected ? 1 : 0,
+          t.adjustmentDirection || null,
           t.blockchainHash,
           t.blockNumber || 0,
           t.blockchainVerified ? 1 : 0,
@@ -1616,7 +1727,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.execute(
           `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-          [a.id, a.userId, a.eventType, a.description, a.ipAddress, a.blockchainTxId || null, null, a.timestamp]
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
         );
       }
 
@@ -1624,7 +1744,13 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.saveBlockchainRecord(data.ledgerRecord);
       }
 
-      return { success: true, transaction: t, updatedBalance, updatedAvailableBalance, updatedOldBalance };
+      return {
+        success: true,
+        transaction: t,
+        updatedBalance,
+        updatedAvailableBalance,
+        updatedOldBalance,
+      };
     });
   }
 
@@ -1634,44 +1760,394 @@ export class SqliteAdapter implements IDatabaseAdapter {
     account?: FinancialAccount;
     revertedBalance?: number;
     auditEvent?: AuditEvent;
-  }): Promise<{ success: boolean; revertedBalance?: number; revertedAvailableBalance?: number }> {
+  }): Promise<{
+    success: boolean;
+    revertedBalance?: number;
+    revertedAvailableBalance?: number;
+    deletedTransactionIds?: string[];
+    updatedAccounts?: Array<{
+      accountId: string;
+      currentBalance: number;
+      availableBalance: number;
+    }>;
+  }> {
     return this.withTransaction(async (tx) => {
       const existingTx = await tx.getTransactionForUser(data.transactionId, data.userId);
-      let revertedBalance: number | undefined;
-      let revertedAvailableBalance: number | undefined;
+      if (!existingTx) return { success: false };
 
-      const accountId = existingTx?.accountId || data.account?.id;
-      if (existingTx && accountId) {
-        const acc = await tx.getAccountForUser(accountId, data.userId);
-        if (acc) {
-          const delta = computeTransactionBalanceDelta(existingTx.type, existingTx.amount);
-          revertedBalance = subtractMoney(acc.currentBalance, delta);
-          revertedAvailableBalance =
-            acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
-              ? Math.max(0, addMoney(acc.creditLimit, revertedBalance))
-              : revertedBalance;
-          await tx.execute(
-            `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-            [revertedBalance, revertedAvailableBalance, new Date().toISOString(), accountId, data.userId]
-          );
+      let txsToDelete: Transaction[] = [existingTx];
+      if (existingTx.transferGroupId) {
+        const groupRows = await tx.query(
+          `SELECT * FROM transactions WHERE transfer_group_id = ? AND user_id = ?;`,
+          [existingTx.transferGroupId, data.userId]
+        );
+        if (groupRows.length > 0) {
+          txsToDelete = groupRows.map((r) => ({
+            ...existingTx,
+            id: r.id,
+            accountId: r.account_id || undefined,
+            amount: Number(r.amount),
+            type: r.type,
+            transferGroupId: r.transfer_group_id || undefined,
+            transferDirection: r.transfer_direction || undefined,
+            adjustmentDirection: r.adjustment_direction || undefined,
+          }));
         }
       }
 
-      await tx.execute(`DELETE FROM transactions WHERE id = ? AND user_id = ?;`, [
-        data.transactionId,
-        data.userId,
-      ]);
+      const nowIso = new Date().toISOString();
+      const updatedAccounts: Array<{
+        accountId: string;
+        currentBalance: number;
+        availableBalance: number;
+      }> = [];
+      let revertedBalance: number | undefined;
+      let revertedAvailableBalance: number | undefined;
+
+      const involvedAccIds = Array.from(
+        new Set(txsToDelete.map((t) => t.accountId).filter((id): id is string => Boolean(id)))
+      ).sort();
+
+      for (const accId of involvedAccIds) {
+        const acc = await tx.getAccountForUser(accId, data.userId);
+        if (!acc) continue;
+        let nextBal = acc.currentBalance;
+        for (const item of txsToDelete) {
+          if (item.accountId !== accId) continue;
+          const delta = computeTransactionBalanceDelta(item.type, item.amount, {
+            transferDirection: item.transferDirection,
+            adjustmentDirection: item.adjustmentDirection,
+          });
+          nextBal = subtractMoney(nextBal, delta);
+        }
+        const nextAvail =
+          acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+            ? Math.max(0, addMoney(acc.creditLimit, nextBal))
+            : nextBal;
+        await tx.execute(
+          `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [nextBal, nextAvail, nowIso, accId, data.userId]
+        );
+        updatedAccounts.push({
+          accountId: accId,
+          currentBalance: nextBal,
+          availableBalance: nextAvail,
+        });
+        if (accId === existingTx.accountId) {
+          revertedBalance = nextBal;
+          revertedAvailableBalance = nextAvail;
+        }
+      }
+
+      const deletedTransactionIds: string[] = [];
+      for (const item of txsToDelete) {
+        await tx.execute(`DELETE FROM transactions WHERE id = ? AND user_id = ?;`, [
+          item.id,
+          data.userId,
+        ]);
+        deletedTransactionIds.push(item.id);
+      }
 
       if (data.auditEvent) {
         const a = data.auditEvent;
         await tx.execute(
           `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-          [a.id, a.userId, a.eventType, a.description, a.ipAddress, a.blockchainTxId || null, null, a.timestamp]
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
         );
       }
 
-      return { success: true, revertedBalance, revertedAvailableBalance };
+      return {
+        success: true,
+        revertedBalance,
+        revertedAvailableBalance,
+        deletedTransactionIds,
+        updatedAccounts,
+      };
+    });
+  }
+
+  public async createTransferAtomic(data: {
+    userId: string;
+    fromAccountId: string;
+    toAccountId: string;
+    amount: number;
+    outgoingTransaction: Transaction;
+    incomingTransaction: Transaction;
+    auditEvent?: AuditEvent;
+    ledgerRecords?: BlockchainRecord[];
+  }): Promise<{
+    success: boolean;
+    outgoingTransaction: Transaction;
+    incomingTransaction: Transaction;
+    fromAccountBalance: number;
+    fromAccountAvailableBalance: number;
+    toAccountBalance: number;
+    toAccountAvailableBalance: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      if (data.fromAccountId === data.toAccountId) {
+        throw new Error('SAME_ACCOUNT_TRANSFER');
+      }
+      const exactAmount = roundMoney(data.amount);
+      const fromAcc = await tx.getAccountForUser(data.fromAccountId, data.userId);
+      const toAcc = await tx.getAccountForUser(data.toAccountId, data.userId);
+      if (!fromAcc || !toAcc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+      if (fromAcc.status === 'CLOSED' || toAcc.status === 'CLOSED') {
+        throw new Error('ACCOUNT_ARCHIVED');
+      }
+      if (fromAcc.currency !== toAcc.currency) {
+        throw new Error('CURRENCY_MISMATCH');
+      }
+
+      const fromNewBal = subtractMoney(fromAcc.currentBalance, exactAmount);
+      const fromNewAvail =
+        fromAcc.accountType === 'CREDIT_CARD' && fromAcc.creditLimit !== undefined
+          ? Math.max(0, addMoney(fromAcc.creditLimit, fromNewBal))
+          : fromNewBal;
+      const toNewBal = addMoney(toAcc.currentBalance, exactAmount);
+      const toNewAvail =
+        toAcc.accountType === 'CREDIT_CARD' && toAcc.creditLimit !== undefined
+          ? Math.max(0, addMoney(toAcc.creditLimit, toNewBal))
+          : toNewBal;
+      const nowIso = new Date().toISOString();
+
+      await tx.execute(
+        `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+        [fromNewBal, fromNewAvail, nowIso, fromAcc.id, data.userId]
+      );
+      await tx.execute(
+        `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+        [toNewBal, toNewAvail, nowIso, toAcc.id, data.userId]
+      );
+
+      for (const leg of [data.outgoingTransaction, data.incomingTransaction]) {
+        leg.amount = exactAmount;
+        await tx.execute(
+          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            leg.id,
+            leg.userId,
+            leg.accountId || null,
+            null,
+            null,
+            'MANUAL',
+            leg.date,
+            leg.description,
+            leg.cleanDescription || leg.description,
+            exactAmount,
+            leg.type,
+            leg.category,
+            leg.paymentMethod,
+            leg.merchant,
+            leg.notes || null,
+            0,
+            null,
+            100,
+            leg.category,
+            0,
+            leg.transferGroupId || null,
+            leg.transferDirection || null,
+            leg.counterpartyAccountId || null,
+            null,
+            leg.reversedTransactionId || null,
+            0,
+            leg.blockchainHash,
+            leg.blockNumber || 0,
+            leg.blockchainVerified ? 1 : 0,
+            leg.createdAt,
+            leg.updatedAt,
+          ]
+        );
+      }
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
+        );
+      }
+
+      if (data.ledgerRecords) {
+        for (const rec of data.ledgerRecords) {
+          await tx.saveBlockchainRecord(rec);
+        }
+      }
+
+      return {
+        success: true,
+        outgoingTransaction: data.outgoingTransaction,
+        incomingTransaction: data.incomingTransaction,
+        fromAccountBalance: fromNewBal,
+        fromAccountAvailableBalance: fromNewAvail,
+        toAccountBalance: toNewBal,
+        toAccountAvailableBalance: toNewAvail,
+      };
+    });
+  }
+
+  public async reverseTransactionAtomic(data: {
+    userId: string;
+    originalTransactionIds: string[];
+    reversalTransactions: Transaction[];
+    auditEvent?: AuditEvent;
+    ledgerRecords?: BlockchainRecord[];
+  }): Promise<{
+    success: boolean;
+    reversalTransactions: Transaction[];
+    updatedAccounts: Array<{
+      accountId: string;
+      currentBalance: number;
+      availableBalance: number;
+    }>;
+  }> {
+    return this.withTransaction(async (tx) => {
+      for (const origId of data.originalTransactionIds) {
+        const orig = await tx.getTransactionForUser(origId, data.userId);
+        if (!orig) throw new Error('TRANSACTION_NOT_FOUND');
+        if (orig.isReversed) throw new Error('ALREADY_REVERSED');
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedAccounts: Array<{
+        accountId: string;
+        currentBalance: number;
+        availableBalance: number;
+      }> = [];
+      const accIds = Array.from(
+        new Set(
+          data.reversalTransactions
+            .map((t) => t.accountId)
+            .filter((id): id is string => Boolean(id))
+        )
+      ).sort();
+
+      for (const accId of accIds) {
+        const acc = await tx.getAccountForUser(accId, data.userId);
+        if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        if (acc.status === 'CLOSED') throw new Error('ACCOUNT_ARCHIVED');
+        let nextBal = acc.currentBalance;
+        for (const revTx of data.reversalTransactions) {
+          if (revTx.accountId !== accId) continue;
+          const delta = computeTransactionBalanceDelta(revTx.type, roundMoney(revTx.amount), {
+            transferDirection: revTx.transferDirection,
+            adjustmentDirection: revTx.adjustmentDirection,
+          });
+          nextBal = addMoney(nextBal, delta);
+        }
+        const nextAvail =
+          acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+            ? Math.max(0, addMoney(acc.creditLimit, nextBal))
+            : nextBal;
+        await tx.execute(
+          `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [nextBal, nextAvail, nowIso, accId, data.userId]
+        );
+        updatedAccounts.push({
+          accountId: accId,
+          currentBalance: nextBal,
+          availableBalance: nextAvail,
+        });
+      }
+
+      for (const origId of data.originalTransactionIds) {
+        await tx.execute(
+          `UPDATE transactions SET is_reversed = 1, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [nowIso, origId, data.userId]
+        );
+      }
+
+      for (const revTx of data.reversalTransactions) {
+        revTx.amount = roundMoney(revTx.amount);
+        await tx.execute(
+          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            revTx.id,
+            revTx.userId,
+            revTx.accountId || null,
+            null,
+            null,
+            'MANUAL',
+            revTx.date,
+            revTx.description,
+            revTx.cleanDescription || revTx.description,
+            revTx.amount,
+            revTx.type,
+            revTx.category,
+            revTx.paymentMethod,
+            revTx.merchant,
+            revTx.notes || null,
+            0,
+            null,
+            100,
+            revTx.category,
+            0,
+            revTx.transferGroupId || null,
+            revTx.transferDirection || null,
+            revTx.counterpartyAccountId || null,
+            revTx.adjustmentDirection || null,
+            revTx.reversedTransactionId || null,
+            0,
+            revTx.blockchainHash,
+            revTx.blockNumber || 0,
+            revTx.blockchainVerified ? 1 : 0,
+            revTx.createdAt,
+            revTx.updatedAt,
+          ]
+        );
+      }
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
+        );
+      }
+
+      if (data.ledgerRecords) {
+        for (const rec of data.ledgerRecords) {
+          await tx.saveBlockchainRecord(rec);
+        }
+      }
+
+      return {
+        success: true,
+        reversalTransactions: data.reversalTransactions,
+        updatedAccounts,
+      };
     });
   }
 
@@ -1748,7 +2224,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.execute(
           `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-          [a.id, a.userId, a.eventType, a.description, a.ipAddress, a.blockchainTxId || null, null, a.timestamp]
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
         );
       }
 
@@ -1830,7 +2315,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
       await tx.execute(
         `UPDATE loans SET outstanding_balance = ?, remaining_tenure_months = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-        [updatedOutstandingBalance, nextRemaining, nextStatus, nowIso, data.loan.id, data.loan.userId]
+        [
+          updatedOutstandingBalance,
+          nextRemaining,
+          nextStatus,
+          nowIso,
+          data.loan.id,
+          data.loan.userId,
+        ]
       );
 
       await tx.execute(
@@ -1843,7 +2335,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.execute(
           `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-          [a.id, a.userId, a.eventType, a.description, a.ipAddress, a.blockchainTxId || null, null, a.timestamp]
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
         );
       }
 
@@ -1955,7 +2456,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.execute(
           `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-          [a.id, a.userId, a.eventType, a.description, a.ipAddress, a.blockchainTxId || null, null, a.timestamp]
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
         );
       }
 
@@ -1984,7 +2494,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
     if (!token) return true;
     const hashed = hashOpaqueToken(token);
     try {
-      const rows = await this.query(`SELECT token FROM revoked_tokens WHERE token = ? LIMIT 1;`, [hashed]);
+      const rows = await this.query(`SELECT token FROM revoked_tokens WHERE token = ? LIMIT 1;`, [
+        hashed,
+      ]);
       return rows.length > 0;
     } catch {
       return false;
@@ -2005,7 +2517,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
     }
   }
 
-  public async saveEmailVerificationToken(token: string, userId: string, expiresAt: number): Promise<void> {
+  public async saveEmailVerificationToken(
+    token: string,
+    userId: string,
+    expiresAt: number
+  ): Promise<void> {
     const hashed = hashOpaqueToken(token);
     await this.execute(
       `INSERT OR REPLACE INTO email_verification_tokens (token, user_id, expires_at, used, created_at)
@@ -2014,9 +2530,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getEmailVerificationToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
+  public async getEmailVerificationToken(
+    token: string
+  ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
     const hashed = hashOpaqueToken(token);
-    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM email_verification_tokens WHERE token = ? LIMIT 1;`, [hashed]);
+    const rows = await this.query(
+      `SELECT token, user_id, expires_at, used FROM email_verification_tokens WHERE token = ? LIMIT 1;`,
+      [hashed]
+    );
     if (rows.length === 0) return null;
     return {
       token: rows[0].token,
@@ -2031,7 +2552,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
     await this.execute(`UPDATE email_verification_tokens SET used = 1 WHERE token = ?;`, [hashed]);
   }
 
-  public async consumeEmailVerificationTokenAtomic(token: string): Promise<{ userId: string } | null> {
+  public async consumeEmailVerificationTokenAtomic(
+    token: string
+  ): Promise<{ userId: string } | null> {
     const hashed = hashOpaqueToken(token);
     const now = Date.now();
     return this.withTransaction(async (tx) => {
@@ -2049,7 +2572,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
     });
   }
 
-  public async savePasswordResetToken(token: string, userId: string, expiresAt: number): Promise<void> {
+  public async savePasswordResetToken(
+    token: string,
+    userId: string,
+    expiresAt: number
+  ): Promise<void> {
     const hashed = hashOpaqueToken(token);
     await this.execute(
       `INSERT OR REPLACE INTO password_reset_tokens (token, user_id, expires_at, used, created_at)
@@ -2058,9 +2585,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getPasswordResetToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
+  public async getPasswordResetToken(
+    token: string
+  ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
     const hashed = hashOpaqueToken(token);
-    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM password_reset_tokens WHERE token = ? LIMIT 1;`, [hashed]);
+    const rows = await this.query(
+      `SELECT token, user_id, expires_at, used FROM password_reset_tokens WHERE token = ? LIMIT 1;`,
+      [hashed]
+    );
     if (rows.length === 0) return null;
     return {
       token: rows[0].token,
@@ -2093,7 +2625,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
     });
   }
 
-  public async saveMfaChallengeTicket(ticket: string, userId: string, expiresAt: number): Promise<void> {
+  public async saveMfaChallengeTicket(
+    ticket: string,
+    userId: string,
+    expiresAt: number
+  ): Promise<void> {
     const hashed = hashOpaqueToken(ticket);
     await this.execute(
       `INSERT OR REPLACE INTO mfa_challenge_tickets (ticket, user_id, expires_at, created_at)
@@ -2102,9 +2638,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async getMfaChallengeTicket(ticket: string): Promise<{ ticket: string; userId: string; expiresAt: number } | null> {
+  public async getMfaChallengeTicket(
+    ticket: string
+  ): Promise<{ ticket: string; userId: string; expiresAt: number } | null> {
     const hashed = hashOpaqueToken(ticket);
-    const rows = await this.query(`SELECT ticket, user_id, expires_at FROM mfa_challenge_tickets WHERE ticket = ? LIMIT 1;`, [hashed]);
+    const rows = await this.query(
+      `SELECT ticket, user_id, expires_at FROM mfa_challenge_tickets WHERE ticket = ? LIMIT 1;`,
+      [hashed]
+    );
     if (rows.length === 0) return null;
     return {
       ticket: rows[0].ticket,
@@ -2127,7 +2668,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
         [hashed, now]
       );
       if (rows.length === 0) return null;
-      const deleted = await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE ticket = ?;`, [hashed]);
+      const deleted = await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE ticket = ?;`, [
+        hashed,
+      ]);
       if (deleted === 0) return null;
       return { userId: String(rows[0].user_id) };
     });
@@ -2149,7 +2692,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
     inputCode: string
   ): Promise<{ valid: boolean; remainingCount: number }> {
     return this.withTransaction(async (tx) => {
-      const rows = await tx.query(`SELECT mfa_recovery_codes_json FROM users WHERE id = ? LIMIT 1;`, [userId]);
+      const rows = await tx.query(
+        `SELECT mfa_recovery_codes_json FROM users WHERE id = ? LIMIT 1;`,
+        [userId]
+      );
       if (rows.length === 0 || !rows[0].mfa_recovery_codes_json) {
         return { valid: false, remainingCount: 0 };
       }
@@ -2158,19 +2704,25 @@ export class SqliteAdapter implements IDatabaseAdapter {
       if (!check.valid) {
         return { valid: false, remainingCount: storedCodes.length };
       }
-      await tx.execute(`UPDATE users SET mfa_recovery_codes_json = ?, updated_at = ? WHERE id = ?;`, [
-        JSON.stringify(check.remainingHashedCodes),
-        new Date().toISOString(),
-        userId,
-      ]);
+      await tx.execute(
+        `UPDATE users SET mfa_recovery_codes_json = ?, updated_at = ? WHERE id = ?;`,
+        [JSON.stringify(check.remainingHashedCodes), new Date().toISOString(), userId]
+      );
       return { valid: true, remainingCount: check.remainingHashedCodes.length };
     });
   }
 
-  public async checkRateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+  public async checkRateLimit(
+    key: string,
+    limit: number,
+    windowMs: number
+  ): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
     const now = Date.now();
     try {
-      const rows = await this.query(`SELECT count, reset_at FROM rate_limits WHERE key = ? LIMIT 1;`, [key]);
+      const rows = await this.query(
+        `SELECT count, reset_at FROM rate_limits WHERE key = ? LIMIT 1;`,
+        [key]
+      );
       if (rows.length > 0) {
         const record = rows[0];
         const resetAt = Number(record.reset_at);
@@ -2207,7 +2759,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
       role: row.role || 'USER',
       mfaEnabled: Boolean(row.mfa_enabled),
       mfaSecret: row.mfa_secret || undefined,
-      mfaRecoveryCodes: row.mfa_recovery_codes_json ? JSON.parse(row.mfa_recovery_codes_json) : undefined,
+      mfaRecoveryCodes: row.mfa_recovery_codes_json
+        ? JSON.parse(row.mfa_recovery_codes_json)
+        : undefined,
       pendingMfaSecret: row.pending_mfa_secret || undefined,
       pendingMfaRecoveryCodes: row.pending_mfa_recovery_codes_json
         ? JSON.parse(row.pending_mfa_recovery_codes_json)
@@ -2239,7 +2793,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async getUserByEmail(email: string): Promise<User | null> {
     if (!email) return null;
-    const rows = await this.query(`SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1;`, [email.trim()]);
+    const rows = await this.query(`SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1;`, [
+      email.trim(),
+    ]);
     if (rows.length === 0) return null;
     return this.mapUserRow(rows[0]);
   }
@@ -2297,7 +2853,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
       budgetThresholds: row.budget_thresholds_json
         ? JSON.parse(row.budget_thresholds_json)
         : { normalWarning: 70, highWarning: 90, critical: 100 },
-      privacySettings: row.privacy_settings_json ? JSON.parse(row.privacy_settings_json) : undefined,
+      privacySettings: row.privacy_settings_json
+        ? JSON.parse(row.privacy_settings_json)
+        : undefined,
       retentionDays: row.retention_days ? Number(row.retention_days) : 365,
       consentUpdatedAt: row.consent_updated_at || undefined,
       onboardingCompleted: Boolean(row.onboarding_completed),
@@ -2313,7 +2871,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
         profile.preferredCurrency || 'INR',
         profile.monthlyIncomeRange || null,
         JSON.stringify(profile.majorCategories || []),
-        JSON.stringify(profile.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 }),
+        JSON.stringify(
+          profile.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 }
+        ),
         profile.privacySettings ? JSON.stringify(profile.privacySettings) : null,
         profile.retentionDays ?? 365,
         profile.consentUpdatedAt || null,
@@ -2332,16 +2892,19 @@ export class SqliteAdapter implements IDatabaseAdapter {
           ? profile.monthlyIncomeRange
           : existing?.monthlyIncomeRange || '₹50,000 - ₹100,000',
       majorCategories: profile.majorCategories || existing?.majorCategories || [],
-      budgetThresholds: profile.budgetThresholds || existing?.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 },
-      privacySettings:
-        profile.privacySettings ||
+      budgetThresholds: profile.budgetThresholds ||
+        existing?.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 },
+      privacySettings: profile.privacySettings ||
         existing?.privacySettings || {
           aiPersonalizationConsent: true,
           dataSharingConsent: false,
           analyticsPermission: true,
           blockchainAuditConsent: true,
         },
-      onboardingCompleted: profile.onboardingCompleted !== undefined ? profile.onboardingCompleted : (existing?.onboardingCompleted ?? false),
+      onboardingCompleted:
+        profile.onboardingCompleted !== undefined
+          ? profile.onboardingCompleted
+          : (existing?.onboardingCompleted ?? false),
     };
     await this.createProfile(merged);
   }
@@ -2409,7 +2972,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async updateSessionActivity(sessionId: string, lastActiveAt: string): Promise<void> {
-    await this.execute(`UPDATE sessions SET last_active_at = ? WHERE id = ?;`, [lastActiveAt, sessionId]);
+    await this.execute(`UPDATE sessions SET last_active_at = ? WHERE id = ?;`, [
+      lastActiveAt,
+      sessionId,
+    ]);
   }
 
   public async revokeSessionByIdForUser(
@@ -2418,10 +2984,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
     reason = 'SESSION_REVOKED'
   ): Promise<boolean> {
     return this.withTransaction(async (tx) => {
-      const rows = await tx.query(`SELECT id, token FROM sessions WHERE id = ? AND user_id = ? LIMIT 1;`, [
-        sessionId,
-        userId,
-      ]);
+      const rows = await tx.query(
+        `SELECT id, token FROM sessions WHERE id = ? AND user_id = ? LIMIT 1;`,
+        [sessionId, userId]
+      );
       if (rows.length === 0) return false;
       const hashedToken = hashOpaqueToken(String(rows[0].token));
       await tx.execute(
@@ -2474,9 +3040,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
   ): Promise<void> {
     await this.withTransaction(async (tx) => {
       if (oldSessionId) {
-        const oldRows = await tx.query(`SELECT token, user_id FROM sessions WHERE id = ? LIMIT 1;`, [
-          oldSessionId,
-        ]);
+        const oldRows = await tx.query(
+          `SELECT token, user_id FROM sessions WHERE id = ? LIMIT 1;`,
+          [oldSessionId]
+        );
         if (oldRows.length > 0) {
           const hashedOld = hashOpaqueToken(String(oldRows[0].token));
           await tx.execute(
@@ -2541,8 +3108,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
     await this.execute(`DELETE FROM notifications WHERE id = ?;`, [id]);
   }
 
-  public async deleteUserAccountPermanently(userId: string): Promise<{ success: boolean; deletedEntitiesCount: number }> {
-    return this.withTransaction(async tx => {
+  public async deleteUserAccountPermanently(
+    userId: string
+  ): Promise<{ success: boolean; deletedEntitiesCount: number }> {
+    return this.withTransaction(async (tx) => {
       let deleted = 0;
       deleted += await tx.execute(`DELETE FROM accounts WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM transactions WHERE user_id = ?;`, [userId]);
@@ -2557,8 +3126,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
       deleted += await tx.execute(`DELETE FROM audit_events WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM ai_category_feedback WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM ai_anomaly_feedback WHERE user_id = ?;`, [userId]);
-      deleted += await tx.execute(`DELETE FROM ai_recommendation_history WHERE user_id = ?;`, [userId]);
-      deleted += await tx.execute(`DELETE FROM email_verification_tokens WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_recommendation_history WHERE user_id = ?;`, [
+        userId,
+      ]);
+      deleted += await tx.execute(`DELETE FROM email_verification_tokens WHERE user_id = ?;`, [
+        userId,
+      ]);
       deleted += await tx.execute(`DELETE FROM password_reset_tokens WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM revoked_tokens WHERE user_id = ?;`, [userId]);
@@ -2584,307 +3157,311 @@ export class SqliteAdapter implements IDatabaseAdapter {
     const sqliteDb = this.db;
     if (!sqliteDb || !dbInstance) return;
 
-    const cleanRow = (params: any[]): any[] => params.map(v => (v === undefined ? null : v));
+    const cleanRow = (params: any[]): any[] => params.map((v) => (v === undefined ? null : v));
 
     try {
       sqliteDb.run('PRAGMA foreign_keys = OFF;');
       await this.withTransaction(async () => {
-      for (const [, user] of dbInstance.users || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO users (id, email, name, password_hash, salt, role, mfa_enabled, mfa_secret, mfa_recovery_codes_json, is_email_verified, session_timeout_minutes, created_at, updated_at, last_login_at)
+        for (const [, user] of dbInstance.users || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO users (id, email, name, password_hash, salt, role, mfa_enabled, mfa_secret, mfa_recovery_codes_json, is_email_verified, session_timeout_minutes, created_at, updated_at, last_login_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            user.id,
-            user.email,
-            user.name,
-            user.passwordHash,
-            user.salt,
-            user.role || 'USER',
-            user.mfaEnabled ? 1 : 0,
-            user.mfaSecret || null,
-            user.mfaRecoveryCodes ? JSON.stringify(user.mfaRecoveryCodes) : null,
-            user.isEmailVerified ? 1 : 0,
-            user.sessionTimeoutMinutes || 30,
-            user.createdAt,
-            user.updatedAt,
-            user.lastLoginAt || new Date().toISOString(),
-          ])
-        );
-      }
+            cleanRow([
+              user.id,
+              user.email,
+              user.name,
+              user.passwordHash,
+              user.salt,
+              user.role || 'USER',
+              user.mfaEnabled ? 1 : 0,
+              user.mfaSecret || null,
+              user.mfaRecoveryCodes ? JSON.stringify(user.mfaRecoveryCodes) : null,
+              user.isEmailVerified ? 1 : 0,
+              user.sessionTimeoutMinutes || 30,
+              user.createdAt,
+              user.updatedAt,
+              user.lastLoginAt || new Date().toISOString(),
+            ])
+          );
+        }
 
-      for (const [, acc] of dbInstance.accounts || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO accounts (id, user_id, name, institution, account_type, masked_identifier, currency, opening_balance, current_balance, available_balance, credit_limit, status, is_demo, created_at, updated_at)
+        for (const [, acc] of dbInstance.accounts || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO accounts (id, user_id, name, institution, account_type, masked_identifier, currency, opening_balance, current_balance, available_balance, credit_limit, status, is_demo, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            acc.id,
-            acc.userId,
-            acc.name,
-            acc.institution,
-            acc.accountType,
-            acc.maskedIdentifier,
-            acc.currency,
-            acc.openingBalance,
-            acc.currentBalance,
-            acc.availableBalance,
-            acc.creditLimit || null,
-            acc.status,
-            acc.isDemo ? 1 : 0,
-            acc.createdAt,
-            acc.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              acc.id,
+              acc.userId,
+              acc.name,
+              acc.institution,
+              acc.accountType,
+              acc.maskedIdentifier,
+              acc.currency,
+              acc.openingBalance,
+              acc.currentBalance,
+              acc.availableBalance,
+              acc.creditLimit || null,
+              acc.status,
+              acc.isDemo ? 1 : 0,
+              acc.createdAt,
+              acc.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, tx] of dbInstance.transactions || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+        for (const [, tx] of dbInstance.transactions || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO transactions (id, user_id, account_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            tx.id,
-            tx.userId,
-            tx.accountId || null,
-            tx.source || 'MANUAL',
-            tx.date,
-            tx.description,
-            tx.cleanDescription || tx.description || '',
-            tx.amount,
-            tx.type,
-            tx.category,
-            tx.paymentMethod,
-            tx.merchant,
-            tx.notes || null,
-            tx.isRecurring ? 1 : 0,
-            tx.recurringFrequency || null,
-            tx.aiConfidence || 95,
-            tx.aiPredictedCategory || tx.category || 'Other',
-            tx.userCorrected ? 1 : 0,
-            tx.blockchainHash,
-            tx.blockNumber || 0,
-            tx.blockchainVerified ? 1 : 0,
-            tx.createdAt,
-            tx.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              tx.id,
+              tx.userId,
+              tx.accountId || null,
+              tx.source || 'MANUAL',
+              tx.date,
+              tx.description,
+              tx.cleanDescription || tx.description || '',
+              tx.amount,
+              tx.type,
+              tx.category,
+              tx.paymentMethod,
+              tx.merchant,
+              tx.notes || null,
+              tx.isRecurring ? 1 : 0,
+              tx.recurringFrequency || null,
+              tx.aiConfidence || 95,
+              tx.aiPredictedCategory || tx.category || 'Other',
+              tx.userCorrected ? 1 : 0,
+              tx.blockchainHash,
+              tx.blockNumber || 0,
+              tx.blockchainVerified ? 1 : 0,
+              tx.createdAt,
+              tx.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, bill] of dbInstance.bills || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO bills (id, user_id, account_id, name, merchant, amount, category, due_date, frequency, auto_paid, status, linked_transaction_id, notes, created_at, updated_at)
+        for (const [, bill] of dbInstance.bills || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO bills (id, user_id, account_id, name, merchant, amount, category, due_date, frequency, auto_paid, status, linked_transaction_id, notes, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            bill.id,
-            bill.userId,
-            bill.accountId || null,
-            bill.name,
-            bill.merchant,
-            bill.amount,
-            bill.category,
-            bill.dueDate,
-            bill.frequency || 'MONTHLY',
-            bill.autoPaid ? 1 : 0,
-            bill.status,
-            bill.linkedTransactionId || null,
-            bill.notes || null,
-            bill.createdAt,
-            bill.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              bill.id,
+              bill.userId,
+              bill.accountId || null,
+              bill.name,
+              bill.merchant,
+              bill.amount,
+              bill.category,
+              bill.dueDate,
+              bill.frequency || 'MONTHLY',
+              bill.autoPaid ? 1 : 0,
+              bill.status,
+              bill.linkedTransactionId || null,
+              bill.notes || null,
+              bill.createdAt,
+              bill.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, sub] of dbInstance.subscriptions || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO subscriptions (id, user_id, account_id, name, merchant, amount, frequency, category, next_renewal_date, previous_amount, price_change_detected, status, notes, created_at, updated_at)
+        for (const [, sub] of dbInstance.subscriptions || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO subscriptions (id, user_id, account_id, name, merchant, amount, frequency, category, next_renewal_date, previous_amount, price_change_detected, status, notes, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            sub.id,
-            sub.userId,
-            sub.accountId || null,
-            sub.name,
-            sub.merchant,
-            sub.amount,
-            sub.frequency || 'MONTHLY',
-            sub.category || 'Subscriptions',
-            sub.nextRenewalDate || sub.nextBillingDate || null,
-            sub.previousAmount || null,
-            sub.priceChangeDetected ? 1 : 0,
-            sub.status,
-            sub.notes || null,
-            sub.createdAt,
-            sub.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              sub.id,
+              sub.userId,
+              sub.accountId || null,
+              sub.name,
+              sub.merchant,
+              sub.amount,
+              sub.frequency || 'MONTHLY',
+              sub.category || 'Subscriptions',
+              sub.nextRenewalDate || sub.nextBillingDate || null,
+              sub.previousAmount || null,
+              sub.priceChangeDetected ? 1 : 0,
+              sub.status,
+              sub.notes || null,
+              sub.createdAt,
+              sub.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, loan] of dbInstance.loans || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO loans (id, user_id, name, lender, principal, outstanding_balance, interest_rate, emi_amount, due_date, tenure_months, remaining_tenure_months, status, created_at, updated_at)
+        for (const [, loan] of dbInstance.loans || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO loans (id, user_id, name, lender, principal, outstanding_balance, interest_rate, emi_amount, due_date, tenure_months, remaining_tenure_months, status, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            loan.id,
-            loan.userId,
-            loan.loanName,
-            loan.lender,
-            loan.principal,
-            loan.outstandingBalance,
-            loan.interestRate,
-            loan.emi,
-            loan.dueDate,
-            loan.tenureMonths || 60,
-            loan.remainingMonths || 48,
-            loan.status,
-            loan.createdAt,
-            loan.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              loan.id,
+              loan.userId,
+              loan.loanName,
+              loan.lender,
+              loan.principal,
+              loan.outstandingBalance,
+              loan.interestRate,
+              loan.emi,
+              loan.dueDate,
+              loan.tenureMonths || 60,
+              loan.remainingMonths || 48,
+              loan.status,
+              loan.createdAt,
+              loan.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, sess] of dbInstance.sessions || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO sessions (id, token, user_id, device, browser, ip, location, created_at, last_active_at, expires_at, is_current)
+        for (const [, sess] of dbInstance.sessions || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO sessions (id, token, user_id, device, browser, ip, location, created_at, last_active_at, expires_at, is_current)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            sess.id,
-            hashOpaqueToken(sess.token),
-            sess.userId,
-            sess.device || 'Web Browser',
-            sess.browser || 'Chrome Engine',
-            sess.ip || '127.0.0.1',
-            sess.location || 'Local Secure Session',
-            sess.createdAt,
-            sess.lastActiveAt || sess.createdAt || new Date().toISOString(),
-            sess.expiresAt || Date.now() + 30 * 24 * 60 * 60 * 1000,
-            sess.isCurrent ? 1 : 0,
-          ])
-        );
-      }
+            cleanRow([
+              sess.id,
+              hashOpaqueToken(sess.token),
+              sess.userId,
+              sess.device || 'Web Browser',
+              sess.browser || 'Chrome Engine',
+              sess.ip || '127.0.0.1',
+              sess.location || 'Local Secure Session',
+              sess.createdAt,
+              sess.lastActiveAt || sess.createdAt || new Date().toISOString(),
+              sess.expiresAt || Date.now() + 30 * 24 * 60 * 60 * 1000,
+              sess.isCurrent ? 1 : 0,
+            ])
+          );
+        }
 
-      for (const [, prof] of dbInstance.profiles || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO profiles (user_id, preferred_currency, monthly_income_range, major_categories_json, budget_thresholds_json, privacy_settings_json, onboarding_completed)
+        for (const [, prof] of dbInstance.profiles || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO profiles (user_id, preferred_currency, monthly_income_range, major_categories_json, budget_thresholds_json, privacy_settings_json, onboarding_completed)
            VALUES (?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            prof.userId,
-            prof.preferredCurrency || 'INR',
-            prof.monthlyIncomeRange || null,
-            JSON.stringify(prof.majorCategories || []),
-            JSON.stringify(prof.budgetThresholds || { normalWarning: 70, highWarning: 90, criticalLimit: 100 }),
-            prof.privacySettings ? JSON.stringify(prof.privacySettings) : null,
-            prof.onboardingCompleted ? 1 : 0,
-          ])
-        );
-      }
+            cleanRow([
+              prof.userId,
+              prof.preferredCurrency || 'INR',
+              prof.monthlyIncomeRange || null,
+              JSON.stringify(prof.majorCategories || []),
+              JSON.stringify(
+                prof.budgetThresholds || { normalWarning: 70, highWarning: 90, criticalLimit: 100 }
+              ),
+              prof.privacySettings ? JSON.stringify(prof.privacySettings) : null,
+              prof.onboardingCompleted ? 1 : 0,
+            ])
+          );
+        }
 
-      for (const [, bud] of dbInstance.budgets || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO budgets (id, user_id, month, total_budget, category_budgets_json, rollover_enabled, alert_thresholds_json, created_at, updated_at)
+        for (const [, bud] of dbInstance.budgets || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO budgets (id, user_id, month, total_budget, category_budgets_json, rollover_enabled, alert_thresholds_json, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            bud.id,
-            bud.userId,
-            bud.month,
-            bud.totalBudget,
-            JSON.stringify(bud.categoryBudgets || {}),
-            bud.rolloverEnabled ? 1 : 0,
-            JSON.stringify(bud.alertThresholds || { warning: 70, critical: 90 }),
-            bud.createdAt,
-            bud.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              bud.id,
+              bud.userId,
+              bud.month,
+              bud.totalBudget,
+              JSON.stringify(bud.categoryBudgets || {}),
+              bud.rolloverEnabled ? 1 : 0,
+              JSON.stringify(bud.alertThresholds || { warning: 70, critical: 90 }),
+              bud.createdAt,
+              bud.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, goal] of dbInstance.goals || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO goals (id, user_id, title, target_amount, current_amount, target_date, monthly_contribution, priority, category, estimated_completion_date, created_at, updated_at)
+        for (const [, goal] of dbInstance.goals || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO goals (id, user_id, title, target_amount, current_amount, target_date, monthly_contribution, priority, category, estimated_completion_date, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            goal.id,
-            goal.userId,
-            goal.title,
-            goal.targetAmount,
-            goal.currentAmount,
-            goal.targetDate || null,
-            goal.monthlyContribution || 0,
-            goal.priority || 'MEDIUM',
-            goal.category || null,
-            goal.estimatedCompletionDate || null,
-            goal.createdAt,
-            goal.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              goal.id,
+              goal.userId,
+              goal.title,
+              goal.targetAmount,
+              goal.currentAmount,
+              goal.targetDate || null,
+              goal.monthlyContribution || 0,
+              goal.priority || 'MEDIUM',
+              goal.category || null,
+              goal.estimatedCompletionDate || null,
+              goal.createdAt,
+              goal.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, rcpt] of dbInstance.receipts || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, processing_status, linked_transaction_id, created_at, updated_at)
+        for (const [, rcpt] of dbInstance.receipts || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, processing_status, linked_transaction_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            rcpt.id,
-            rcpt.userId,
-            rcpt.merchant,
-            rcpt.date,
-            rcpt.amount,
-            rcpt.tax || 0,
-            rcpt.currency || 'INR',
-            rcpt.category,
-            rcpt.paymentMethod || null,
-            rcpt.ocrConfidence || 0,
-            rcpt.rawText || null,
-            JSON.stringify(rcpt.items || []),
-            rcpt.processingStatus || 'UNLINKED',
-            rcpt.linkedTransactionId || null,
-            rcpt.createdAt,
-            rcpt.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              rcpt.id,
+              rcpt.userId,
+              rcpt.merchant,
+              rcpt.date,
+              rcpt.amount,
+              rcpt.tax || 0,
+              rcpt.currency || 'INR',
+              rcpt.category,
+              rcpt.paymentMethod || null,
+              rcpt.ocrConfidence || 0,
+              rcpt.rawText || null,
+              JSON.stringify(rcpt.items || []),
+              rcpt.processingStatus || 'UNLINKED',
+              rcpt.linkedTransactionId || null,
+              rcpt.createdAt,
+              rcpt.updatedAt,
+            ])
+          );
+        }
 
-      for (const [, notif] of dbInstance.notifications || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO notifications (id, user_id, type, title, message, severity, is_read, related_record_id, action_url, timestamp)
+        for (const [, notif] of dbInstance.notifications || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO notifications (id, user_id, type, title, message, severity, is_read, related_record_id, action_url, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            notif.id,
-            notif.userId,
-            notif.type,
-            notif.title,
-            notif.message,
-            notif.severity || 'INFO',
-            notif.isRead ? 1 : 0,
-            notif.relatedRecordId || null,
-            notif.actionUrl || null,
-            notif.timestamp,
-          ])
-        );
-      }
+            cleanRow([
+              notif.id,
+              notif.userId,
+              notif.type,
+              notif.title,
+              notif.message,
+              notif.severity || 'INFO',
+              notif.isRead ? 1 : 0,
+              notif.relatedRecordId || null,
+              notif.actionUrl || null,
+              notif.timestamp,
+            ])
+          );
+        }
 
-      for (const [, kyc] of dbInstance.kycRecords || []) {
-        sqliteDb.run(
-          `INSERT OR REPLACE INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, private_file_id, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
+        for (const [, kyc] of dbInstance.kycRecords || []) {
+          sqliteDb.run(
+            `INSERT OR REPLACE INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, private_file_id, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-          cleanRow([
-            kyc.id,
-            kyc.userId,
-            kyc.fullName,
-            kyc.dateOfBirth ? encryptSensitiveField(kyc.dateOfBirth) : null,
-            kyc.address ? encryptSensitiveField(kyc.address) : null,
-            kyc.country || 'India',
-            kyc.documentType,
-            encryptSensitiveField(kyc.documentNumber || kyc.maskedDocumentNumber),
-            kyc.maskedDocumentNumber,
-            kyc.status,
-            null,
-            kyc.privateFileId || null,
-            kyc.ocrExtractedData ? encryptSensitiveField(JSON.stringify(kyc.ocrExtractedData)) : null,
-            kyc.reviewerNotes || null,
-            kyc.submittedAt || null,
-            kyc.verifiedAt || null,
-            kyc.rejectionReason || null,
-            kyc.createdAt,
-            kyc.updatedAt,
-          ])
-        );
-      }
+            cleanRow([
+              kyc.id,
+              kyc.userId,
+              kyc.fullName,
+              kyc.dateOfBirth ? encryptSensitiveField(kyc.dateOfBirth) : null,
+              kyc.address ? encryptSensitiveField(kyc.address) : null,
+              kyc.country || 'India',
+              kyc.documentType,
+              encryptSensitiveField(kyc.documentNumber || kyc.maskedDocumentNumber),
+              kyc.maskedDocumentNumber,
+              kyc.status,
+              null,
+              kyc.privateFileId || null,
+              kyc.ocrExtractedData
+                ? encryptSensitiveField(JSON.stringify(kyc.ocrExtractedData))
+                : null,
+              kyc.reviewerNotes || null,
+              kyc.submittedAt || null,
+              kyc.verifiedAt || null,
+              kyc.rejectionReason || null,
+              kyc.createdAt,
+              kyc.updatedAt,
+            ])
+          );
+        }
       });
       sqliteDb.run('PRAGMA foreign_keys = ON;');
       this.saveToDisk();
@@ -3086,7 +3663,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
         });
       }
 
-      const notifRows = await this.query(`SELECT * FROM notifications WHERE user_id = ?;`, [userId]);
+      const notifRows = await this.query(`SELECT * FROM notifications WHERE user_id = ?;`, [
+        userId,
+      ]);
       for (const row of notifRows) {
         dbInstance.notifications.set(row.id, {
           id: row.id,
@@ -3127,7 +3706,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
           role: row.role || 'USER',
           mfaEnabled: Boolean(row.mfa_enabled),
           mfaSecret: row.mfa_secret || undefined,
-          mfaRecoveryCodes: row.mfa_recovery_codes_json ? JSON.parse(row.mfa_recovery_codes_json) : undefined,
+          mfaRecoveryCodes: row.mfa_recovery_codes_json
+            ? JSON.parse(row.mfa_recovery_codes_json)
+            : undefined,
           isEmailVerified: Boolean(row.is_email_verified),
           sessionTimeoutMinutes: row.session_timeout_minutes || 30,
           createdAt: row.created_at,
@@ -3149,7 +3730,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
           budgetThresholds: row.budget_thresholds_json
             ? JSON.parse(row.budget_thresholds_json)
             : { normalWarning: 70, highWarning: 90, criticalLimit: 100 },
-          privacySettings: row.privacy_settings_json ? JSON.parse(row.privacy_settings_json) : undefined,
+          privacySettings: row.privacy_settings_json
+            ? JSON.parse(row.privacy_settings_json)
+            : undefined,
           onboardingCompleted: Boolean(row.onboarding_completed),
         });
       }
@@ -3452,12 +4035,19 @@ export class SqliteAdapter implements IDatabaseAdapter {
     );
   }
 
-  public async loadBlockchainState(): Promise<{ blocks: BlockchainBlock[]; records: BlockchainRecord[] }> {
+  public async loadBlockchainState(): Promise<{
+    blocks: BlockchainBlock[];
+    records: BlockchainRecord[];
+  }> {
     try {
-      const blockRows = await this.query(`SELECT * FROM blockchain_blocks ORDER BY block_number ASC;`);
-      const recordRows = await this.query(`SELECT * FROM blockchain_records ORDER BY block_number ASC;`);
+      const blockRows = await this.query(
+        `SELECT * FROM blockchain_blocks ORDER BY block_number ASC;`
+      );
+      const recordRows = await this.query(
+        `SELECT * FROM blockchain_records ORDER BY block_number ASC;`
+      );
 
-      const records: BlockchainRecord[] = recordRows.map(r => ({
+      const records: BlockchainRecord[] = recordRows.map((r) => ({
         id: r.id,
         blockNumber: Number(r.block_number),
         channelId: r.channel_id,
@@ -3478,7 +4068,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         recordMap.get(rec.blockNumber)!.push(rec);
       }
 
-      const blocks: BlockchainBlock[] = blockRows.map(b => ({
+      const blocks: BlockchainBlock[] = blockRows.map((b) => ({
         blockNumber: Number(b.block_number),
         channelId: b.channel_id,
         previousHash: b.previous_hash,

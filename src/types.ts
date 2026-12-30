@@ -1,5 +1,4 @@
-
-export type TransactionType = 'INCOME' | 'EXPENSE';
+export type TransactionType = 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'ADJUSTMENT';
 
 export type TransactionCategory =
   | 'Food'
@@ -64,7 +63,14 @@ export interface Transaction {
   accountName?: string;
   receiptId?: string;
   billId?: string;
-  source?: 'MANUAL' | 'CSV_IMPORT' | 'SANDBOX_BANK' | 'SANDBOX_UPI' | 'RECEIPT_SCAN' | 'VOICE_ENTRY' | 'VOICE_ASSISTANT';
+  source?:
+    | 'MANUAL'
+    | 'CSV_IMPORT'
+    | 'SANDBOX_BANK'
+    | 'SANDBOX_UPI'
+    | 'RECEIPT_SCAN'
+    | 'VOICE_ENTRY'
+    | 'VOICE_ASSISTANT';
   date: string;
   description: string;
   cleanDescription?: string;
@@ -79,6 +85,13 @@ export interface Transaction {
   aiConfidence: number;
   aiPredictedCategory?: TransactionCategory;
   userCorrected?: boolean;
+  transferGroupId?: string;
+  transferDirection?: 'OUT' | 'IN';
+  counterpartyAccountId?: string;
+  counterpartyAccountName?: string;
+  adjustmentDirection?: 'CREDIT' | 'DEBIT';
+  reversedTransactionId?: string;
+  isReversed?: boolean;
   blockchainHash: string;
   blockNumber: number;
   blockchainVerified: boolean;
@@ -161,7 +174,8 @@ export interface Subscription {
   updatedAt: string;
 }
 
-export type LoanType = 'PERSONAL_LOAN' | 'EDUCATION_LOAN' | 'HOME_LOAN' | 'VEHICLE_LOAN' | 'CREDIT_CARD' | 'OTHER';
+export type LoanType =
+  'PERSONAL_LOAN' | 'EDUCATION_LOAN' | 'HOME_LOAN' | 'VEHICLE_LOAN' | 'CREDIT_CARD' | 'OTHER';
 export type LoanStatus = 'ACTIVE' | 'CLOSED' | 'DEFAULTED';
 
 export interface Loan {
@@ -284,7 +298,14 @@ export interface Anomaly {
 export interface AIInsight {
   id: string;
   userId: string;
-  type: 'SPENDING_PATTERN' | 'UNUSUAL_TRANSACTION' | 'FORECAST' | 'BUDGET_SUGGESTION' | 'SAVINGS_SUGGESTION' | 'RECURRING_ALERT' | 'BEHAVIOUR_TREND';
+  type:
+    | 'SPENDING_PATTERN'
+    | 'UNUSUAL_TRANSACTION'
+    | 'FORECAST'
+    | 'BUDGET_SUGGESTION'
+    | 'SAVINGS_SUGGESTION'
+    | 'RECURRING_ALERT'
+    | 'BEHAVIOUR_TREND';
   title: string;
   message: string;
   severity: 'INFO' | 'WARNING' | 'ALERT' | 'SUCCESS';
@@ -333,7 +354,13 @@ export interface BlockchainRecord {
   id: string;
   blockNumber: number;
   channelId: string;
-  eventType: 'TRANSACTION_RECORDED' | 'USER_IDENTITY_REGISTERED' | 'CONSENT_GRANTED' | 'CONSENT_REVOKED' | 'BUDGET_COMMITTED' | 'SECURITY_EVENT';
+  eventType:
+    | 'TRANSACTION_RECORDED'
+    | 'USER_IDENTITY_REGISTERED'
+    | 'CONSENT_GRANTED'
+    | 'CONSENT_REVOKED'
+    | 'BUDGET_COMMITTED'
+    | 'SECURITY_EVENT';
   recordId: string;
   sha256Hash: string;
   mspId: string;
@@ -345,7 +372,14 @@ export interface BlockchainRecord {
 export interface NotificationItem {
   id: string;
   userId: string;
-  type: 'BUDGET_WARNING' | 'UNUSUAL_SPENDING' | 'GOAL_PROGRESS' | 'RECURRING_PAYMENT' | 'SECURITY_ALERT' | 'BLOCKCHAIN_VERIFICATION' | 'SYSTEM_NOTIFICATION';
+  type:
+    | 'BUDGET_WARNING'
+    | 'UNUSUAL_SPENDING'
+    | 'GOAL_PROGRESS'
+    | 'RECURRING_PAYMENT'
+    | 'SECURITY_ALERT'
+    | 'BLOCKCHAIN_VERIFICATION'
+    | 'SYSTEM_NOTIFICATION';
   title: string;
   message: string;
   timestamp: string;
@@ -743,7 +777,8 @@ export interface DashboardData {
 }
 
 export type KycStatus = 'NOT_STARTED' | 'PENDING' | 'UNDER_REVIEW' | 'VERIFIED' | 'REJECTED';
-export type KycDocumentType = 'DEMO_ID' | 'PASSPORT' | 'DRIVING_LICENSE' | 'NATIONAL_ID' | 'VOTER_ID';
+export type KycDocumentType =
+  'DEMO_ID' | 'PASSPORT' | 'DRIVING_LICENSE' | 'NATIONAL_ID' | 'VOTER_ID';
 
 export interface KycRecord {
   id: string;
