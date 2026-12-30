@@ -8,13 +8,11 @@ test.describe('Phase 01 Production Build & API Smoke E2E', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/');
-    await expect(page.getByText('Institutional Security for Personal Capital')).toBeVisible();
+    await expect(page.getByText('Understand your money. Verify every record.')).toBeVisible();
 
-    // Verify our strict-TS fix: "Create Account with MFA" opens signup modal
-    await page.getByRole('button', { name: /Create Account with MFA/i }).click();
-    await expect(
-      page.getByRole('button', { name: /Initialize Cryptographic Vault/i })
-    ).toBeVisible();
+    // Verify signup CTA opens accessible registration modal
+    await page.getByTestId('landing-create-account-btn').click();
+    await expect(page.getByTestId('auth-submit-btn')).toHaveText(/Create Account/i);
 
     expect(pageErrors).toEqual([]);
   });
@@ -42,13 +40,13 @@ test.describe('Phase 01 Production Build & API Smoke E2E', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/');
-    await page.getByRole('button', { name: /Create Account with MFA/i }).click();
+    await page.getByTestId('landing-create-account-btn').click();
 
     const uniqueEmail = `e2e_cookie_${Date.now()}@cipherledger.test`;
     await page.getByPlaceholder('e.g. Sarah Jenkins').fill('Cookie Auth E2E');
     await page.getByPlaceholder('name@example.com').fill(uniqueEmail);
     await page.getByPlaceholder('••••••••••••').fill('CookieVault!2026');
-    await page.getByRole('button', { name: /Initialize Cryptographic Vault/i }).click();
+    await page.getByTestId('auth-submit-btn').click();
 
     // Wait for registration & authenticated session cookie
     await expect

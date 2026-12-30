@@ -1,7 +1,9 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { MotionConfig } from 'motion/react';
+import { Mail, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { ThemeProvider } from './context/ThemeContext';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { api } from './lib/api';
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
@@ -97,6 +99,95 @@ const ViewLoadingFallback: React.FC = () => (
   </div>
 );
 
+const EmailVerificationNotice: React.FC = () => {
+  const { user, isDemoMode, openAuthModal } = useAuth();
+  const { pushToast } = useTheme();
+  const [dismissed, setDismissed] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [sentMessage, setSentMessage] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  if (!user || user.isEmailVerified || isDemoMode || user.id === 'usr-demo-fintech-01' || dismissed) {
+    return null;
+  }
+
+  const handleResend = async () => {
+    if (isSending) return;
+    setIsSending(true);
+    setSendError(null);
+    try {
+      const res = await api.resendVerification();
+      setSentMessage(res.message || 'Verification email dispatched.');
+      pushToast({
+        title: 'Verification requested',
+        description: res.message || 'Check your inbox for the verification link.',
+        variant: 'info',
+      });
+    } catch (err: unknown) {
+      setSendError((err as { message?: string })?.message || 'Unable to resend verification email.');
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      data-testid="email-verification-banner"
+      className="bg-[var(--cl-surface)] border-b border-[var(--cl-border)] px-4 sm:px-6 lg:px-8 py-2"
+    >
+      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 text-[var(--cl-text-secondary)] min-w-0">
+          {sentMessage ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-[var(--cl-primary)] shrink-0" />
+          ) : sendError ? (
+            <AlertTriangle className="w-3.5 h-3.5 text-[var(--cl-expense)] shrink-0" />
+          ) : (
+            <Mail className="w-3.5 h-3.5 text-[var(--cl-warning)] shrink-0" />
+          )}
+          <span className="truncate">
+            {sendError ? (
+              <span className="text-[var(--cl-expense)]">{sendError}</span>
+            ) : sentMessage ? (
+              <span className="text-[var(--cl-text)]">{sentMessage}</span>
+            ) : (
+              <>
+                Email <span className="font-mono text-[var(--cl-text)]">{user.email}</span> is not
+                yet verified.
+              </>
+            )}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={isSending}
+            onClick={handleResend}
+            className="px-2.5 py-1 rounded-[var(--cl-radius-sm)] bg-[var(--cl-surface-2)] hover:bg-[var(--cl-bg-elevated)] border border-[var(--cl-border-strong)] text-[var(--cl-text)] font-medium transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {isSending ? 'Sending...' : 'Resend Link'}
+          </button>
+          <button
+            type="button"
+            onClick={() => openAuthModal('verify-email')}
+            className="px-2.5 py-1 rounded-[var(--cl-radius-sm)] text-[var(--cl-primary)] font-semibold hover:underline cursor-pointer"
+          >
+            Enter Token
+          </button>
+          <button
+            type="button"
+            onClick={() => setDismissed(true)}
+            aria-label="Dismiss email verification reminder"
+            className="text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] px-1 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const AppContent: React.FC = () => {
   const {
     user,
@@ -164,7 +255,7 @@ const AppContent: React.FC = () => {
             if (isAuthenticated) {
               setActiveTab('dashboard');
             } else {
-              openAuthModal?.('login');
+              openAuthModal('login');
             }
           }}
           onOpenTerms={() => setActiveTab('terms')}
@@ -227,6 +318,7 @@ const AppContent: React.FC = () => {
       {(isDemoMode || user?.id === 'usr-demo-fintech-01') && <DemoBanner />}
 
       <Navbar onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)} />
+      <EmailVerificationNotice />
 
       <div className="flex-1 flex w-full max-w-[1600px] mx-auto">
         <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
