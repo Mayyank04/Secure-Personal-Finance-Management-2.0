@@ -9,6 +9,8 @@ test-results/
 .env*
 !.env.example
 !.env.test.example
+!.env.staging.example
+!.env.production.example
 data/
 *.sqlite
 *.sqlite-journal

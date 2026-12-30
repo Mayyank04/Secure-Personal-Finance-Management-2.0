@@ -14,7 +14,7 @@ async function main() {
     process.exit(1);
   }
 
-  console.log('🚀 Running database migrations for AegisFinance...');
+  console.log('🚀 Running database migrations for CipherLedger AI 3.0...');
   console.log(`Target: ${connectionString.replace(/:[^:@]*@/, ':****@')}`);
   console.log(`Total available migration steps: ${EMBEDDED_MIGRATIONS.length}`);
 

@@ -9,38 +9,23 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Typecheck, Lint, Build & Tests
+  static-and-security:
+    name: Static Analysis, Security Audit, Unit & Build
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    services:
-      postgres:
-        image: postgres:15-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres_ci_password
-          POSTGRES_DB: cipherledger_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     env:
       NODE_ENV: test
-      IS_INTEGRATION_TEST: 'true'
       LOG_LEVEL: warn
-      DATABASE_URL: postgresql://postgres:postgres_ci_password@localhost:5432/cipherledger_ci
       SESSION_SECRET: ci_pipeline_test_session_secret_32_characters_minimum_2026
-      DEMO_MODE: 'true'
 
     steps:
       - name: Checkout repository
@@ -62,13 +47,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Dependency supply-chain audit (High/Critical gate)
+        run: npm audit --audit-level=high
+
       - name: Strict TypeScript check
         run: npm run typecheck
 
       - name: ESLint check
-        run: npm run lint
+        run: npx eslint --quiet .
 
-      - name: Prettier format check (foundation & config)
+      - name: Prettier format check
         run: npm run format:check
 
       - name: Build separated client and server artifacts
@@ -80,31 +68,138 @@ jobs:
           test -f dist/server/index.cjs
           ! find dist/client -name '*.cjs' -o -name '*.map' -o -name '.env*' | grep -q .
 
-      - name: Run Vitest unit tests
+      - name: Run Vitest unit & SAST hygiene tests
         run: npm run test:unit
 
       - name: Run Supertest API smoke tests
         run: npm run test:api
 
-      - name: Run Phase 02 PostgreSQL integrity, RLS, concurrency & backup tests
-        run: npm run test:db-integrity
+  postgres-integration:
+    name: PostgreSQL Migrations, Integration, Pentest & DR
+    runs-on: ubuntu-latest
+    needs: static-and-security
+    timeout-minutes: 25
 
-      - name: Run Phase 03 Authentication, MFA, recovery & CSRF security tests
-        run: npm run test:auth-security
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
-      - name: Run Phase 04 API authorization, HTTP defenses & OpenAPI security tests
-        run: npm run test:api-security
+    env:
+      NODE_ENV: test
+      IS_INTEGRATION_TEST: 'true'
+      LOG_LEVEL: warn
+      SESSION_SECRET: ci_pipeline_test_session_secret_32_characters_minimum_2026
+      DEMO_MODE: 'true'
+      PGPASSWORD: postgres_ci_password
 
-      - name: Run Phase 05 Privacy, KYC minimization, encrypted files & consent tests
-        run: npm run test:privacy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Run PostgreSQL connectivity & migration tests
-        run: npm run db:test
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
 
-      - name: Run production-readiness acceptance tests
-        run: npm test
+      - name: Install PostgreSQL client utilities
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
 
-      - name: Run login & Vercel serverless registration tests
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify controlled migration CLI (db:migrate) and idempotency
         run: |
-          npm run test:login
-          npm run test:vercel
+          createdb -h 127.0.0.1 -U postgres cl_ci_mig
+          DATABASE_URL="postgresql://postgres:postgres_ci_password@127.0.0.1:5432/cl_ci_mig" npm run db:migrate
+          DATABASE_URL="postgresql://postgres:postgres_ci_password@127.0.0.1:5432/cl_ci_mig" npm run db:migrate
+          dropdb -h 127.0.0.1 -U postgres cl_ci_mig
+
+      - name: Run full isolated PostgreSQL integration, security & DR suites
+        run: |
+          set -e
+          SUITES=(
+            test:db-integrity
+            test:auth-security
+            test:api-security
+            test:privacy
+            test:dashboard
+            test:accounts
+            test:transactions
+            test:planning
+            test:recurring
+            test:loans
+            test:import
+            test:ocr-voice
+            test:finance
+            test:ai
+            test:analytics
+            test:ledger
+            test:reports
+            test:pentest
+            test:dr
+            db:test
+            test:pg
+            test:vercel
+            test:login
+            test:crud
+            test
+          )
+          for suite in "${SUITES[@]}"; do
+            SAFE=$(echo "$suite" | tr ':-' '__')
+            DB="cl_ci_${SAFE}"
+            createdb -h 127.0.0.1 -U postgres "$DB"
+            DATABASE_URL="postgresql://postgres:postgres_ci_password@127.0.0.1:5432/${DB}" npm run "$suite"
+            dropdb -h 127.0.0.1 -U postgres "$DB"
+          done
+
+  e2e-browser:
+    name: Playwright E2E & WCAG 2.2 AA Accessibility
+    runs-on: ubuntu-latest
+    needs: static-and-security
+    timeout-minutes: 20
+
+    env:
+      CI: 'true'
+      SESSION_SECRET: ci_pipeline_test_session_secret_32_characters_minimum_2026
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Build production bundles for E2E
+        run: npm run build
+
+      - name: Run Chromium E2E & axe-core WCAG 2.2 AA suite
+        run: npm run test:e2e
+
+      - name: Upload Playwright failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-artifacts
+          path: test-results/
+          retention-days: 7

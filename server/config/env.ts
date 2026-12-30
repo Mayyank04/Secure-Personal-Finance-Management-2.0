@@ -10,6 +10,13 @@ const envSchema = z.object({
   AUTH_SECRET: z.string().trim().optional(),
   MFA_ENCRYPTION_KEY: z.string().trim().optional(),
   DATA_ENCRYPTION_KEY: z.string().trim().optional(),
+  BACKUP_ENCRYPTION_KEY: z.string().trim().optional(),
+  SIGNING_PRIVATE_KEY_PEM: z.string().trim().optional(),
+  DATABASE_CA_CERT: z.string().trim().optional(),
+  ENABLE_API_DOCS: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => v === 'true'),
   PRIVATE_STORAGE_DIR: z.string().trim().optional(),
   DEFAULT_RETENTION_DAYS: z.coerce.number().int().min(30).max(3650).default(365),
   EMAIL_PROVIDER: z.enum(['resend', 'webhook', 'capture', 'disabled']).optional(),
@@ -46,6 +53,9 @@ export interface AppEnvConfig {
   sessionSecret?: string;
   mfaEncryptionKey?: string;
   dataEncryptionKey?: string;
+  backupEncryptionKey?: string;
+  signingPrivateKeyConfigured: boolean;
+  enableApiDocs: boolean;
   privateStorageDir?: string;
   defaultRetentionDays: number;
   emailProvider: EmailProviderMode;
@@ -75,6 +85,9 @@ function computeEnvFingerprint(raw: NodeJS.ProcessEnv): string {
     raw.AUTH_SECRET ?? '',
     raw.MFA_ENCRYPTION_KEY ?? '',
     raw.DATA_ENCRYPTION_KEY ?? '',
+    raw.BACKUP_ENCRYPTION_KEY ?? '',
+    raw.SIGNING_PRIVATE_KEY_PEM ? '1' : '0',
+    raw.ENABLE_API_DOCS ?? '',
     raw.PRIVATE_STORAGE_DIR ?? '',
     raw.DEFAULT_RETENTION_DAYS ?? '',
     raw.EMAIL_PROVIDER ?? '',
@@ -101,6 +114,13 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     AUTH_SECRET: raw.AUTH_SECRET,
     MFA_ENCRYPTION_KEY: raw.MFA_ENCRYPTION_KEY,
     DATA_ENCRYPTION_KEY: raw.DATA_ENCRYPTION_KEY,
+    BACKUP_ENCRYPTION_KEY: raw.BACKUP_ENCRYPTION_KEY,
+    SIGNING_PRIVATE_KEY_PEM: raw.SIGNING_PRIVATE_KEY_PEM,
+    DATABASE_CA_CERT: raw.DATABASE_CA_CERT,
+    ENABLE_API_DOCS:
+      raw.ENABLE_API_DOCS === 'true' || raw.ENABLE_API_DOCS === 'false'
+        ? raw.ENABLE_API_DOCS
+        : undefined,
     PRIVATE_STORAGE_DIR: raw.PRIVATE_STORAGE_DIR,
     DEFAULT_RETENTION_DAYS: raw.DEFAULT_RETENTION_DAYS || '365',
     EMAIL_PROVIDER:
@@ -189,6 +209,9 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     sessionSecret: resolvedSecret || undefined,
     mfaEncryptionKey: data.MFA_ENCRYPTION_KEY || undefined,
     dataEncryptionKey: data.DATA_ENCRYPTION_KEY || undefined,
+    backupEncryptionKey: data.BACKUP_ENCRYPTION_KEY || undefined,
+    signingPrivateKeyConfigured: Boolean(data.SIGNING_PRIVATE_KEY_PEM),
+    enableApiDocs: Boolean(data.ENABLE_API_DOCS),
     privateStorageDir: data.PRIVATE_STORAGE_DIR || undefined,
     defaultRetentionDays: data.DEFAULT_RETENTION_DAYS,
     emailProvider,

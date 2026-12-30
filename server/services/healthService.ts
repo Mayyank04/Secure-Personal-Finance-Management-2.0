@@ -1,7 +1,10 @@
 import { getEnvConfig } from '../config/env.js';
 import { getDatabaseAdapter } from '../database.js';
 import { LATEST_MIGRATION_VERSION } from '../db/migrations/index.js';
+import { getServerAuthorityKeys } from '../security.js';
 import { getEmailDeliveryStatus } from './emailService.js';
+
+export const APP_HEALTH_VERSION = '3.0.0-phase24';
 
 export interface LivenessPayload {
   status: 'ok';
@@ -23,7 +26,7 @@ export class HealthService {
       service: 'cipherledger-api',
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
-      version: '3.0.0-phase05',
+      version: APP_HEALTH_VERSION,
     };
   }
 
@@ -32,6 +35,7 @@ export class HealthService {
     const adapter = getDatabaseAdapter();
     const provider = adapter.provider;
     const emailDelivery = getEmailDeliveryStatus();
+    const signingKeySource = getServerAuthorityKeys().source;
 
     if (cfg.isProduction && (!cfg.databaseUrl || provider !== 'postgresql')) {
       return {
@@ -43,16 +47,19 @@ export class HealthService {
           database: 'disconnected',
           provider: 'none',
           emailDelivery,
+          signingKeySource,
           error:
             'Missing DATABASE_URL configuration in production environment. A managed PostgreSQL database is required for durable persistence.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase05',
+          version: APP_HEALTH_VERSION,
         },
       };
     }
 
+    const startedAt = Date.now();
     try {
       const health = await adapter.healthCheck();
+      const databaseLatencyMs = Date.now() - startedAt;
       if (!health.connected || health.status !== 'ok') {
         return {
           httpStatus: 503,
@@ -61,11 +68,13 @@ export class HealthService {
             ready: false,
             environment: cfg.isProduction ? 'production' : cfg.nodeEnv,
             database: 'disconnected',
+            databaseLatencyMs,
             provider,
             emailDelivery,
+            signingKeySource,
             error: 'Persistent database connectivity check failed.',
             timestamp: new Date().toISOString(),
-            version: '3.0.0-phase05',
+            version: APP_HEALTH_VERSION,
           },
         };
       }
@@ -77,14 +86,17 @@ export class HealthService {
           ready: true,
           environment: cfg.isProduction ? 'production' : cfg.nodeEnv,
           database: 'connected',
+          databaseLatencyMs,
           provider,
           migrationVersion: health.migrationVersion || LATEST_MIGRATION_VERSION,
           emailDelivery,
+          signingKeySource,
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase05',
+          version: APP_HEALTH_VERSION,
         },
       };
     } catch {
+      const databaseLatencyMs = Date.now() - startedAt;
       return {
         httpStatus: 503,
         body: {
@@ -92,11 +104,13 @@ export class HealthService {
           ready: false,
           environment: cfg.isProduction ? 'production' : cfg.nodeEnv,
           database: 'disconnected',
+          databaseLatencyMs,
           provider,
           emailDelivery,
+          signingKeySource,
           error: 'Persistent database health verification failed.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase05',
+          version: APP_HEALTH_VERSION,
         },
       };
     }

@@ -6,16 +6,19 @@ import { createRequestLogger } from '../core/logger.js';
 export const healthController = Router();
 
 healthController.get(['/api/live', '/api/health/live', '/live'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   return res.json(healthService.getLiveness());
 });
 
 healthController.get(['/api/ready', '/api/health/ready', '/ready'], async (_req, res) => {
   const result = await healthService.checkReadiness();
+  res.setHeader('Cache-Control', 'no-store');
   return res.status(result.httpStatus).json(result.body);
 });
 
 healthController.get(['/api/health', '/health'], async (_req, res) => {
   const result = await healthService.checkHealth();
+  res.setHeader('Cache-Control', 'no-store');
   return res.status(result.httpStatus).json(result.body);
 });
 
