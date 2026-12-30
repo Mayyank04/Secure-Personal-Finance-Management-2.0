@@ -1183,11 +1183,43 @@ class ApiClient {
     mimeType?: string;
     manualMerchant?: string;
     manualAmount?: number;
+    manualTax?: number;
+    manualDate?: string;
+    manualCurrency?: string;
     manualCategory?: string;
+    extractedMerchant?: string;
+    extractedDate?: string;
+    extractedAmount?: number;
+    extractedTax?: number;
+    extractedCurrency?: string;
+    extractedCategory?: string;
+    extractedPaymentMethod?: string;
+    extractedConfidence?: number;
+    extractedItems?: any[];
   }) {
-    return this.request<{ message: string; receipt: any; needsReview: boolean }>('/api/receipts', {
+    return this.request<{
+      message: string;
+      receipt: any;
+      needsReview: boolean;
+      warnings?: string[];
+    }>('/api/receipts', {
       method: 'POST',
       body: JSON.stringify(data),
+    });
+  }
+
+  async getReceiptDownloadToken(id: string) {
+    return this.request<{
+      receiptId: string;
+      fileId: string;
+      mimeType: string;
+      sizeBytes: number;
+      token: string;
+      expiresAt: number;
+      expiresInSeconds: number;
+      downloadUrl: string;
+    }>(`/api/receipts/${id}/download-token`, {
+      method: 'POST',
     });
   }
 
@@ -1209,15 +1241,20 @@ class ApiClient {
       createNewTransaction?: boolean;
       accountId?: string;
       paymentMethod?: string;
-    }
+      confirmedReview?: boolean;
+    },
+    idempotencyKey?: string
   ) {
-    return this.request<{ message: string; receipt: any; transaction: any }>(
-      `/api/receipts/${id}/link`,
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }
-    );
+    return this.request<{
+      message: string;
+      receipt: any;
+      transaction?: any;
+      updatedAccountBalance?: number;
+    }>(`/api/receipts/${id}/link`, {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(data),
+    });
   }
 
   async unlinkReceipt(id: string) {

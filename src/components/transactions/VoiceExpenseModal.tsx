@@ -1,22 +1,22 @@
-
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Mic,
   MicOff,
-  Sparkles,
-  CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   X,
   Volume2,
-  RefreshCw,
   ArrowRight,
   ShieldCheck,
   Info,
-  Activity,
+  Keyboard,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
-import { TransactionCategory, PaymentMethod, TransactionType } from '../../types';
+import { formatCurrency } from '../../lib/utils';
+import { FinancialAccount, TransactionCategory, PaymentMethod, TransactionType } from '../../types';
+import { Button, StatusBadge } from '../ui';
 
 interface VoiceExpenseModalProps {
   isOpen: boolean;
@@ -25,13 +25,7 @@ interface VoiceExpenseModalProps {
 }
 
 export type MicState =
-  | 'idle'
-  | 'requesting'
-  | 'granted'
-  | 'denied'
-  | 'unavailable'
-  | 'listening'
-  | 'error';
+  'idle' | 'requesting' | 'granted' | 'denied' | 'unavailable' | 'listening' | 'error';
 
 export type SpeechState =
   | 'idle'
@@ -44,11 +38,37 @@ export type SpeechState =
   | 'error';
 
 const SAMPLE_VOICE_PROMPTS = [
+  'Paid $42.50 at Trader Joes for groceries with debit card',
   'I spent 450 rupees on dinner at Pizza Hut using UPI',
-  'Paid 3200 for electricity bill with net banking',
   'Uber cab to airport 850 rupees on credit card',
-  'Bought groceries at Nature Basket for 1650 rupees with debit card',
-  'Received 75000 monthly salary from Acme Tech in bank transfer',
+  'Received $4,500 monthly salary from Meridian Corp via bank transfer',
+];
+
+const CATEGORIES: TransactionCategory[] = [
+  'Food',
+  'Groceries',
+  'Transport',
+  'Shopping',
+  'Entertainment',
+  'Bills',
+  'Utilities',
+  'Healthcare',
+  'Education',
+  'Travel',
+  'Subscriptions',
+  'Rent',
+  'Salary',
+  'Freelance',
+  'Other',
+];
+
+const PAYMENT_METHODS: PaymentMethod[] = [
+  'UPI / Instant Transfer',
+  'Credit Card',
+  'Debit Card',
+  'Net Banking',
+  'Bank Transfer',
+  'Cash',
 ];
 
 export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
@@ -57,8 +77,10 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
   onTransactionCreated,
 }) => {
   const { currency } = useAuth();
-  const c = currency === 'INR' ? '₹' : '$';
+  const { pushToast } = useTheme();
 
+  const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
+  const [accountId, setAccountId] = useState<string>('');
   const [micState, setMicState] = useState<MicState>('idle');
   const [speechState, setSpeechState] = useState<SpeechState>('idle');
 
@@ -76,60 +98,22 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
   const [category, setCategory] = useState<TransactionCategory>('Food');
   const [merchant, setMerchant] = useState<string>('');
   const [type, setType] = useState<TransactionType>('EXPENSE');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI / Instant Transfer');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Debit Card');
   const [date, setDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState<string>('');
-  const [confidence, setConfidence] = useState<number>(92);
+  const [confidence, setConfidence] = useState<number>(0);
+  const [isLowConfidence, setIsLowConfidence] = useState<boolean>(false);
+  const [parseWarnings, setParseWarnings] = useState<string[]>([]);
+  const [confirmedReview, setConfirmedReview] = useState<boolean>(false);
 
   const recognitionRef = useRef<any>(null);
-  const timerRef = useRef<any>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      setStep('listen');
-      setTranscript('');
-      setErrorMsg(null);
-      setInfoMsg(null);
-      setRecordingSeconds(0);
-      setIsRecording(false);
-      setAudioLevel(0);
-      setMicState('idle');
-
-      const SpeechRecognition =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-      if (!SpeechRecognition) {
-        setSpeechState('unsupported');
-      } else {
-        setSpeechState('idle');
-      }
-    } else {
-      cleanupAudio();
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (isRecording) {
-      timerRef.current = setInterval(() => {
-        setRecordingSeconds((prev) => prev + 1);
-      }, 1000);
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current);
-    }
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [isRecording]);
-
-  useEffect(() => {
-    return () => {
-      cleanupAudio();
-    };
-  }, []);
+  const activeAccounts = useMemo(() => accounts.filter((a) => a.status !== 'CLOSED'), [accounts]);
 
   const cleanupAudio = () => {
     if (animFrameRef.current) {
@@ -139,7 +123,9 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
     if (analyserRef.current) {
       try {
         analyserRef.current.disconnect();
-      } catch (_) {}
+      } catch {
+        // ignore
+      }
       analyserRef.current = null;
     }
     if (audioContextRef.current) {
@@ -147,20 +133,24 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
         if (audioContextRef.current.state !== 'closed') {
           audioContextRef.current.close();
         }
-      } catch (_) {}
+      } catch {
+        // ignore
+      }
       audioContextRef.current = null;
     }
     if (mediaStreamRef.current) {
       try {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      } catch (_) {}
+      } catch {
+        // ignore
+      }
       mediaStreamRef.current = null;
     }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.abort();
-      } catch (err) {
-        console.warn('[VOICE] Recognition abort on cleanup:', err);
+      } catch {
+        // ignore
       }
       recognitionRef.current = null;
     }
@@ -172,20 +162,109 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
     setAudioLevel(0);
   };
 
+  useEffect(() => {
+    if (isOpen) {
+      setStep('listen');
+      setTranscript('');
+      setErrorMsg(null);
+      setInfoMsg(null);
+      setRecordingSeconds(0);
+      setIsRecording(false);
+      setAudioLevel(0);
+      setMicState('idle');
+      setConfirmedReview(false);
+      setParseWarnings([]);
+
+      const SpeechRecognition =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+      if (!SpeechRecognition) {
+        setSpeechState('unsupported');
+        setInfoMsg(
+          'Browser speech recognition is unavailable in this environment. Type your expense below or switch directly to manual entry.'
+        );
+      } else {
+        setSpeechState('idle');
+      }
+
+      api
+        .getAccounts()
+        .then((res) => {
+          const accs: FinancialAccount[] = res.accounts || [];
+          setAccounts(accs);
+          const firstActive = accs.find((a) => a.status !== 'CLOSED');
+          if (firstActive) setAccountId(firstActive.id);
+        })
+        .catch(() => {});
+    } else {
+      cleanupAudio();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isRecording) {
+      timerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
+    } else if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, [isRecording]);
+
+  useEffect(() => () => cleanupAudio(), []);
+
   if (!isOpen) return null;
 
-  const toggleRecording = async () => {
-    if (isRecording) {
-      stopRecording();
-    } else {
-      await startRecording();
+  const stopRecording = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
     }
+    if (mediaStreamRef.current) {
+      try {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      } catch {
+        // ignore
+      }
+      mediaStreamRef.current = null;
+    }
+    if (audioContextRef.current) {
+      try {
+        if (audioContextRef.current.state !== 'closed') audioContextRef.current.close();
+      } catch {
+        // ignore
+      }
+      audioContextRef.current = null;
+    }
+    if (analyserRef.current) {
+      try {
+        analyserRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      analyserRef.current = null;
+    }
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    setIsRecording(false);
+    setAudioLevel(0);
+    setMicState((prev) => (prev === 'listening' ? 'granted' : prev));
+    setSpeechState((prev) => (prev === 'listening' || prev === 'starting' ? 'ended' : prev));
   };
 
   const startRecording = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
-    setTranscript('');
     setRecordingSeconds(0);
     cleanupAudio();
 
@@ -211,53 +290,50 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
             if (analyserRef.current && mediaStreamRef.current) {
               analyserRef.current.getByteFrequencyData(dataArray);
               let sum = 0;
-              for (let i = 0; i < dataArray.length; i++) {
-                sum += dataArray[i];
-              }
-              const avg = sum / dataArray.length;
-              setAudioLevel(Math.min(100, Math.round((avg / 128) * 100)));
+              for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+              setAudioLevel(Math.min(100, Math.round((sum / dataArray.length / 128) * 100)));
               animFrameRef.current = requestAnimationFrame(updateAudioLevel);
             }
           };
           updateAudioLevel();
         }
       } catch (err: any) {
-        console.warn('[VOICE] getUserMedia exception:', err.name, err.message);
-        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
           setMicState('denied');
-          setErrorMsg('Microphone access was denied by the browser or operating system. Check microphone permissions and try again.');
-          return;
-        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-          setMicState('unavailable');
-          setErrorMsg('No microphone device was detected. Please connect a microphone or use a sample phrase below.');
-          return;
-        } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-          setMicState('error');
-          setErrorMsg('The microphone is already being used by another application. Please close other audio apps and try again.');
-          return;
-        } else if (err.name === 'SecurityError') {
-          setMicState('error');
-          setErrorMsg('Microphone access is unavailable in this browser context. Please use a secure origin or localhost.');
-          return;
-        } else {
-          setMicState('error');
-          setErrorMsg(`Microphone access error (${err.name || 'Unknown'}). Please try again or select a sample phrase.`);
+          setErrorMsg(
+            'Microphone permission was denied. Type your expense in the manual text box below or enable microphone access in browser settings.'
+          );
           return;
         }
+        if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+          setMicState('unavailable');
+          setErrorMsg(
+            'No microphone device was detected. Use manual text entry below to log your expense.'
+          );
+          return;
+        }
+        setMicState('error');
+        setErrorMsg(
+          `Microphone unavailable (${err?.name || 'Error'}). Use manual text entry below instead.`
+        );
+        return;
       }
     } else {
       setMicState('unavailable');
-      setInfoMsg('Microphone API is not supported in this browser. You can type your expense or choose a sample phrase below.');
+      setInfoMsg(
+        'Microphone recording is not supported in this browser. Type your expense below to parse or enter it manually.'
+      );
+      return;
     }
 
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
     if (!SpeechRecognition) {
       setSpeechState('unsupported');
-      setIsRecording(true);
-      setMicState('listening');
-      setInfoMsg('Live speech recognition is not available in this browser. Your microphone is connected; you can type your expense or choose a sample phrase below.');
+      setInfoMsg(
+        'Your microphone is connected, but this browser does not support built-in SpeechRecognition. Type your expense below or use manual form entry.'
+      );
+      stopRecording();
       return;
     }
 
@@ -266,15 +342,13 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
       const recognition = new SpeechRecognition();
       recognition.continuous = false;
       recognition.interimResults = true;
-      recognition.lang = 'en-IN';
+      recognition.lang = navigator.language || 'en-US';
       recognition.maxAlternatives = 1;
 
       recognition.onstart = () => {
-        console.info('[VOICE] SpeechRecognition started.');
         setIsRecording(true);
         setMicState('listening');
         setSpeechState('listening');
-        setErrorMsg(null);
       };
 
       recognition.onresult = (event: any) => {
@@ -282,116 +356,57 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
         let finalStr = '';
         for (let i = 0; i < event.results.length; i++) {
           const res = event.results[i];
-          if (res.isFinal) {
-            finalStr += res[0].transcript;
-          } else {
-            interim += res[0].transcript;
-          }
+          if (res.isFinal) finalStr += res[0].transcript;
+          else interim += res[0].transcript;
         }
         const current = (finalStr || interim).trim();
-        if (current) {
-          setTranscript(current);
-        }
+        if (current) setTranscript(current);
       };
 
       recognition.onerror = (event: any) => {
-        console.warn('[VOICE] SpeechRecognition event:', event.error, event.message || '');
-        
-        switch (event.error) {
-          case 'not-allowed':
-          case 'service-not-allowed':
-            setSpeechState('not-allowed');
-            setInfoMsg('Microphone hardware is connected, but browser speech recognition service is unavailable in this session. You can type your expense or choose a sample phrase below.');
-            break;
-          case 'network':
-            setSpeechState('network-error');
-            setInfoMsg('Browser speech recognition service is unavailable. Your microphone is still connected. You can type the transcript or use a sample phrase below.');
-            break;
-          case 'no-speech':
-            setSpeechState('ended');
-            setInfoMsg('No speech was detected. Click the microphone to try speaking again.');
-            break;
-          case 'audio-capture':
-            setSpeechState('error');
-            setInfoMsg('Speech recognition could not access the audio input. You can type your expense or use a sample phrase.');
-            break;
-          case 'aborted':
-            setSpeechState('ended');
-            break;
-          default:
-            setSpeechState('error');
-            setInfoMsg(`Speech recognition notice (${event.error}). You can type your expense or choose a sample phrase below.`);
-            break;
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setSpeechState('not-allowed');
+          setInfoMsg(
+            'Microphone hardware is connected, but browser speech recognition is unavailable in this session. Type your expense text below instead.'
+          );
+        } else if (event.error === 'network') {
+          setSpeechState('network-error');
+          setInfoMsg(
+            'Speech recognition service is temporarily unreachable. Type your expense text below instead.'
+          );
+        } else if (event.error === 'no-speech') {
+          setSpeechState('ended');
+          setInfoMsg('No speech was detected. Try speaking again or type your expense below.');
+        } else {
+          setSpeechState('error');
+          setInfoMsg(
+            `Speech recognition paused (${event.error}). Type your expense text below to continue.`
+          );
         }
       };
 
       recognition.onend = () => {
-        console.info('[VOICE] SpeechRecognition ended.');
         setSpeechState('ended');
-        setIsRecording(false);
-        setMicState((prev) => (prev === 'listening' ? 'granted' : prev));
+        stopRecording();
       };
 
       recognitionRef.current = recognition;
       recognition.start();
-      setIsRecording(true);
-      setMicState('listening');
-    } catch (e: any) {
-      console.warn('[VOICE] SpeechRecognition start warning:', e.name, e.message);
+    } catch {
       setSpeechState('error');
-      setIsRecording(true);
-      setMicState('listening');
+      setInfoMsg('Could not start browser speech recognition. Use manual text entry below.');
+      stopRecording();
     }
-  };
-
-  const stopRecording = () => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch (e) {
-        console.warn('[VOICE] recognition.stop() notice:', e);
-      }
-    }
-    if (mediaStreamRef.current) {
-      try {
-        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      } catch (_) {}
-      mediaStreamRef.current = null;
-    }
-    if (audioContextRef.current) {
-      try {
-        if (audioContextRef.current.state !== 'closed') {
-          audioContextRef.current.close();
-        }
-      } catch (_) {}
-      audioContextRef.current = null;
-    }
-    if (analyserRef.current) {
-      try {
-        analyserRef.current.disconnect();
-      } catch (_) {}
-      analyserRef.current = null;
-    }
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
-    }
-    setIsRecording(false);
-    setAudioLevel(0);
-    setMicState('granted');
-    setSpeechState('ended');
   };
 
   const handleProcessTranscript = async (textToParse?: string) => {
-    const query = (textToParse || transcript).trim();
+    const query = (textToParse !== undefined ? textToParse : transcript).trim();
     if (!query) {
-      setErrorMsg('Please speak into the microphone, type your expense, or select a sample phrase first.');
+      setErrorMsg('Speak into the microphone, type a phrase, or switch to manual entry.');
       return;
     }
 
-    if (isRecording) {
-      stopRecording();
-    }
+    if (isRecording) stopRecording();
 
     setIsParsing(true);
     setErrorMsg(null);
@@ -399,34 +414,59 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
 
     try {
       const res = await api.parseVoice(query);
-      setAmount(Number(res.amount) || 0);
-      setCategory(res.category || 'Food');
-      setMerchant(res.merchant || 'Spoken Expense');
-      setType(res.type || 'EXPENSE');
-      setDate(res.date || new Date().toISOString().split('T')[0]);
-      setPaymentMethod(res.paymentMethod || 'UPI / Instant Transfer');
-      setNotes(res.notes || `Voice parsed from "${query}"`);
-      setConfidence(res.confidence || 90);
+      const parsedAmt = Number(res.amount) || 0;
+      const conf = Number(res.confidence) || 30;
+      const lowConf = Boolean(res.isLowConfidence || parsedAmt <= 0 || conf < 70);
 
-      setIsParsing(false);
+      setAmount(parsedAmt);
+      setCategory(res.category || 'Other');
+      setMerchant(res.merchant === 'Spoken Entry' ? '' : res.merchant || '');
+      setType(res.type === 'INCOME' ? 'INCOME' : 'EXPENSE');
+      setDate(res.date || new Date().toISOString().split('T')[0]);
+      setPaymentMethod(res.paymentMethod || 'Debit Card');
+      setNotes(res.notes || `Voice/Text Entry: "${query}"`);
+      setConfidence(conf);
+      setIsLowConfidence(lowConf);
+      setParseWarnings(Array.isArray(res.warnings) ? res.warnings : []);
+      setConfirmedReview(false);
       setStep('review');
     } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to parse transcript. Switch to manual form entry below.');
+    } finally {
       setIsParsing(false);
-      setErrorMsg(err.message || 'We could not interpret the expense. Please review or try again.');
     }
   };
 
-  const handleSelectSamplePhrase = (prompt: string) => {
+  const handleSwitchToManualForm = () => {
     cleanupAudio();
     setErrorMsg(null);
     setInfoMsg(null);
-    setTranscript(prompt);
-    handleProcessTranscript(prompt);
+    setAmount(0);
+    setMerchant('');
+    setCategory('Food');
+    setType('EXPENSE');
+    setDate(new Date().toISOString().split('T')[0]);
+    setNotes(
+      transcript.trim() ? `Manual entry from "${transcript.trim()}"` : 'Manual expense entry'
+    );
+    setConfidence(100);
+    setIsLowConfidence(false);
+    setParseWarnings([]);
+    setConfirmedReview(true);
+    setStep('review');
   };
 
   const handleConfirmTransaction = async () => {
-    if (amount <= 0) {
+    if (!confirmedReview) {
+      setErrorMsg('Confirm that you verified the amount, merchant, and date before saving.');
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
       setErrorMsg('Amount must be greater than zero.');
+      return;
+    }
+    if (!merchant.trim()) {
+      setErrorMsg('Enter a merchant or description before saving.');
       return;
     }
 
@@ -435,21 +475,26 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
 
     try {
       await api.createTransaction({
+        accountId: accountId || undefined,
         date,
-        description: `${merchant} (${category})`,
+        description: `${merchant.trim()} (${category})`,
         amount: Number(amount),
         type,
         category,
         paymentMethod,
-        merchant,
+        merchant: merchant.trim(),
         notes,
         source: 'VOICE_ENTRY',
       });
 
+      pushToast({
+        title: `Recorded ${formatCurrency(amount, currency)} for "${merchant.trim()}"`,
+        variant: 'success',
+      });
       onTransactionCreated();
       handleClose();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to save transaction.');
+      setErrorMsg(err?.message || 'Failed to save transaction.');
     } finally {
       setIsSaving(false);
     }
@@ -466,249 +511,210 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
     onClose();
   };
 
-  const categories: TransactionCategory[] = [
-    'Food',
-    'Groceries',
-    'Transport',
-    'Shopping',
-    'Entertainment',
-    'Bills',
-    'Utilities',
-    'Healthcare',
-    'Education',
-    'Travel',
-    'Subscriptions',
-    'Rent',
-    'Salary',
-    'Freelance',
-    'Other',
-  ];
-
-  const paymentMethods: PaymentMethod[] = [
-    'UPI / Instant Transfer',
-    'Credit Card',
-    'Debit Card',
-    'Net Banking',
-    'Bank Transfer',
-    'Cash',
-  ];
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
-      <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Voice and natural-language expense entry"
+      data-testid="voice-expense-modal"
+    >
+      <div className="cl-card relative w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh]">
+        <div className="px-6 py-4 border-b border-[var(--cl-border)] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-100">
+            <div className="p-2 rounded-xl bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)] border border-[var(--cl-primary-border)]">
               <Mic className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-semibold text-slate-900">Voice Expense Entry</h3>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
-                  NLP Parser
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                Speak naturally or click sample phrases to record transactions instantly
+              <h2 className="text-base font-semibold text-[var(--cl-text)]">
+                Voice &amp; Text Expense Entry
+              </h2>
+              <p className="text-xs text-[var(--cl-text-secondary)]">
+                Dictate or type naturally; review extracted fields before saving
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={handleClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-            title="Close modal"
+            aria-label="Close voice expense modal"
+            className="p-1.5 rounded-lg text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)]"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto flex-1">
-          <div className="mb-4 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] grid grid-cols-3 gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">Hardware Mic:</span>
+        <div className="p-6 overflow-y-auto flex-1 space-y-4">
+          {/* Permission & Speech Telemetry Strip */}
+          <div
+            className="p-3 rounded-xl bg-[var(--cl-surface-2)] border border-[var(--cl-border)] text-[11px] grid grid-cols-3 gap-2"
+            data-testid="voice-status-strip"
+          >
+            <div>
+              <span className="text-[var(--cl-text-muted)] block">Microphone</span>
               <span
                 className={`font-semibold ${
                   micState === 'granted' || micState === 'listening'
-                    ? 'text-emerald-600'
+                    ? 'text-[var(--cl-primary)]'
                     : micState === 'denied'
-                    ? 'text-rose-600'
-                    : micState === 'requesting'
-                    ? 'text-amber-600'
-                    : 'text-slate-600'
+                      ? 'text-[var(--cl-expense)]'
+                      : 'text-[var(--cl-text)]'
                 }`}
+                data-testid="mic-state-label"
               >
                 {micState === 'granted' || micState === 'listening'
-                  ? '✓ Connected'
+                  ? 'Connected'
                   : micState === 'denied'
-                  ? '✗ Denied'
-                  : micState === 'requesting'
-                  ? 'Connecting...'
-                  : 'Idle'}
+                    ? 'Denied'
+                    : micState === 'unavailable'
+                      ? 'Unavailable'
+                      : micState === 'requesting'
+                        ? 'Requesting...'
+                        : 'Idle'}
               </span>
             </div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">Speech Engine:</span>
+            <div>
+              <span className="text-[var(--cl-text-muted)] block">Speech Engine</span>
               <span
-                className={`font-semibold ${
-                  speechState === 'listening'
-                    ? 'text-emerald-700'
-                    : speechState === 'starting'
-                    ? 'text-amber-600'
-                    : speechState === 'unsupported' || speechState === 'not-allowed' || speechState === 'network-error'
-                    ? 'text-amber-600'
-                    : 'text-slate-600'
-                }`}
+                className="font-semibold text-[var(--cl-text)]"
+                data-testid="speech-state-label"
               >
                 {speechState === 'listening'
-                  ? '✓ Listening'
-                  : speechState === 'starting'
-                  ? 'Starting...'
+                  ? 'Listening'
                   : speechState === 'unsupported'
-                  ? 'Manual Mode'
-                  : speechState === 'not-allowed' || speechState === 'network-error'
-                  ? 'Offline/Manual'
-                  : 'Ready'}
+                    ? 'Manual Fallback'
+                    : speechState === 'not-allowed' || speechState === 'network-error'
+                      ? 'Text Fallback'
+                      : 'Ready'}
               </span>
             </div>
-
-            <div className="flex items-center gap-1.5 justify-end">
-              <span className="text-slate-500">Audio Input:</span>
-              <span
-                className={`font-semibold ${
-                  audioLevel > 5 ? 'text-emerald-600' : 'text-slate-500'
-                }`}
-              >
-                {audioLevel > 5 ? `✓ ${audioLevel}%` : 'Idle'}
+            <div className="text-right">
+              <span className="text-[var(--cl-text-muted)] block">Audio Input</span>
+              <span className="font-mono font-semibold text-[var(--cl-text)]">
+                {audioLevel > 3 ? `${audioLevel}%` : 'Idle'}
               </span>
             </div>
           </div>
 
           {errorMsg && (
-            <div className="mb-4 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2.5">
+            <div
+              className="p-3.5 rounded-xl bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-[var(--cl-expense)] text-xs flex items-start gap-2.5"
+              role="alert"
+              data-testid="voice-error-alert"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="flex-1">
-                <span>{errorMsg}</span>
-              </div>
+              <span>{errorMsg}</span>
             </div>
           )}
 
           {infoMsg && !errorMsg && (
-            <div className="mb-4 p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 text-emerald-900 text-xs flex items-start gap-2.5">
-              <Info className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
-              <div className="flex-1">
-                <span>{infoMsg}</span>
-              </div>
+            <div
+              className="p-3.5 rounded-xl bg-[var(--cl-surface-2)] border border-[var(--cl-border)] text-[var(--cl-text-secondary)] text-xs flex items-start gap-2.5"
+              role="status"
+              data-testid="voice-info-banner"
+            >
+              <Info className="w-4 h-4 text-[var(--cl-info)] shrink-0 mt-0.5" />
+              <span>{infoMsg}</span>
             </div>
           )}
 
           {step === 'listen' && (
-            <div className="space-y-6">
-              <div className="flex flex-col items-center justify-center py-6 bg-slate-50/60 rounded-2xl border border-slate-100">
-                <div className="relative">
-                  {isRecording && (
-                    <div className="absolute inset-0 rounded-full bg-rose-400/30 animate-ping" />
-                  )}
-                  <button
-                    onClick={toggleRecording}
-                    className={`relative w-20 h-20 rounded-full flex items-center justify-center shadow-lg transition-all cursor-pointer ${
-                      isRecording
-                        ? 'bg-rose-600 hover:bg-rose-700 text-white ring-4 ring-rose-200 scale-105'
-                        : 'bg-emerald-700 hover:bg-emerald-800 text-white ring-4 ring-indigo-100 hover:scale-105 active:scale-95'
-                    }`}
-                    title={isRecording ? 'Click to stop recording' : 'Click to start microphone'}
+            <div className="space-y-5">
+              {/* Mic Control */}
+              <div className="flex flex-col items-center justify-center py-5 bg-[var(--cl-surface-2)] rounded-xl border border-[var(--cl-border)] space-y-3">
+                <button
+                  type="button"
+                  onClick={() => (isRecording ? stopRecording() : startRecording())}
+                  data-testid="voice-mic-toggle-btn"
+                  aria-label={isRecording ? 'Stop recording' : 'Start microphone recording'}
+                  className={`w-16 h-16 rounded-full flex items-center justify-center transition-colors ${
+                    isRecording
+                      ? 'bg-[var(--cl-expense)] text-white'
+                      : 'bg-[var(--cl-primary)] text-[#090D12] hover:opacity-90'
+                  }`}
+                >
+                  {isRecording ? <MicOff className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
+                </button>
+                <div className="text-center">
+                  <p className="text-sm font-semibold text-[var(--cl-text)]">
+                    {isRecording
+                      ? `Listening (${recordingSeconds}s)...`
+                      : 'Tap microphone or type below'}
+                  </p>
+                  <p className="text-xs text-[var(--cl-text-muted)] mt-0.5">
+                    Speech output is never saved until you confirm the parsed fields
+                  </p>
+                </div>
+              </div>
+
+              {/* Manual Text Entry Fallback */}
+              <div className="space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="voice-transcript-input"
+                    className="font-semibold text-[var(--cl-text-secondary)]"
                   >
-                    {isRecording ? (
-                      <MicOff className="w-8 h-8 animate-pulse" />
-                    ) : (
-                      <Mic className="w-8 h-8" />
-                    )}
+                    Transcript / Manual Text Entry
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleSwitchToManualForm}
+                    className="text-[11px] font-medium text-[var(--cl-primary)] hover:underline flex items-center gap-1"
+                    data-testid="voice-manual-form-btn"
+                  >
+                    <Keyboard className="w-3.5 h-3.5" />
+                    Enter Form Manually
                   </button>
                 </div>
-
-                <div className="mt-4 text-center">
-                  <p className="text-sm font-semibold text-slate-800">
-                    {isRecording
-                      ? 'Listening... Speak your expense'
-                      : transcript.trim()
-                      ? 'Voice captured successfully'
-                      : 'Click microphone to start'}
-                  </p>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {isRecording
-                      ? `Recording (${recordingSeconds}s) — Click mic again to stop`
-                      : 'e.g. "I spent 450 rupees on dinner at Pizza Hut using UPI"'}
-                  </p>
-                </div>
-
-                {isRecording && (
-                  <div className="flex items-center gap-1.5 mt-4 h-7">
-                    {[16, 24, 12, 32, 20, 28, 14, 26, 18, 30].map((baseH, i) => {
-                      const dynamicH = Math.max(8, Math.min(32, Math.round(baseH * (0.4 + (audioLevel / 80)))));
-                      return (
-                        <div
-                          key={i}
-                          className="w-1.5 bg-rose-500 rounded-full transition-all duration-75"
-                          style={{ height: `${dynamicH}px` }}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center justify-between">
-                  <span>Detected Voice Transcript</span>
-                  {transcript && (
-                    <button
-                      onClick={() => {
-                        setTranscript('');
-                        setErrorMsg(null);
-                        setInfoMsg(null);
-                      }}
-                      className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </label>
-                <div className="relative">
-                  <textarea
-                    rows={2}
-                    value={transcript}
-                    onChange={(e) => {
-                      setTranscript(e.target.value);
-                      if (errorMsg) setErrorMsg(null);
-                    }}
-                    placeholder="Transcript will appear here as you speak, or select a sample phrase below..."
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                  />
+                <textarea
+                  id="voice-transcript-input"
+                  rows={2}
+                  value={transcript}
+                  onChange={(e) => {
+                    setTranscript(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder='e.g. "Paid $42.50 at Trader Joes for groceries with debit card"'
+                  className="w-full px-3.5 py-2.5 text-sm bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] rounded-xl focus:outline-none focus:border-[var(--cl-primary)]"
+                  data-testid="voice-transcript-input"
+                />
+                <div className="flex justify-end">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={isParsing}
+                    disabled={!transcript.trim()}
+                    onClick={() => handleProcessTranscript()}
+                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                    data-testid="voice-parse-btn"
+                  >
+                    Parse Expense
+                  </Button>
                 </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Sample Voice Phrases (Click to Test)
-                  </span>
-                  <span className="text-[11px] text-emerald-700 font-medium flex items-center gap-1">
-                    <Info className="w-3 h-3" />
-                    Works Without Mic
-                  </span>
+              {/* Sample Prompts */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cl-text-muted)]">
+                  Example Phrases (Zero-Mic Test)
                 </div>
                 <div className="space-y-1.5">
                   {SAMPLE_VOICE_PROMPTS.map((prompt, i) => (
                     <button
                       key={i}
-                      onClick={() => handleSelectSamplePhrase(prompt)}
-                      className="w-full text-left p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-emerald-50/40 hover:border-emerald-200 text-xs text-slate-700 transition-all flex items-center justify-between group cursor-pointer"
+                      type="button"
+                      onClick={() => {
+                        cleanupAudio();
+                        setTranscript(prompt);
+                        handleProcessTranscript(prompt);
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl border border-[var(--cl-border)] bg-[var(--cl-surface-2)] hover:border-[var(--cl-primary)] text-xs text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] flex items-center justify-between gap-2 transition-colors"
                     >
-                      <div className="flex items-center gap-2">
-                        <Volume2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span className="group-hover:text-emerald-700 font-medium">"{prompt}"</span>
-                      </div>
-                      <ArrowRight className="w-3 h-3 text-slate-300 group-hover:text-emerald-700 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Volume2 className="w-3.5 h-3.5 text-[var(--cl-primary)] shrink-0" />
+                        <span className="truncate">"{prompt}"</span>
+                      </span>
+                      <ArrowRight className="w-3 h-3 shrink-0" />
                     </button>
                   ))}
                 </div>
@@ -717,198 +723,188 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
           )}
 
           {step === 'review' && (
-            <div className="space-y-4">
-              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span className="text-xs font-semibold text-emerald-900">
-                    Interpreted with {confidence}% NLP confidence
-                  </span>
-                </div>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold uppercase">
-                  {type}
+            <div className="space-y-4 text-xs" data-testid="voice-review-step">
+              <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--cl-surface-2)] border border-[var(--cl-border)]">
+                <span className="font-semibold text-[var(--cl-text)]">
+                  Parsed Expense Verification
                 </span>
+                <StatusBadge
+                  tone={confidence >= 80 ? 'positive' : confidence >= 65 ? 'warning' : 'negative'}
+                >
+                  {confidence}% Confidence
+                </StatusBadge>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {(isLowConfidence || parseWarnings.length > 0) && (
+                <div
+                  className="p-3.5 rounded-xl bg-[var(--cl-warning-subtle)] border border-[var(--cl-warning-border)] text-[var(--cl-warning)] flex items-start gap-2.5"
+                  data-testid="voice-low-confidence-warning"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-semibold">
+                      Uncertain or noisy input — verify all fields before saving.
+                    </div>
+                    {parseWarnings.length > 0 && (
+                      <ul className="list-disc list-inside text-[11px] space-y-0.5">
+                        {parseWarnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Amount ({c})
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                    Amount ({currency}) *
                   </label>
                   <input
                     type="number"
                     step="0.01"
-                    value={amount}
+                    min="0"
+                    value={amount || ''}
                     onChange={(e) => setAmount(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 text-sm font-semibold text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] font-mono font-bold"
+                    data-testid="voice-review-amount"
                   />
                 </div>
-
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
                     Type
                   </label>
                   <select
                     value={type}
                     onChange={(e) => setType(e.target.value as TransactionType)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
                   >
                     <option value="EXPENSE">EXPENSE</option>
                     <option value="INCOME">INCOME</option>
                   </select>
                 </div>
-
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Merchant / Description
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                    Merchant / Description *
                   </label>
                   <input
                     type="text"
                     value={merchant}
                     onChange={(e) => setMerchant(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    placeholder="Merchant name"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                    data-testid="voice-review-merchant"
                   />
                 </div>
-
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
                     Category
                   </label>
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value as TransactionCategory)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
                   >
-                    {categories.map((cat) => (
+                    {CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>
                     ))}
                   </select>
                 </div>
-
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                    Account
+                  </label>
+                  <select
+                    value={accountId}
+                    onChange={(e) => setAccountId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                  >
+                    {activeAccounts.length === 0 && <option value="">Unlinked</option>}
+                    {activeAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({formatCurrency(acc.currentBalance, acc.currency)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
                     Payment Method
                   </label>
                   <select
                     value={paymentMethod}
                     onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
                   >
-                    {paymentMethods.map((pm) => (
+                    {PAYMENT_METHODS.map((pm) => (
                       <option key={pm} value={pm}>
                         {pm}
                       </option>
                     ))}
                   </select>
                 </div>
-
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
                     Date
                   </label>
                   <input
                     type="date"
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                    Notes
+                  </label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Original Voice Note
-                </label>
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--cl-surface-2)] border border-[var(--cl-border)] text-[var(--cl-text)] cursor-pointer">
                 <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  className="w-full px-3 py-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl"
+                  type="checkbox"
+                  checked={confirmedReview}
+                  onChange={(e) => setConfirmedReview(e.target.checked)}
+                  className="mt-0.5 accent-[var(--cl-primary)]"
+                  data-testid="voice-confirm-checkbox"
                 />
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-2.5 text-xs text-slate-600">
-                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
-                  Will be recorded on the private database and anchored to Fabric-compatible permissioned ledger simulation.
+                  I confirm the parsed amount, merchant, category, and account are accurate.
                 </span>
+              </label>
+
+              <div className="flex items-center justify-between pt-2">
+                <Button variant="ghost" size="sm" onClick={() => setStep('listen')}>
+                  Back
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button variant="ghost" size="sm" onClick={handleClose}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={isSaving}
+                    disabled={!confirmedReview || amount <= 0 || !merchant.trim()}
+                    onClick={handleConfirmTransaction}
+                    leftIcon={<ShieldCheck className="w-3.5 h-3.5" />}
+                    data-testid="voice-save-tx-btn"
+                  >
+                    Confirm &amp; Save
+                  </Button>
+                </div>
               </div>
             </div>
-          )}
-        </div>
-
-        <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between">
-          {step === 'listen' ? (
-            <>
-              <button
-                type="button"
-                onClick={handleClose}
-                className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => handleProcessTranscript()}
-                disabled={isParsing || !transcript.trim()}
-                className="px-5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl shadow-sm hover:shadow transition-all flex items-center gap-2 cursor-pointer"
-              >
-                {isParsing ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Interpreting...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Parse & Review
-                  </>
-                )}
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setStep('listen');
-                  setErrorMsg(null);
-                  setInfoMsg(null);
-                }}
-                className="px-4 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
-              >
-                Re-record Voice
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmTransaction}
-                  disabled={isSaving || amount <= 0}
-                  className="px-5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-xl shadow-sm hover:shadow transition-all flex items-center gap-2 cursor-pointer"
-                >
-                  {isSaving ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      Recording...
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Confirm & Save
-                    </>
-                  )}
-                </button>
-              </div>
-            </>
           )}
         </div>
       </div>

@@ -1,29 +1,77 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Receipt,
   UploadCloud,
   CheckCircle2,
   AlertTriangle,
   Link,
-  Plus,
   RefreshCw,
   Trash2,
   FileText,
   Eye,
   ShieldCheck,
-  Building2,
-  Calendar,
-  Layers,
-  Sparkles,
-  ExternalLink,
   Unlink,
+  ExternalLink,
+  X,
+  Plus,
+  Lock,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { ReceiptRecord, Transaction, FinancialAccount, TransactionCategory } from '../../types';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
+import { formatCurrency } from '../../lib/utils';
+import { scanReceiptWithTesseract, OcrProgressUpdate } from '../../lib/ocr/tesseractService';
+import { MetricCardsGridSkeleton } from '../common/Skeleton';
+import {
+  Button,
+  CurrencyValue,
+  EmptyState,
+  ErrorState,
+  FinancialCard,
+  MetricStatCard,
+  StatusBadge,
+  type BadgeTone,
+} from '../ui';
+
+const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
+const ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.pdf'];
+
+const RECEIPT_CATEGORIES: TransactionCategory[] = [
+  'Groceries',
+  'Food',
+  'Shopping',
+  'Transport',
+  'Utilities',
+  'Healthcare',
+  'Entertainment',
+  'Travel',
+  'Education',
+  'Bills',
+  'Other',
+];
+
+function makeIdempotencyKey(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeConfidence(raw: number): number {
+  if (!Number.isFinite(raw)) return 0;
+  const pct = raw > 0 && raw <= 1 ? raw * 100 : raw;
+  return Math.round(Math.min(100, Math.max(0, pct)));
+}
+
+function getConfidenceTone(pct: number): BadgeTone {
+  if (pct >= 80) return 'positive';
+  if (pct >= 65) return 'warning';
+  return 'negative';
+}
 
 export const ReceiptsVaultView: React.FC = () => {
-  const { currency, openVerifyModal } = useAuth();
+  const { currency } = useAuth();
+  const { pushToast } = useTheme();
+
   const [receipts, setReceipts] = useState<ReceiptRecord[]>([]);
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -34,27 +82,57 @@ export const ReceiptsVaultView: React.FC = () => {
     unlinkedCount: 0,
   });
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [ocrProgress, setOcrProgress] = useState<OcrProgressUpdate | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Manual receipt / pasted OCR text drawer
+  const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
+  const [manualText, setManualText] = useState<string>('');
+  const [manualMerchant, setManualMerchant] = useState<string>('');
+  const [manualAmount, setManualAmount] = useState<string>('');
+  const [manualTax, setManualTax] = useState<string>('');
+  const [manualDate, setManualDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [manualCategory, setManualCategory] = useState<TransactionCategory>('Groceries');
+  const [manualMode, setManualMode] = useState<'text' | 'fields'>('text');
+
+  // Review / edit modal state
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptRecord | null>(null);
+  const [editMerchant, setEditMerchant] = useState<string>('');
+  const [editAmount, setEditAmount] = useState<string>('');
+  const [editTax, setEditTax] = useState<string>('');
+  const [editCurrency, setEditCurrency] = useState<string>(currency);
+  const [editCategory, setEditCategory] = useState<TransactionCategory>('Groceries');
+  const [editDate, setEditDate] = useState<string>('');
+  const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
+
+  // Link modal state
   const [isLinkModalOpen, setIsLinkModalOpen] = useState<boolean>(false);
   const [selectedTxId, setSelectedTxId] = useState<string>('');
   const [createNewTx, setCreateNewTx] = useState<boolean>(true);
   const [linkAccountId, setLinkAccountId] = useState<string>('');
+  const [confirmedReview, setConfirmedReview] = useState<boolean>(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [isLinking, setIsLinking] = useState<boolean>(false);
 
-  const [editMerchant, setEditMerchant] = useState<string>('');
-  const [editAmount, setEditAmount] = useState<string>('');
-  const [editTax, setEditTax] = useState<string>('');
-  const [editCategory, setEditCategory] = useState<TransactionCategory>('Groceries');
-  const [editDate, setEditDate] = useState<string>('');
+  // Delete confirmation modal
+  const [deletingReceipt, setDeletingReceipt] = useState<ReceiptRecord | null>(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
-  const fetchReceipts = async () => {
+  const activeAccounts = useMemo(() => accounts.filter((a) => a.status !== 'CLOSED'), [accounts]);
+
+  const fetchReceipts = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await api.getReceipts();
+      setLoadError(null);
+      const [res, accRes, txRes] = await Promise.all([
+        api.getReceipts(),
+        api.getAccounts(),
+        api.getTransactions({ limit: '100' }),
+      ]);
       setReceipts(res.receipts || []);
       setSummary(
         res.summary || {
@@ -64,95 +142,232 @@ export const ReceiptsVaultView: React.FC = () => {
           unlinkedCount: 0,
         }
       );
-
-      const [accRes, txRes] = await Promise.all([
-        api.getAccounts(),
-        api.getTransactions({ limit: '100' }),
-      ]);
-      setAccounts(accRes.accounts || []);
+      const accs: FinancialAccount[] = accRes.accounts || [];
+      setAccounts(accs);
+      const firstActive = accs.find((a) => a.status !== 'CLOSED');
+      setLinkAccountId((prev) =>
+        prev && accs.some((a) => a.id === prev && a.status !== 'CLOSED')
+          ? prev
+          : firstActive?.id || ''
+      );
       setTransactions(txRes.transactions || []);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Unable to load Receipt Vault.');
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchReceipts();
-  }, []);
-
-  const handleFileUpload = async (file: File) => {
-    try {
-      setIsUploading(true);
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const base64 = (reader.result as string).split(',')[1];
-        try {
-          const res = await api.uploadReceipt({
-            imageBase64: base64,
-            mimeType: file.type || 'image/jpeg',
-          });
-          fetchReceipts();
-          if (res.receipt) {
-            handleOpenReceiptDetails(res.receipt);
-          }
-        } catch (err: any) {
-          alert('OCR Processing failed: ' + err.message);
-        } finally {
-          setIsUploading(false);
-        }
-      };
-      reader.readAsDataURL(file);
-    } catch (err) {
-      console.error(err);
-      setIsUploading(false);
-    }
-  };
+  }, [fetchReceipts]);
 
   const handleOpenReceiptDetails = (rc: ReceiptRecord) => {
     setSelectedReceipt(rc);
     setEditMerchant(rc.merchant);
-    setEditAmount(rc.amount.toString());
-    setEditTax(rc.tax.toString());
+    setEditAmount(String(rc.amount));
+    setEditTax(String(rc.tax || 0));
+    setEditCurrency(rc.currency || currency);
     setEditCategory(rc.category);
     setEditDate(rc.date);
+  };
+
+  const handleFileUpload = async (file: File) => {
+    setUploadError(null);
+    const lower = file.name.toLowerCase();
+    const dotIdx = lower.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? lower.slice(dotIdx) : '';
+
+    if (
+      (ext && !ALLOWED_EXTENSIONS.includes(ext)) ||
+      (file.type && !ALLOWED_MIME_TYPES.has(file.type))
+    ) {
+      setUploadError(
+        `Unsupported file "${file.name}". Upload PNG, JPEG, WebP, or PDF receipts (max 5 MB).`
+      );
+      return;
+    }
+    if (file.size === 0) {
+      setUploadError('The selected receipt file is empty.');
+      return;
+    }
+    if (file.size > MAX_RECEIPT_BYTES) {
+      setUploadError('Receipt file exceeds the 5 MB security limit.');
+      return;
+    }
+
+    setIsUploading(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const parts = result.split(',');
+          resolve(parts.length > 1 ? parts[1] : result);
+        };
+        reader.onerror = () => reject(new Error('Unable to read receipt file bytes.'));
+        reader.readAsDataURL(file);
+      });
+
+      let localExtracted: any = null;
+      if (file.type.startsWith('image/')) {
+        try {
+          setOcrProgress({ status: 'Running local Tesseract.js OCR...', progress: 10 });
+          localExtracted = await scanReceiptWithTesseract(file, currency, (prog) => {
+            setOcrProgress(prog);
+          });
+        } catch {
+          // Never fabricate a sample receipt — store encrypted proof for manual review!
+          localExtracted = {
+            merchant: 'Unidentified Receipt',
+            date: new Date().toISOString().split('T')[0],
+            totalAmount: 0,
+            taxAmount: 0,
+            currency,
+            category: 'Other' as TransactionCategory,
+            paymentMethod: 'Credit Card',
+            confidence: 15,
+            items: [],
+            rawText: '',
+          };
+        }
+      }
+
+      const payload: Parameters<typeof api.uploadReceipt>[0] = {
+        imageBase64: base64,
+        mimeType: file.type || 'image/jpeg',
+      };
+
+      if (localExtracted) {
+        payload.text = localExtracted.rawText || undefined;
+        payload.extractedMerchant = localExtracted.merchant;
+        payload.extractedDate = localExtracted.date;
+        payload.extractedAmount = localExtracted.totalAmount;
+        payload.extractedTax = localExtracted.taxAmount;
+        payload.extractedCurrency = localExtracted.currency;
+        payload.extractedCategory = localExtracted.category;
+        payload.extractedPaymentMethod = localExtracted.paymentMethod;
+        payload.extractedConfidence = localExtracted.confidence;
+        payload.extractedItems = localExtracted.items;
+      }
+
+      const res = await api.uploadReceipt(payload);
+      pushToast({
+        title: res.needsReview
+          ? 'Receipt stored in Vault — low confidence, review before linking'
+          : 'Receipt stored in encrypted Vault',
+        variant: res.needsReview ? 'warning' : 'success',
+      });
+      await fetchReceipts();
+      if (res.receipt) {
+        handleOpenReceiptDetails(res.receipt);
+      }
+    } catch (err: any) {
+      setUploadError(err?.message || 'Receipt upload failed.');
+    } finally {
+      setIsUploading(false);
+      setOcrProgress(null);
+    }
+  };
+
+  const handleManualReceiptSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUploadError(null);
+    try {
+      setIsUploading(true);
+      const res =
+        manualMode === 'text'
+          ? await api.uploadReceipt({ text: manualText.trim() })
+          : await api.uploadReceipt({
+              manualMerchant: manualMerchant.trim(),
+              manualAmount: Number(manualAmount),
+              manualTax: Number(manualTax || 0),
+              manualDate,
+              manualCurrency: currency,
+              manualCategory,
+            });
+      setIsManualModalOpen(false);
+      setManualText('');
+      setManualMerchant('');
+      setManualAmount('');
+      setManualTax('');
+      pushToast({
+        title: res.needsReview
+          ? 'Stored for manual verification before transaction creation'
+          : 'Receipt saved to encrypted Vault',
+        variant: res.needsReview ? 'warning' : 'success',
+      });
+      await fetchReceipts();
+      if (res.receipt) handleOpenReceiptDetails(res.receipt);
+    } catch (err: any) {
+      setUploadError(err?.message || 'Unable to save receipt.');
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   const handleSaveCorrections = async () => {
     if (!selectedReceipt) return;
     try {
+      setIsSavingEdit(true);
       const res = await api.updateReceipt(selectedReceipt.id, {
-        merchant: editMerchant,
+        merchant: editMerchant.trim(),
         amount: Number(editAmount),
-        tax: Number(editTax),
+        tax: Number(editTax || 0),
+        currency: editCurrency,
         category: editCategory,
         date: editDate,
-        processingStatus: selectedReceipt.linkedTransactionId ? 'LINKED' : 'UNLINKED',
       });
       setSelectedReceipt(res.receipt);
-      fetchReceipts();
-      alert('Receipt corrections saved.');
+      pushToast({ title: 'Receipt verification edits saved', variant: 'success' });
+      await fetchReceipts();
     } catch (err: any) {
-      alert(err.message);
+      pushToast({ title: err?.message || 'Failed to update receipt', variant: 'error' });
+    } finally {
+      setIsSavingEdit(false);
     }
+  };
+
+  const openLinkDialog = (rc: ReceiptRecord) => {
+    setSelectedReceipt(rc);
+    setLinkError(null);
+    setConfirmedReview(rc.processingStatus !== 'NEEDS_REVIEW');
+    setCreateNewTx(true);
+    setSelectedTxId('');
+    setIsLinkModalOpen(true);
   };
 
   const handleLinkTransaction = async () => {
     if (!selectedReceipt) return;
+    setLinkError(null);
+    if (selectedReceipt.processingStatus === 'NEEDS_REVIEW' && !confirmedReview) {
+      setLinkError('Confirm that you verified the merchant, date, and amount before proceeding.');
+      return;
+    }
     try {
       setIsLinking(true);
-      await api.linkReceipt(selectedReceipt.id, {
-        transactionId: createNewTx ? undefined : selectedTxId,
-        createNewTransaction: createNewTx,
-        accountId: linkAccountId || accounts[0]?.id,
-        paymentMethod: 'Credit Card',
+      await api.linkReceipt(
+        selectedReceipt.id,
+        {
+          transactionId: createNewTx ? undefined : selectedTxId,
+          createNewTransaction: createNewTx,
+          accountId: linkAccountId || undefined,
+          paymentMethod: selectedReceipt.paymentMethod || 'Credit Card',
+          confirmedReview,
+        },
+        makeIdempotencyKey(`rcpt-link-${selectedReceipt.id}`)
+      );
+      pushToast({
+        title: createNewTx
+          ? `Confirmed and posted transaction for "${selectedReceipt.merchant}"`
+          : `Attached receipt proof to transaction`,
+        variant: 'success',
       });
       setIsLinkModalOpen(false);
       setSelectedReceipt(null);
-      fetchReceipts();
+      await fetchReceipts();
     } catch (err: any) {
-      alert(err.message);
+      setLinkError(err?.message || 'Unable to link receipt.');
     } finally {
       setIsLinking(false);
     }
@@ -161,530 +376,845 @@ export const ReceiptsVaultView: React.FC = () => {
   const handleUnlink = async (rc: ReceiptRecord) => {
     try {
       await api.unlinkReceipt(rc.id);
-      fetchReceipts();
-      if (selectedReceipt?.id === rc.id) {
-        setSelectedReceipt(null);
-      }
+      pushToast({ title: `Unlinked "${rc.merchant}"`, variant: 'info' });
+      await fetchReceipts();
+      if (selectedReceipt?.id === rc.id) setSelectedReceipt(null);
     } catch (err: any) {
-      alert(err.message);
+      pushToast({ title: err?.message || 'Unable to unlink receipt', variant: 'error' });
     }
   };
 
-  const handleDeleteReceipt = async (id: string) => {
-    if (!window.confirm('Delete this receipt record?')) return;
+  const handleOpenAttachment = async (rc: ReceiptRecord) => {
     try {
-      await api.deleteReceipt(id);
-      fetchReceipts();
-      if (selectedReceipt?.id === id) setSelectedReceipt(null);
+      const tokenRes = await api.getReceiptDownloadToken(rc.id);
+      window.open(tokenRes.downloadUrl, '_blank', 'noopener,noreferrer');
     } catch (err: any) {
-      alert(err.message);
+      pushToast({ title: err?.message || 'Unable to open encrypted attachment', variant: 'error' });
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingReceipt) return;
+    try {
+      setIsDeleting(true);
+      await api.deleteReceipt(deletingReceipt.id);
+      pushToast({
+        title: `Permanently deleted "${deletingReceipt.merchant}" and encrypted attachment`,
+        variant: 'info',
+      });
+      if (selectedReceipt?.id === deletingReceipt.id) setSelectedReceipt(null);
+      setDeletingReceipt(null);
+      await fetchReceipts();
+    } catch (err: any) {
+      pushToast({ title: err?.message || 'Failed to delete receipt', variant: 'error' });
+    } finally {
+      setIsDeleting(false);
     }
   };
 
   return (
-    <div className="space-y-6 animate-fadeIn">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+    <div className="space-y-6" data-testid="receipts-vault-view">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
-            <Receipt className="w-7 h-7 text-emerald-700" />
-            Receipt Vault & AI OCR Itemizer
+          <h1 className="text-xl sm:text-2xl font-bold text-[var(--cl-text)] tracking-tight">
+            Receipt Vault &amp; Local OCR
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Store digital proofs, extract line items with OCR confidence telemetry, and link receipts directly to ledger transactions.
+          <p className="text-xs sm:text-sm text-[var(--cl-text-secondary)] mt-1">
+            Extract merchant, date, tax, and totals with Tesseract.js, store attachments AES-256-GCM
+            encrypted, and confirm every transaction manually.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
           <input
             type="file"
             ref={fileInputRef}
-            onChange={e => e.target.files?.[0] && handleFileUpload(e.target.files[0])}
-            accept="image/*,.pdf"
+            onChange={(e) => {
+              if (e.target.files?.[0]) handleFileUpload(e.target.files[0]);
+              e.target.value = '';
+            }}
+            accept="image/png,image/jpeg,image/webp,application/pdf"
             className="hidden"
+            data-testid="receipt-vault-file-input"
           />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isUploading}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 transition-colors shadow-xs"
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setIsManualModalOpen(true)}
+            leftIcon={<Plus className="w-3.5 h-3.5" />}
+            data-testid="manual-receipt-btn"
           >
-            {isUploading ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                Scanning with OCR...
-              </>
-            ) : (
-              <>
-                <UploadCloud className="w-4 h-4" />
-                Upload Receipt / Invoice
-              </>
-            )}
+            Paste Text / Manual
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            isLoading={isUploading}
+            onClick={() => fileInputRef.current?.click()}
+            leftIcon={<UploadCloud className="w-3.5 h-3.5" />}
+            data-testid="upload-receipt-btn"
+          >
+            {isUploading ? 'Processing OCR...' : 'Upload Receipt'}
+          </Button>
+        </div>
+      </div>
+
+      {/* Private Encrypted Storage Disclosure */}
+      <div
+        className="flex items-start gap-3 px-4 py-3 rounded-xl border border-[var(--cl-border)] bg-[var(--cl-surface)] text-xs text-[var(--cl-text-secondary)]"
+        role="note"
+      >
+        <Lock className="w-4 h-4 text-[var(--cl-primary)] shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          <span className="font-semibold text-[var(--cl-text)]">
+            Encrypted Vault &amp; Confirmation Gate:{' '}
+          </span>
+          Uploaded PNG, JPEG, WebP, and PDF files (max 5 MB) are encrypted at rest in private
+          storage and accessed only through expiring 60-second tokens. Uncertain OCR output is
+          flagged <strong>Needs Review</strong> and never creates a transaction automatically.
+        </p>
+      </div>
+
+      {/* OCR Progress Bar */}
+      {ocrProgress && (
+        <div className="p-4 rounded-xl bg-[var(--cl-surface)] border border-[var(--cl-primary-border)] space-y-2 text-xs">
+          <div className="flex items-center justify-between text-[var(--cl-text)] font-medium">
+            <span>{ocrProgress.status}</span>
+            <span className="font-mono">{ocrProgress.progress}%</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-[var(--cl-surface-2)] overflow-hidden">
+            <div
+              className="h-full bg-[var(--cl-primary)] transition-all duration-200"
+              style={{ width: `${Math.max(8, ocrProgress.progress)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Upload Error Alert */}
+      {uploadError && (
+        <div
+          className="flex items-start justify-between gap-3 p-4 rounded-xl bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-xs text-[var(--cl-expense)]"
+          role="alert"
+          data-testid="receipt-upload-error"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{uploadError}</span>
+          </div>
+          <button type="button" onClick={() => setUploadError(null)} aria-label="Dismiss error">
+            <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Stored Receipts</span>
-            <span className="p-2 rounded-xl bg-emerald-50 text-emerald-700">
-              <Receipt className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2">{summary.totalReceipts}</p>
-          <p className="text-xs text-slate-400 mt-1">Audit-ready document archive</p>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Needs Review (&lt; 70% conf)</span>
-            <span className="p-2 rounded-xl bg-amber-50 text-amber-600">
-              <AlertTriangle className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-amber-700 mt-2">{summary.needsReviewCount}</p>
-          <p className="text-xs text-amber-600 mt-1">Manual review recommended</p>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Linked to Transactions</span>
-            <span className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
-              <CheckCircle2 className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-emerald-700 mt-2">{summary.linkedCount}</p>
-          <p className="text-xs text-emerald-600 mt-1">Anchored in block ledger</p>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Unlinked Proofs</span>
-            <span className="p-2 rounded-xl bg-blue-50 text-blue-600">
-              <Link className="w-4 h-4" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2">{summary.unlinkedCount}</p>
-          <p className="text-xs text-slate-400 mt-1">Ready for transaction matching</p>
-        </div>
-      </div>
-
+      {/* Summary KPIs */}
       {isLoading ? (
-        <div className="p-12 text-center text-slate-400 bg-white rounded-2xl border border-slate-200">
-          <RefreshCw className="w-6 h-6 animate-spin mx-auto text-emerald-600 mb-2" />
-          <p className="text-sm font-medium">Loading receipt vault...</p>
-        </div>
-      ) : receipts.length === 0 ? (
-        <div className="p-12 text-center bg-white rounded-2xl border border-slate-200">
-          <Receipt className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <h3 className="text-base font-semibold text-slate-800">Your Receipt Vault is empty</h3>
-          <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-            Upload bill receipts, grocery slips, or invoices. Our OCR engine automatically extracts items, merchant names, and taxes.
-          </p>
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800"
-          >
-            <UploadCloud className="w-4 h-4" />
-            Upload First Receipt
-          </button>
-        </div>
+        <MetricCardsGridSkeleton count={4} />
+      ) : loadError ? (
+        <ErrorState
+          title="Unable to load Receipt Vault"
+          description={loadError}
+          onRetry={fetchReceipts}
+        />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {receipts.map(rc => {
-            const isLowConf = rc.ocrConfidence < 0.7;
-            const isLinked = rc.processingStatus === 'LINKED';
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <MetricStatCard
+              label="Stored Receipts"
+              formattedValue={String(summary.totalReceipts)}
+              helperText="Encrypted document archive"
+              accent="neutral"
+              icon={<Receipt className="w-4 h-4" />}
+            />
+            <MetricStatCard
+              label="Needs Review (< 70%)"
+              formattedValue={String(summary.needsReviewCount)}
+              helperText="Explicit verification required"
+              accent={summary.needsReviewCount > 0 ? 'warning' : 'primary'}
+              icon={<AlertTriangle className="w-4 h-4" />}
+            />
+            <MetricStatCard
+              label="Linked to Ledger"
+              formattedValue={String(summary.linkedCount)}
+              helperText="Confirmed expense records"
+              accent="primary"
+              icon={<CheckCircle2 className="w-4 h-4" />}
+            />
+            <MetricStatCard
+              label="Unlinked Proofs"
+              formattedValue={String(summary.unlinkedCount)}
+              helperText="Awaiting confirmation or link"
+              accent="neutral"
+              icon={<Link className="w-4 h-4" />}
+            />
+          </div>
 
-            return (
-              <div
-                key={rc.id}
-                className="p-5 rounded-2xl bg-white border border-slate-200 hover:border-emerald-300 hover:shadow-md transition-all flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h4 className="font-semibold text-slate-900 text-sm">{rc.merchant}</h4>
-                      <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                        {rc.date} • {rc.category}
-                      </p>
-                    </div>
+          {receipts.length === 0 ? (
+            <FinancialCard padding="lg">
+              <EmptyState
+                icon={<Receipt className="w-6 h-6" />}
+                title="Your Receipt Vault is empty"
+                description="Upload a PNG, JPEG, WebP, or PDF receipt (up to 5 MB) or paste receipt text to extract merchant, date, tax, and amount locally."
+                actionLabel="Upload First Receipt"
+                onAction={() => fileInputRef.current?.click()}
+              />
+            </FinancialCard>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {receipts.map((rc) => {
+                const confPct = normalizeConfidence(rc.ocrConfidence);
+                const needsReview = rc.processingStatus === 'NEEDS_REVIEW';
+                const isLinked = rc.processingStatus === 'LINKED';
+                const rcCurrency = rc.currency || currency;
 
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => handleOpenReceiptDetails(rc)}
-                        className="p-1.5 text-slate-400 hover:text-emerald-700 rounded-lg hover:bg-slate-100"
-                        title="View / Edit OCR Details"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteReceipt(rc.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100"
-                        title="Delete Receipt"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between">
-                    <div>
-                      <div className="text-[11px] text-slate-500 font-medium">Receipt Total</div>
-                      <div className="text-base font-bold font-mono text-slate-900 mt-0.5">
-                        ₹{rc.amount.toLocaleString('en-IN')}
+                return (
+                  <FinancialCard
+                    key={rc.id}
+                    padding="md"
+                    className="flex flex-col justify-between gap-4 hover:border-[var(--cl-border-strong)]"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold text-[var(--cl-text)] truncate">
+                            {rc.merchant}
+                          </h3>
+                          <p className="text-xs text-[var(--cl-text-secondary)] font-mono mt-0.5">
+                            {rc.date} · {rc.category}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {rc.hasAttachment && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAttachment(rc)}
+                              aria-label={`Open encrypted proof for ${rc.merchant}`}
+                              title="Open encrypted attachment (60s token)"
+                              className="p-1.5 rounded-lg text-[var(--cl-text-muted)] hover:text-[var(--cl-primary)] hover:bg-[var(--cl-surface-2)]"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReceiptDetails(rc)}
+                            aria-label={`Review ${rc.merchant}`}
+                            className="p-1.5 rounded-lg text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)]"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingReceipt(rc)}
+                            aria-label={`Delete ${rc.merchant}`}
+                            className="p-1.5 rounded-lg text-[var(--cl-text-muted)] hover:text-[var(--cl-expense)] hover:bg-[var(--cl-expense-subtle)]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      {rc.tax > 0 && (
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          (Includes ₹{rc.tax} tax)
+
+                      <div className="p-3.5 rounded-xl bg-[var(--cl-surface-2)] border border-[var(--cl-border)] flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[11px] text-[var(--cl-text-muted)]">
+                            Extracted Total
+                          </div>
+                          <CurrencyValue
+                            amount={rc.amount}
+                            currency={rcCurrency}
+                            className="text-base font-bold text-[var(--cl-text)] mt-0.5 block"
+                          />
+                          {rc.tax > 0 && (
+                            <div className="text-[11px] font-mono text-[var(--cl-text-muted)]">
+                              Tax: {formatCurrency(rc.tax, rcCurrency)}
+                            </div>
+                          )}
+                        </div>
+                        <div className="text-right space-y-1">
+                          <div className="text-[11px] text-[var(--cl-text-muted)]">
+                            OCR Confidence
+                          </div>
+                          <StatusBadge tone={getConfidenceTone(confPct)}>{confPct}%</StatusBadge>
+                        </div>
+                      </div>
+
+                      {rc.items && rc.items.length > 0 && (
+                        <div className="text-[11px] text-[var(--cl-text-secondary)] space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-[var(--cl-text-muted)] font-semibold">
+                            Line Items ({rc.items.length})
+                          </div>
+                          {rc.items.slice(0, 3).map((it: any, idx: number) => (
+                            <div key={idx} className="flex justify-between gap-2">
+                              <span className="truncate">{it.description || it.name}</span>
+                              <span className="font-mono shrink-0">
+                                {formatCurrency(Number(it.total ?? it.price ?? 0), rcCurrency)}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
 
-                    <div className="text-right">
-                      <div className="text-[11px] text-slate-500 font-medium">OCR Confidence</div>
-                      <div
-                        className={`text-xs font-bold font-mono mt-0.5 ${
-                          isLowConf ? 'text-amber-600' : 'text-emerald-600'
-                        }`}
-                      >
-                        {Math.round(rc.ocrConfidence * 100)}%
-                      </div>
-                    </div>
-                  </div>
+                    <div className="pt-3 border-t border-[var(--cl-border)] flex items-center justify-between gap-2">
+                      {isLinked ? (
+                        <StatusBadge tone="positive">Linked</StatusBadge>
+                      ) : needsReview ? (
+                        <StatusBadge tone="warning">Needs Review</StatusBadge>
+                      ) : (
+                        <StatusBadge tone="neutral">Unlinked</StatusBadge>
+                      )}
 
-                  {rc.items && rc.items.length > 0 && (
-                    <div className="mt-3 space-y-1">
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                        Extracted Items ({rc.items.length})
-                      </div>
-                      <div className="max-h-20 overflow-y-auto divide-y divide-slate-100 text-[11px] text-slate-600">
-                        {rc.items.slice(0, 3).map((it, idx) => (
-                          <div key={idx} className="py-1 flex justify-between">
-                            <span className="truncate pr-2">{it.description}</span>
-                            <span className="font-mono font-medium shrink-0">₹{it.total}</span>
-                          </div>
-                        ))}
-                        {rc.items.length > 3 && (
-                          <div className="text-[10px] text-slate-400 italic pt-1">
-                            +{rc.items.length - 3} more items...
-                          </div>
-                        )}
-                      </div>
+                      {isLinked ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleUnlink(rc)}
+                          leftIcon={<Unlink className="w-3.5 h-3.5" />}
+                        >
+                          Unlink
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => openLinkDialog(rc)}
+                          leftIcon={<Link className="w-3.5 h-3.5" />}
+                          data-testid={`link-receipt-btn-${rc.id}`}
+                        >
+                          Review &amp; Link
+                        </Button>
+                      )}
                     </div>
-                  )}
-                </div>
-
-                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                  {isLinked ? (
-                    <div className="flex items-center gap-1 text-[11px] text-emerald-700 font-medium">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Linked to Ledger</span>
-                    </div>
-                  ) : isLowConf ? (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                      NEEDS REVIEW
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-slate-400 font-medium">Unlinked</span>
-                  )}
-
-                  <div className="flex items-center gap-2">
-                    {isLinked ? (
-                      <button
-                        onClick={() => handleUnlink(rc)}
-                        className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1"
-                      >
-                        <Unlink className="w-3 h-3" />
-                        Unlink
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => {
-                          setSelectedReceipt(rc);
-                          setIsLinkModalOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs"
-                      >
-                        <Link className="w-3.5 h-3.5" />
-                        Link Transaction
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                  </FinancialCard>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
-      {selectedReceipt && !isLinkModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-2xl w-full border border-slate-200 shadow-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <Receipt className="w-5 h-5 text-emerald-700" />
-                <h3 className="text-base font-bold text-slate-900">Receipt OCR Details & Review</h3>
-              </div>
+      {/* Manual Receipt / Raw OCR Text Modal */}
+      {isManualModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add receipt text or manual details"
+          data-testid="manual-receipt-modal"
+        >
+          <div className="cl-card max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--cl-border)]">
+              <h2 className="text-base font-bold text-[var(--cl-text)]">
+                Add Receipt via Text or Manual Entry
+              </h2>
               <button
-                onClick={() => setSelectedReceipt(null)}
-                className="text-slate-400 hover:text-slate-700 p-1"
+                type="button"
+                onClick={() => setIsManualModalOpen(false)}
+                aria-label="Close manual receipt modal"
+                className="p-1 text-[var(--cl-text-muted)] hover:text-[var(--cl-text)]"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {selectedReceipt.ocrConfidence < 0.7 && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setManualMode('text')}
+                className={`px-3 py-2 rounded-xl border font-medium ${
+                  manualMode === 'text'
+                    ? 'border-[var(--cl-primary)] bg-[var(--cl-primary-subtle)] text-[var(--cl-text)]'
+                    : 'border-[var(--cl-border)] bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)]'
+                }`}
+              >
+                Parse Receipt Text
+              </button>
+              <button
+                type="button"
+                onClick={() => setManualMode('fields')}
+                className={`px-3 py-2 rounded-xl border font-medium ${
+                  manualMode === 'fields'
+                    ? 'border-[var(--cl-primary)] bg-[var(--cl-primary-subtle)] text-[var(--cl-text)]'
+                    : 'border-[var(--cl-border)] bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)]'
+                }`}
+              >
+                Enter Fields Manually
+              </button>
+            </div>
+
+            <form onSubmit={handleManualReceiptSubmit} className="space-y-3 text-xs">
+              {manualMode === 'text' ? (
+                <div>
+                  <label
+                    htmlFor="manual-receipt-text"
+                    className="block font-semibold text-[var(--cl-text-secondary)] mb-1"
+                  >
+                    Raw Receipt / Email Invoice Text
+                  </label>
+                  <textarea
+                    id="manual-receipt-text"
+                    rows={5}
+                    required
+                    value={manualText}
+                    onChange={(e) => setManualText(e.target.value)}
+                    placeholder="Paste receipt lines (merchant, date, tax, total)..."
+                    className="w-full p-3 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] font-mono focus:outline-none focus:border-[var(--cl-primary)]"
+                  />
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label
+                      htmlFor="manual-merchant-input"
+                      className="block font-semibold text-[var(--cl-text-secondary)] mb-1"
+                    >
+                      Merchant Name
+                    </label>
+                    <input
+                      id="manual-merchant-input"
+                      type="text"
+                      required
+                      value={manualMerchant}
+                      onChange={(e) => setManualMerchant(e.target.value)}
+                      placeholder="e.g. Trader Joe's"
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="manual-amount-input"
+                        className="block font-semibold text-[var(--cl-text-secondary)] mb-1"
+                      >
+                        Total ({currency})
+                      </label>
+                      <input
+                        id="manual-amount-input"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        required
+                        value={manualAmount}
+                        onChange={(e) => setManualAmount(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="manual-tax-input"
+                        className="block font-semibold text-[var(--cl-text-secondary)] mb-1"
+                      >
+                        Tax ({currency})
+                      </label>
+                      <input
+                        id="manual-tax-input"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={manualTax}
+                        onChange={(e) => setManualTax(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="manual-date-input"
+                        className="block font-semibold text-[var(--cl-text-secondary)] mb-1"
+                      >
+                        Date
+                      </label>
+                      <input
+                        id="manual-date-input"
+                        type="date"
+                        required
+                        value={manualDate}
+                        onChange={(e) => setManualDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="manual-cat-select"
+                        className="block font-semibold text-[var(--cl-text-secondary)] mb-1"
+                      >
+                        Category
+                      </label>
+                      <select
+                        id="manual-cat-select"
+                        value={manualCategory}
+                        onChange={(e) => setManualCategory(e.target.value as TransactionCategory)}
+                        className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                      >
+                        {RECEIPT_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button variant="ghost" size="sm" onClick={() => setIsManualModalOpen(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  isLoading={isUploading}
+                  data-testid="submit-manual-receipt-btn"
+                >
+                  Save to Vault
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Review / Edit Receipt Modal */}
+      {selectedReceipt && !isLinkModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Receipt OCR verification"
+          data-testid="receipt-detail-modal"
+        >
+          <div className="cl-card max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--cl-border)]">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-[var(--cl-text)]">
+                  Receipt OCR Verification
+                </h2>
+                <StatusBadge
+                  tone={getConfidenceTone(normalizeConfidence(selectedReceipt.ocrConfidence))}
+                >
+                  {normalizeConfidence(selectedReceipt.ocrConfidence)}% confidence
+                </StatusBadge>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedReceipt(null)}
+                aria-label="Close receipt details"
+                className="p-1 text-[var(--cl-text-muted)] hover:text-[var(--cl-text)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {selectedReceipt.processingStatus === 'NEEDS_REVIEW' && (
+              <div className="p-3 rounded-xl bg-[var(--cl-warning-subtle)] border border-[var(--cl-warning-border)] text-xs text-[var(--cl-warning)] flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  OCR Confidence is low ({Math.round(selectedReceipt.ocrConfidence * 100)}%). Please verify the extracted merchant name and total amount before linking.
+                  Low OCR confidence or missing total detected. Verify and save corrections below
+                  before linking to a financial transaction.
                 </span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-3 text-xs">
-                <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
-                  Extracted Metadata
-                </h4>
-
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div className="space-y-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Merchant Name</label>
+                  <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                    Merchant
+                  </label>
                   <input
                     type="text"
                     value={editMerchant}
-                    onChange={e => setEditMerchant(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                    onChange={(e) => setEditMerchant(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
                   />
                 </div>
-
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Total Amount (₹)</label>
+                    <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                      Total
+                    </label>
                     <input
                       type="number"
                       step="0.01"
+                      min="0"
                       value={editAmount}
-                      onChange={e => setEditAmount(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold"
+                      onChange={(e) => setEditAmount(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] font-mono"
                     />
                   </div>
-
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Tax Amount (₹)</label>
+                    <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                      Tax
+                    </label>
                     <input
                       type="number"
                       step="0.01"
+                      min="0"
                       value={editTax}
-                      onChange={e => setEditTax(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                      onChange={(e) => setEditTax(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] font-mono"
                     />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                      Currency
+                    </label>
+                    <select
+                      value={editCurrency}
+                      onChange={(e) => setEditCurrency(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                    >
+                      <option value="USD">USD</option>
+                      <option value="INR">INR</option>
+                      <option value="EUR">EUR</option>
+                      <option value="GBP">GBP</option>
+                    </select>
                   </div>
                 </div>
-
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Receipt Date</label>
+                    <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                      Date
+                    </label>
                     <input
                       type="date"
                       value={editDate}
-                      onChange={e => setEditDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                      onChange={(e) => setEditDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
                     />
                   </div>
-
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Category</label>
+                    <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                      Category
+                    </label>
                     <select
                       value={editCategory}
-                      onChange={e => setEditCategory(e.target.value as TransactionCategory)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                      onChange={(e) => setEditCategory(e.target.value as TransactionCategory)}
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
                     >
-                      <option value="Groceries">Groceries</option>
-                      <option value="Food">Food</option>
-                      <option value="Shopping">Shopping</option>
-                      <option value="Healthcare">Healthcare</option>
-                      <option value="Utilities">Utilities</option>
-                      <option value="Transport">Transport</option>
-                      <option value="Other">Other</option>
+                      {RECEIPT_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
 
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isSavingEdit}
                   onClick={handleSaveCorrections}
-                  className="w-full py-2 bg-slate-900 text-white font-semibold rounded-xl text-xs hover:bg-slate-800"
+                  className="w-full"
                 >
-                  Save Corrections
-                </button>
+                  Save Verified Corrections
+                </Button>
               </div>
 
-              <div className="space-y-2 text-xs">
-                <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
-                  Itemized Breakdown ({selectedReceipt.items?.length || 0})
-                </h4>
-
-                <div className="border border-slate-200 rounded-xl overflow-hidden max-h-56 overflow-y-auto">
-                  <table className="w-full text-left text-[11px]">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                      <tr>
-                        <th className="py-2 px-3">Item</th>
-                        <th className="py-2 px-2 text-center">Qty</th>
-                        <th className="py-2 px-3 text-right">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {selectedReceipt.items?.map((it, i) => (
-                        <tr key={i}>
-                          <td className="py-1.5 px-3">{it.description}</td>
-                          <td className="py-1.5 px-2 text-center text-slate-400 font-mono">
-                            {it.qty || 1}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-mono font-medium">
-                            ₹{it.total}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              <div className="space-y-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cl-text-muted)] flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5" />
+                  Extracted Text Buffer
                 </div>
-
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-[10px] text-slate-500 max-h-24 overflow-y-auto font-mono">
-                  <span className="font-bold text-slate-700 block mb-1">RAW OCR BUFFER:</span>
-                  {selectedReceipt.ocrText}
-                </div>
+                <pre className="p-3 rounded-xl bg-[var(--cl-surface-2)] border border-[var(--cl-border)] text-[11px] font-mono text-[var(--cl-text-secondary)] whitespace-pre-wrap max-h-48 overflow-y-auto">
+                  {selectedReceipt.ocrText || 'No raw OCR text captured.'}
+                </pre>
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-              <span className="text-xs text-slate-400 font-mono">ID: {selectedReceipt.id}</span>
+            <div className="pt-3 border-t border-[var(--cl-border)] flex items-center justify-between gap-2">
+              <span className="text-[11px] font-mono text-[var(--cl-text-muted)]">
+                {selectedReceipt.id}
+              </span>
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setSelectedReceipt(null)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100"
-                >
+                <Button variant="ghost" size="sm" onClick={() => setSelectedReceipt(null)}>
                   Close
-                </button>
-                <button
-                  onClick={() => setIsLinkModalOpen(true)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800"
-                >
-                  Link to Transaction
-                </button>
+                </Button>
+                {selectedReceipt.processingStatus !== 'LINKED' && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => openLinkDialog(selectedReceipt)}
+                  >
+                    Link to Transaction
+                  </Button>
+                )}
               </div>
             </div>
           </div>
         </div>
       )}
 
+      {/* Link Receipt Modal with Mandatory Confirmation Gate */}
       {isLinkModalOpen && selectedReceipt && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full border border-slate-200 shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-base font-bold text-slate-900">Link Receipt to Ledger</h3>
-              <button onClick={() => setIsLinkModalOpen(false)} className="text-slate-400 hover:text-slate-700">
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-100">
-                <div className="font-bold text-emerald-950 text-sm">{selectedReceipt.merchant}</div>
-                <div className="text-emerald-800 font-mono">
-                  Amount: ₹{selectedReceipt.amount.toLocaleString('en-IN')} • Date: {selectedReceipt.date}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="linkType"
-                    checked={createNewTx}
-                    onChange={() => setCreateNewTx(true)}
-                    className="text-emerald-700 focus:ring-emerald-600"
-                  />
-                  <span className="font-semibold text-slate-800">
-                    Create new expense transaction from this receipt
-                  </span>
-                </label>
-
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="linkType"
-                    checked={!createNewTx}
-                    onChange={() => setCreateNewTx(false)}
-                    className="text-emerald-700 focus:ring-emerald-600"
-                  />
-                  <span className="font-semibold text-slate-800">
-                    Attach proof to an existing recorded transaction
-                  </span>
-                </label>
-              </div>
-
-              {createNewTx ? (
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Charge from Financial Account
-                  </label>
-                  <select
-                    value={linkAccountId}
-                    onChange={e => setLinkAccountId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-                  >
-                    {accounts.map(acc => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.institution})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Select Existing Transaction
-                  </label>
-                  <select
-                    value={selectedTxId}
-                    onChange={e => setSelectedTxId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-[11px]"
-                  >
-                    <option value="">Select a transaction...</option>
-                    {transactions.map(tx => (
-                      <option key={tx.id} value={tx.id}>
-                        {tx.date} - {tx.description} (₹{tx.amount})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-
-            <div className="pt-3 flex items-center justify-end gap-2">
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm receipt transaction link"
+          data-testid="receipt-link-modal"
+        >
+          <div className="cl-card max-w-md w-full p-6 space-y-4 text-xs">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--cl-border)]">
+              <h2 className="text-base font-bold text-[var(--cl-text)]">
+                Confirm Receipt to Ledger
+              </h2>
               <button
+                type="button"
                 onClick={() => setIsLinkModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                aria-label="Close link dialog"
+                className="p-1 text-[var(--cl-text-muted)] hover:text-[var(--cl-text)]"
               >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {linkError && (
+              <div className="p-3 rounded-xl bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-[var(--cl-expense)]">
+                {linkError}
+              </div>
+            )}
+
+            <div className="p-3.5 rounded-xl bg-[var(--cl-surface-2)] border border-[var(--cl-border)] space-y-1">
+              <div className="font-semibold text-[var(--cl-text)] text-sm">
+                {selectedReceipt.merchant}
+              </div>
+              <div className="font-mono text-[var(--cl-text-secondary)]">
+                {formatCurrency(selectedReceipt.amount, selectedReceipt.currency || currency)} ·{' '}
+                {selectedReceipt.date} · {normalizeConfidence(selectedReceipt.ocrConfidence)}% OCR
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer text-[var(--cl-text)]">
+                <input
+                  type="radio"
+                  name="linkMode"
+                  checked={createNewTx}
+                  onChange={() => setCreateNewTx(true)}
+                  className="accent-[var(--cl-primary)]"
+                />
+                <span>Create new expense transaction from this receipt</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[var(--cl-text)]">
+                <input
+                  type="radio"
+                  name="linkMode"
+                  checked={!createNewTx}
+                  onChange={() => setCreateNewTx(false)}
+                  className="accent-[var(--cl-primary)]"
+                />
+                <span>Attach proof to an existing transaction</span>
+              </label>
+            </div>
+
+            {createNewTx ? (
+              <div>
+                <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                  Debit Account
+                </label>
+                <select
+                  value={linkAccountId}
+                  onChange={(e) => setLinkAccountId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)]"
+                >
+                  {activeAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({formatCurrency(acc.currentBalance, acc.currency)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="block font-semibold text-[var(--cl-text-secondary)] mb-1">
+                  Existing Transaction
+                </label>
+                <select
+                  value={selectedTxId}
+                  onChange={(e) => setSelectedTxId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--cl-bg)] border border-[var(--cl-border)] text-[var(--cl-text)] font-mono"
+                >
+                  <option value="">Select transaction...</option>
+                  {transactions.map((tx) => (
+                    <option key={tx.id} value={tx.id}>
+                      {tx.date} · {tx.description} ({formatCurrency(tx.amount, currency)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--cl-warning-subtle)] border border-[var(--cl-warning-border)] text-[var(--cl-text)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmedReview}
+                onChange={(e) => setConfirmedReview(e.target.checked)}
+                className="mt-0.5 accent-[var(--cl-primary)]"
+                data-testid="confirm-ocr-review-checkbox"
+              />
+              <span>
+                I have reviewed and confirmed the merchant, date, tax, and total amount on this
+                receipt.
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button variant="ghost" size="sm" onClick={() => setIsLinkModalOpen(false)}>
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                isLoading={isLinking}
+                disabled={!confirmedReview || (!createNewTx && !selectedTxId)}
                 onClick={handleLinkTransaction}
-                disabled={isLinking || (!createNewTx && !selectedTxId)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 flex items-center gap-2 shadow-xs disabled:opacity-50"
+                leftIcon={<ShieldCheck className="w-3.5 h-3.5" />}
+                data-testid="commit-receipt-link-btn"
               >
-                {isLinking ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Anchoring Link...
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck className="w-4 h-4" />
-                    Commit Link
-                  </>
-                )}
-              </button>
+                Confirm &amp; Commit
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deletingReceipt && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm receipt deletion"
+          data-testid="delete-receipt-modal"
+        >
+          <div className="cl-card max-w-sm w-full p-6 space-y-4">
+            <h2 className="text-base font-bold text-[var(--cl-text)]">Delete Receipt Proof</h2>
+            <p className="text-xs text-[var(--cl-text-secondary)] leading-relaxed">
+              Permanently remove{' '}
+              <strong className="text-[var(--cl-text)]">{deletingReceipt.merchant}</strong> and its
+              encrypted attachment from the Receipt Vault? Any previously posted ledger transaction
+              remains intact.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button variant="ghost" size="sm" onClick={() => setDeletingReceipt(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                isLoading={isDeleting}
+                onClick={handleConfirmDelete}
+                data-testid="confirm-delete-receipt-btn"
+              >
+                Delete Permanently
+              </Button>
             </div>
           </div>
         </div>

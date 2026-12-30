@@ -1,4 +1,3 @@
-
 import { TransactionCategory, PaymentMethod, ReceiptItem } from '../../types';
 
 export interface ParsedReceiptData {
@@ -53,7 +52,10 @@ const GENERIC_HEADER_TERMS = [
   'terminal:',
 ];
 
-export function parseReceiptText(rawText: string, preferredCurrency: string = 'INR'): ParsedReceiptData {
+export function parseReceiptText(
+  rawText: string,
+  preferredCurrency: string = 'INR'
+): ParsedReceiptData {
   const warnings: string[] = [];
   const text = (rawText || '').trim();
   const lines = text
@@ -108,7 +110,10 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
     const isGeneric = GENERIC_HEADER_TERMS.some((term) => lower.startsWith(term) || lower === term);
     if (isGeneric) continue;
 
-    const cleaned = line.replace(/^(?:welcome\s+to|store\s*#?\d*:?)\s*/i, '').replace(/[^\w\s&',.-]/g, '').trim();
+    const cleaned = line
+      .replace(/^(?:welcome\s+to|store\s*#?\d*:?)\s*/i, '')
+      .replace(/[^\w\s&',.-]/g, '')
+      .trim();
     if (cleaned.length >= 3 && !/^(date|time|gstin|phone|tel|email|fax)/i.test(cleaned)) {
       merchant = cleaned;
       break;
@@ -121,50 +126,95 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
   }
 
   let date = '';
-  const datePatterns = [
-    /\b(20\d\d)[-/.](0?[1-9]|1[0-2])[-/.](0?[1-9]|[12]\d|3[01])\b/,
-    /\b(0?[1-9]|[12]\d|3[01])[-/.](0?[1-9]|1[0-2])[-/.](20\d\d)\b/,
-    /\b(0?[1-9]|1[0-2])[-/.](0?[1-9]|[12]\d|3[01])[-/.](20\d\d)\b/,
-    /\b(0?[1-9]|[12]\d|3[01])[\s-](Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s,-]+(20\d\d)\b/i,
-    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s.-]+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[\s,-]+(20\d\d)\b/i,
-  ];
-
   const monthMap: Record<string, string> = {
-    jan: '01', january: '01',
-    feb: '02', february: '02',
-    mar: '03', march: '03',
-    apr: '04', april: '04',
+    jan: '01',
+    january: '01',
+    feb: '02',
+    february: '02',
+    mar: '03',
+    march: '03',
+    apr: '04',
+    april: '04',
     may: '05',
-    jun: '06', june: '06',
-    jul: '07', july: '07',
-    aug: '08', august: '08',
-    sep: '09', september: '09',
-    oct: '10', october: '10',
-    nov: '11', november: '11',
-    dec: '12', december: '12',
+    jun: '06',
+    june: '06',
+    jul: '07',
+    july: '07',
+    aug: '08',
+    august: '08',
+    sep: '09',
+    september: '09',
+    oct: '10',
+    october: '10',
+    nov: '11',
+    november: '11',
+    dec: '12',
+    december: '12',
   };
 
+  const isValidDate = (y: number, m: number, d: number): boolean => {
+    if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  };
+
+  const isoRe = /\b(20\d\d)[-/.](0?[1-9]|1[0-2])[-/.](0?[1-9]|[12]\d|3[01])\b/;
+  const slashRe = /\b(0?[1-9]|[12]\d|3[01])[-/.](0?[1-9]|[12]\d|3[01])[-/.](20\d\d)\b/;
+  const dMonRe =
+    /\b(0?[1-9]|[12]\d|3[01])[\s-](Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s,-]+(20\d\d)\b/i;
+  const monDRe =
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s.-]+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[\s,-]+(20\d\d)\b/i;
+
   for (const line of lines) {
-    for (const pattern of datePatterns) {
-      const match = line.match(pattern);
-      if (match) {
-        if (pattern === datePatterns[0]) {
-          date = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
-        } else if (pattern === datePatterns[1]) {
-          date = `${match[3]}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}`;
-        } else if (pattern === datePatterns[2]) {
-          date = `${match[3]}-${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')}`;
-        } else if (pattern === datePatterns[3]) {
-          const m = monthMap[match[2].toLowerCase()] || '01';
-          date = `${match[3]}-${m}-${match[1].padStart(2, '0')}`;
-        } else if (pattern === datePatterns[4]) {
-          const m = monthMap[match[1].toLowerCase()] || '01';
-          date = `${match[3]}-${m}-${match[2].padStart(2, '0')}`;
-        }
-        if (date) break;
+    const isoM = line.match(isoRe);
+    if (isoM) {
+      const y = Number(isoM[1]);
+      const m = Number(isoM[2]);
+      const d = Number(isoM[3]);
+      if (isValidDate(y, m, d)) {
+        date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        break;
       }
     }
-    if (date) break;
+    const dMonM = line.match(dMonRe);
+    if (dMonM) {
+      const d = Number(dMonM[1]);
+      const m = Number(monthMap[dMonM[2].toLowerCase()] || '0');
+      const y = Number(dMonM[3]);
+      if (isValidDate(y, m, d)) {
+        date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        break;
+      }
+    }
+    const monDM = line.match(monDRe);
+    if (monDM) {
+      const m = Number(monthMap[monDM[1].toLowerCase()] || '0');
+      const d = Number(monDM[2]);
+      const y = Number(monDM[3]);
+      if (isValidDate(y, m, d)) {
+        date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        break;
+      }
+    }
+    const slashM = line.match(slashRe);
+    if (slashM) {
+      const a = Number(slashM[1]);
+      const b = Number(slashM[2]);
+      const y = Number(slashM[3]);
+      let m = b;
+      let d = a;
+      if (b > 12 && a <= 12) {
+        m = a;
+        d = b;
+      } else if (a <= 12 && b <= 12 && detectedCurrency === 'USD') {
+        m = a;
+        d = b;
+      }
+      if (isValidDate(y, m, d)) {
+        date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        break;
+      }
+    }
   }
 
   if (!date) {
@@ -173,7 +223,8 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
   }
 
   let totalAmount = 0;
-  const totalKeywordsRegex = /(?:grand\s*total|total\s*amount|total\s*due|total\s*fare|net\s*payable|amount\s*due|amount\s*paid|balance\s*due|charge|total)\s*[:=-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
+  const totalKeywordsRegex =
+    /(?:grand\s*total|total\s*amount|total\s*due|total\s*fare|net\s*payable|amount\s*due|amount\s*paid|balance\s*due|charge|total)\s*[:=-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -212,7 +263,8 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
   }
 
   let taxAmount: number;
-  const taxKeywordsRegex = /(?:cgst|sgst|igst|gst|vat|sales\s*tax|service\s*tax|tax\s*amount|tax)\s*(?:@\s*[\d.]+%|\(\d+%\))?\s*[:=-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
+  const taxKeywordsRegex =
+    /(?:cgst|sgst|igst|gst|vat|sales\s*tax|service\s*tax|tax\s*amount|tax)\s*(?:@\s*[\d.]+%|\(\d+%\))?\s*[:=-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
 
   let cgstVal = 0;
   let sgstVal = 0;
@@ -248,7 +300,11 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
   const lineItemRegex = /^(.+?)\s+(\d+)?\s*(?:[xX@]\s*)?(?:[₹$€£]|rs\.?)?\s*([\d,]+\.\d{2})$/;
 
   for (const line of lines) {
-    if (/(total|subtotal|cgst|sgst|gst|tax|payment|paid|change|balance|gstin|date|time|thank|welcome|items?:|cashier)/i.test(line)) {
+    if (
+      /(total|subtotal|cgst|sgst|gst|tax|payment|paid|change|balance|gstin|date|time|thank|welcome|items?:|cashier)/i.test(
+        line
+      )
+    ) {
       continue;
     }
 
@@ -308,15 +364,11 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
   ) {
     category = 'Utilities';
   } else if (
-    /(hotel|airbnb|resort|booking\.com|makemytrip|stay|flight|travel|tourism)/i.test(
-      fullTextLower
-    )
+    /(hotel|airbnb|resort|booking\.com|makemytrip|stay|flight|travel|tourism)/i.test(fullTextLower)
   ) {
     category = 'Travel';
   } else if (
-    /(school|college|tuition|course|coursera|udemy|books|stationary|education)/i.test(
-      fullTextLower
-    )
+    /(school|college|tuition|course|coursera|udemy|books|stationary|education)/i.test(fullTextLower)
   ) {
     category = 'Education';
   } else if (
@@ -347,11 +399,13 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
   if (taxAmount > 0 || /cgst|sgst|gst|tax/i.test(text)) score += 5;
   if (items.length > 0) score += 10;
 
-  const confidence = Math.min(98, Math.max(20, score));
-  const isLowConfidence = totalAmount <= 0 || confidence < 65;
+  const confidence = Math.min(98, Math.max(15, score));
+  const isLowConfidence = totalAmount <= 0 || confidence < 70 || merchant === 'Store / Merchant';
 
   if (isLowConfidence) {
-    warnings.push('Some information could not be reliably extracted. Please review or enter it manually.');
+    warnings.push(
+      'Some information could not be reliably extracted. Please review or enter it manually.'
+    );
   }
 
   const notes = `Local Open-Source OCR: Extracted via on-device Tesseract engine (${confidence}% confidence).`;

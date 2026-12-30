@@ -299,12 +299,16 @@ export interface ReceiptRecord {
   date: string;
   amount: number;
   tax: number;
+  currency?: string;
+  paymentMethod?: PaymentMethod;
   items: ReceiptItem[];
   ocrText: string;
   ocrConfidence: number;
   category: TransactionCategory;
   processingStatus: 'UNLINKED' | 'LINKED' | 'NEEDS_REVIEW';
   linkedTransactionId?: string;
+  privateFileId?: string;
+  hasAttachment?: boolean;
   imageData?: string;
   notes?: string;
   createdAt: string;

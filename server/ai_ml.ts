@@ -1315,11 +1315,14 @@ export async function parseReceiptData(
   date: string;
   totalAmount: number;
   taxAmount: number;
+  currency: string;
   category: TransactionCategory;
   subcategory: string;
   paymentMethod: any;
   items: { name: string; price: number; qty?: number }[];
   confidence: number;
+  isLowConfidence: boolean;
+  warnings: string[];
   notes: string;
   rawText: string;
 }> {
@@ -1335,17 +1338,18 @@ export async function parseReceiptData(
 
       const prompt = `Analyze this receipt image or text and extract the following structured financial information in strictly valid JSON format:
 {
-  "merchant": "Exact business or store name",
-  "date": "YYYY-MM-DD format (if year missing, assume 2026)",
-  "totalAmount": 0.00 (numeric total paid),
+  "merchant": "Exact business or store name (or empty string if illegible)",
+  "date": "YYYY-MM-DD format (empty string if absent)",
+  "totalAmount": 0.00 (numeric total paid, 0 if illegible),
   "taxAmount": 0.00 (numeric tax/GST/VAT, 0 if none),
+  "currency": "3-letter ISO currency code such as USD, INR, EUR, GBP",
   "category": "One of: Food, Groceries, Transport, Shopping, Entertainment, Bills, Utilities, Healthcare, Education, Travel, Subscriptions, Rent, Other",
   "subcategory": "Specific subcategory",
   "paymentMethod": "One of: Credit Card, Debit Card, UPI / Instant Transfer, Cash, Net Banking",
   "items": [
     {"name": "Item description", "price": 0.00, "qty": 1}
   ],
-  "confidence": 95 (integer between 50 and 99)
+  "confidence": 85 (integer between 10 and 98 reflecting extraction certainty)
 }
 Return ONLY valid JSON with no markdown wrapping.`;
 
@@ -1377,19 +1381,36 @@ Return ONLY valid JSON with no markdown wrapping.`;
 
       const responseText = response.text?.trim() || '{}';
       const parsed = JSON.parse(responseText);
+      const totalVal = Number(parsed.totalAmount) || 0;
+      const conf = Math.min(
+        98,
+        Math.max(10, Number(parsed.confidence) || (totalVal > 0 ? 85 : 30))
+      );
+      const warnings: string[] = [];
+      if (totalVal <= 0) warnings.push('Total amount could not be reliably extracted.');
+      if (!parsed.merchant) warnings.push('Merchant name could not be reliably identified.');
 
       return {
-        merchant: parsed.merchant || 'Store / Merchant',
-        date: parsed.date || new Date().toISOString().split('T')[0],
-        totalAmount: Number(parsed.totalAmount) || 0,
-        taxAmount: Number(parsed.taxAmount) || 0,
+        merchant: parsed.merchant || 'Unidentified Receipt',
+        date:
+          typeof parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date)
+            ? parsed.date
+            : new Date().toISOString().split('T')[0],
+        totalAmount: Math.round(Math.max(0, totalVal) * 100) / 100,
+        taxAmount: Math.round(Math.max(0, Number(parsed.taxAmount) || 0) * 100) / 100,
+        currency:
+          typeof parsed.currency === 'string' && /^[A-Z]{3}$/.test(parsed.currency.toUpperCase())
+            ? parsed.currency.toUpperCase()
+            : 'USD',
         category: (parsed.category as TransactionCategory) || 'Shopping',
-        subcategory: parsed.subcategory || 'General Item',
+        subcategory: parsed.subcategory || 'General',
         paymentMethod: parsed.paymentMethod || 'Credit Card',
         items: Array.isArray(parsed.items) ? parsed.items : [],
-        confidence: Number(parsed.confidence) || 94,
-        notes: `Extracted via Vision OCR (${parsed.confidence || 94}% confidence). Please review line items before saving.`,
-        rawText: rawInput.text || 'Image scan processed',
+        confidence: conf,
+        isLowConfidence: conf < 70 || totalVal <= 0,
+        warnings,
+        notes: `Extracted via OCR parser (${conf}% confidence). Review fields before creating a ledger transaction.`,
+        rawText: rawInput.text || '',
       };
     } catch (err) {
       console.warn(
@@ -1399,87 +1420,209 @@ Return ONLY valid JSON with no markdown wrapping.`;
     }
   }
 
-  const text = rawInput.text || '';
+  const text = (rawInput.text || '').trim();
   const lines = text
-    .split('\n')
+    .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
-  let merchant = 'Cafe Coffee Day';
-  let date = new Date().toISOString().split('T')[0];
-  let totalAmount = 450;
-  let taxAmount = 22.5;
-  const paymentMethod = 'UPI / Instant Transfer';
-  const items: { name: string; price: number; qty?: number }[] = [];
+  const warnings: string[] = [];
+  const todayIso = new Date().toISOString().split('T')[0];
 
-  if (lines.length > 0) {
-    merchant = lines[0].replace(/[^a-zA-Z0-9\s&'-]/g, '').trim() || 'Store / Merchant';
+  if (lines.length === 0) {
+    warnings.push(
+      'No legible text was supplied for server OCR parsing. Run local browser OCR or enter receipt fields manually before linking.'
+    );
+    return {
+      merchant: 'Unidentified Receipt',
+      date: todayIso,
+      totalAmount: 0,
+      taxAmount: 0,
+      currency: 'USD',
+      category: 'Other',
+      subcategory: 'Unreviewed Receipt',
+      paymentMethod: 'Credit Card',
+      items: [],
+      confidence: 15,
+      isLowConfidence: true,
+      warnings,
+      notes: 'Stored encrypted attachment without extracted text. Manual verification required.',
+      rawText: '',
+    };
   }
 
-  const dateMatch = text.match(
-    /\b(202[0-9][-/.][0-1]?[0-9][-/.][0-3]?[0-9]|[0-3]?[0-9][-/.][0-1]?[0-9][-/.](20)?2[0-9])\b/
-  );
-  if (dateMatch) {
-    date = dateMatch[0];
+  let currency = 'USD';
+  if (/(?:₹|\binr\b|\brs\.?\b|rupees)/i.test(text)) currency = 'INR';
+  else if (/(?:€|\beur\b|euros)/i.test(text)) currency = 'EUR';
+  else if (/(?:£|\bgbp\b|pounds)/i.test(text)) currency = 'GBP';
+  else if (/(?:\$|\busd\b|dollars)/i.test(text)) currency = 'USD';
+
+  const genericHeaders =
+    /^(tax invoice|invoice|receipt|cash memo|customer copy|merchant copy|gstin|date|time|tel|phone|thank you|welcome)/i;
+  let merchant = '';
+  for (let i = 0; i < Math.min(5, lines.length); i++) {
+    const candidate = lines[i].replace(/[^a-zA-Z0-9\s&',.-]/g, '').trim();
+    if (
+      candidate.length >= 3 &&
+      !genericHeaders.test(candidate) &&
+      !/^\d[\d\s./-]*$/.test(candidate)
+    ) {
+      merchant = candidate;
+      break;
+    }
+  }
+  const merchantFound = Boolean(merchant);
+  if (!merchantFound) {
+    merchant = 'Unidentified Receipt';
+    warnings.push('Merchant name could not be reliably identified.');
   }
 
-  const totalMatch = text.match(
-    /(?:total|amount due|grand total|net amount|balance due)[\s:]*(?:rs\.?|inr|usd|\$|€|£)?\s*([0-9]+(?:[.,][0-9]{2})?)/i
-  );
-  if (totalMatch) {
-    totalAmount = parseFloat(totalMatch[1].replace(',', '.'));
+  let date = todayIso;
+  let dateFound = false;
+  const isoMatch = text.match(/\b(20\d{2})[-/.](0?[1-9]|1[0-2])[-/.](0?[1-9]|[12]\d|3[01])\b/);
+  if (isoMatch) {
+    date = `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    dateFound = true;
   } else {
-    const numbers = text.match(/[0-9]+(?:[.,][0-9]{2})/g);
-    if (numbers) {
-      const parsedNums = numbers
-        .map((n) => parseFloat(n.replace(',', '.')))
-        .filter((n) => n > 5 && n < 500000);
-      if (parsedNums.length > 0) {
-        totalAmount = Math.max(...parsedNums);
+    const dmyOrMdy = text.match(
+      /\b(0?[1-9]|[12]\d|3[01])[-/.](0?[1-9]|[12]\d|3[01])[-/.](20\d{2})\b/
+    );
+    if (dmyOrMdy) {
+      const a = Number(dmyOrMdy[1]);
+      const b = Number(dmyOrMdy[2]);
+      const y = Number(dmyOrMdy[3]);
+      let m = b;
+      let d = a;
+      if (b > 12 && a <= 12) {
+        m = a;
+        d = b;
+      } else if (a <= 12 && b <= 12 && currency === 'USD') {
+        m = a;
+        d = b;
+      }
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        dateFound = true;
+      }
+    }
+  }
+  if (!dateFound) {
+    warnings.push('Receipt date was not detected; defaulted to today.');
+  }
+
+  let totalAmount = 0;
+  let totalExplicit = false;
+  const totalRegex =
+    /(?:grand\s*total|total\s*amount\s*due|total\s*amount|total\s*due|total\s*fare|net\s*payable|amount\s*due|amount\s*paid|balance\s*due|total)\s*[:=-]?\s*(?:rs\.?|inr|usd|eur|gbp|[₹$€£])?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i;
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(totalRegex);
+    if (m && m[1]) {
+      const val = parseFloat(m[1].replace(/,/g, ''));
+      if (Number.isFinite(val) && val > 0) {
+        totalAmount = Math.round(val * 100) / 100;
+        totalExplicit = true;
+        break;
       }
     }
   }
 
-  const taxMatch = text.match(
-    /(?:tax|gst|vat|cgst|sgst)[\s:]*(?:rs\.?|inr|usd|\$|€|£)?\s*([0-9]+(?:[.,][0-9]{2})?)/i
-  );
-  if (taxMatch) {
-    taxAmount = parseFloat(taxMatch[1].replace(',', '.'));
+  if (totalAmount <= 0) {
+    const decimalMatches = text.match(/(?:[₹$€£]|rs\.?|inr|usd)?\s*([0-9][0-9,]*\.[0-9]{2})\b/gi);
+    if (decimalMatches) {
+      const parsedNums = decimalMatches
+        .map((n) => parseFloat(n.replace(/[^0-9.]/g, '')))
+        .filter((n) => Number.isFinite(n) && n > 0 && n < 500000);
+      if (parsedNums.length > 0) {
+        totalAmount = Math.round(Math.max(...parsedNums) * 100) / 100;
+        warnings.push('Total was inferred from decimal values without an explicit TOTAL label.');
+      }
+    }
+  }
+  if (totalAmount <= 0) {
+    warnings.push('No valid receipt total amount was detected. Enter the amount manually.');
   }
 
-  const prediction = predictTransactionCategory(merchant + ' ' + text, totalAmount, 'EXPENSE');
-  const category: TransactionCategory = prediction.predictedCategory;
-
-  for (const line of lines) {
-    const itemMatch = line.match(/^([a-zA-Z\s]+)\s+([0-9]+(?:\.[0-9]{2})?)$/);
+  let taxAmount = 0;
+  const taxMatch = text.match(
+    /(?:cgst\s*\+?\s*sgst|sales\s*tax|service\s*tax|tax\s*amount|cgst|sgst|gst|vat|tax)[^0-9\n]{0,20}([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i
+  );
+  if (taxMatch && taxMatch[1]) {
+    const parsedTax = parseFloat(taxMatch[1].replace(/,/g, ''));
     if (
-      itemMatch &&
-      itemMatch[1].toLowerCase() !== 'total' &&
-      itemMatch[1].toLowerCase() !== 'tax'
+      Number.isFinite(parsedTax) &&
+      parsedTax >= 0 &&
+      (totalAmount === 0 || parsedTax < totalAmount)
     ) {
-      items.push({
-        name: itemMatch[1].trim(),
-        price: parseFloat(itemMatch[2]),
-        qty: 1,
-      });
+      taxAmount = Math.round(parsedTax * 100) / 100;
     }
   }
 
-  if (items.length === 0) {
-    items.push({ name: 'General Purchase Item', price: totalAmount, qty: 1 });
+  const items: { name: string; price: number; qty?: number }[] = [];
+  for (const line of lines) {
+    if (
+      /(total|subtotal|cgst|sgst|gst|tax|vat|payment|paid|change|balance|gstin|date|time|thank)/i.test(
+        line
+      )
+    ) {
+      continue;
+    }
+    const itemMatch = line.match(
+      /^([a-zA-Z0-9\s&'.,-]{3,}?)\s+(?:[₹$€£]|rs\.?)?\s*([0-9][0-9,]*\.[0-9]{2})$/
+    );
+    if (itemMatch) {
+      const itemPrice = parseFloat(itemMatch[2].replace(/,/g, ''));
+      if (
+        Number.isFinite(itemPrice) &&
+        itemPrice > 0 &&
+        (totalAmount === 0 || itemPrice <= totalAmount)
+      ) {
+        items.push({
+          name: itemMatch[1].trim(),
+          price: Math.round(itemPrice * 100) / 100,
+          qty: 1,
+        });
+      }
+    }
   }
 
+  const prediction = predictTransactionCategory(`${merchant} ${text}`, totalAmount, 'EXPENSE');
+  const category: TransactionCategory = prediction.predictedCategory;
+
+  let paymentMethod = 'Credit Card';
+  const lowerText = text.toLowerCase();
+  if (/(upi|qr scan|gpay|phonepe|paytm)/i.test(lowerText)) paymentMethod = 'UPI / Instant Transfer';
+  else if (lowerText.includes('debit card')) paymentMethod = 'Debit Card';
+  else if (lowerText.includes('cash')) paymentMethod = 'Cash';
+  else if (lowerText.includes('net banking')) paymentMethod = 'Net Banking';
+
+  let confidence = 15;
+  if (merchantFound) confidence += 20;
+  if (totalExplicit) confidence += 38;
+  else if (totalAmount > 0) confidence += 20;
+  if (dateFound) confidence += 12;
+  if (taxAmount > 0) confidence += 5;
+  if (items.length > 0) confidence += 6;
+  confidence = Math.min(96, Math.max(15, confidence));
+
+  const isLowConfidence = confidence < 70 || totalAmount <= 0 || !merchantFound;
+
   return {
-    merchant: merchant.charAt(0).toUpperCase() + merchant.slice(1),
-    date: date.length === 10 ? date : new Date().toISOString().split('T')[0],
-    totalAmount: Math.round(totalAmount * 100) / 100,
-    taxAmount: Math.round(taxAmount * 100) / 100,
+    merchant,
+    date,
+    totalAmount,
+    taxAmount,
+    currency,
     category,
     subcategory: prediction.subcategory,
-    paymentMethod: text.toLowerCase().includes('card') ? 'Credit Card' : 'UPI / Instant Transfer',
+    paymentMethod,
     items,
-    confidence: 88,
-    notes: `Extracted via OCR parsing. Please review line items and amount before confirming.`,
+    confidence,
+    isLowConfidence,
+    warnings,
+    notes: isLowConfidence
+      ? `Low-confidence OCR extraction (${confidence}%). Verify all fields manually before linking.`
+      : `Extracted via deterministic OCR parser (${confidence}% confidence). Review before confirming.`,
     rawText: text,
   };
 }
@@ -1489,6 +1632,7 @@ export async function parseVoiceExpense(
   options: { allowExternalAi?: boolean } = {}
 ): Promise<{
   amount: number;
+  detectedCurrency?: string;
   category: TransactionCategory;
   subcategory: string;
   merchant: string;
@@ -1497,6 +1641,9 @@ export async function parseVoiceExpense(
   paymentMethod: any;
   notes: string;
   confidence: number;
+  isLowConfidence: boolean;
+  needsReview: boolean;
+  warnings: string[];
   transcript: string;
   reasons: string[];
 }> {
@@ -1514,15 +1661,16 @@ export async function parseVoiceExpense(
       const prompt = `Parse this spoken financial expense or income voice transcript (PII redacted): "${sanitizedTranscript}"
 Extract the structured data in strictly valid JSON format:
 {
-  "amount": 0.00 (positive number),
+  "amount": 0.00 (positive number, or 0 if no monetary amount was spoken — NEVER invent an amount),
+  "detectedCurrency": "USD, INR, EUR, GBP, or null if unstated",
   "category": "One of: Food, Groceries, Transport, Shopping, Entertainment, Bills, Utilities, Healthcare, Education, Travel, Subscriptions, Rent, Salary, Freelance, Other",
   "subcategory": "Specific subcategory",
   "merchant": "Identified store/merchant or generic description",
   "type": "EXPENSE or INCOME",
   "date": "YYYY-MM-DD (assume today if not specified)",
-  "paymentMethod": "One of: Credit Card, Debit Card, UPI / Instant Transfer, Cash, Net Banking",
+  "paymentMethod": "One of: Credit Card, Debit Card, UPI / Instant Transfer, Cash, Net Banking, Bank Transfer",
   "notes": "Spoken description",
-  "confidence": 95,
+  "confidence": 90 (integer 10..98; below 60 if noisy or missing amount),
   "reasons": ["Reason 1", "Reason 2"]
 }
 Return ONLY valid JSON.`;
@@ -1537,16 +1685,41 @@ Return ONLY valid JSON.`;
       });
 
       const parsed = JSON.parse(response.text?.trim() || '{}');
+      const parsedAmount = Math.max(0, Number(parsed.amount) || 0);
+      const warnings: string[] = [];
+      if (parsedAmount <= 0) {
+        warnings.push(
+          'No monetary amount was detected. Enter the exact amount manually before saving.'
+        );
+      }
+      const conf = Math.min(
+        98,
+        Math.max(
+          10,
+          parsedAmount <= 0
+            ? Math.min(35, Number(parsed.confidence) || 30)
+            : Number(parsed.confidence) || 88
+        )
+      );
+      const isLowConfidence = parsedAmount <= 0 || conf < 70;
+
       return {
-        amount: Number(parsed.amount) || 0,
+        amount: Math.round(parsedAmount * 100) / 100,
+        detectedCurrency: parsed.detectedCurrency || undefined,
         category: (parsed.category as TransactionCategory) || 'Other',
         subcategory: parsed.subcategory || 'General',
         merchant: parsed.merchant || 'Spoken Expense',
-        type: parsed.type || 'EXPENSE',
-        date: parsed.date || new Date().toISOString().split('T')[0],
+        type: parsed.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+        date:
+          typeof parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date)
+            ? parsed.date
+            : new Date().toISOString().split('T')[0],
         paymentMethod: parsed.paymentMethod || 'UPI / Instant Transfer',
         notes: parsed.notes || transcript,
-        confidence: Number(parsed.confidence) || 95,
+        confidence: conf,
+        isLowConfidence,
+        needsReview: isLowConfidence,
+        warnings,
         transcript,
         reasons: Array.isArray(parsed.reasons)
           ? parsed.reasons
@@ -1557,58 +1730,117 @@ Return ONLY valid JSON.`;
     }
   }
 
-  const lower = transcript.toLowerCase();
+  const trimmed = (transcript || '').trim();
+  const lower = trimmed.toLowerCase();
+  const warnings: string[] = [];
+
   let type: 'INCOME' | 'EXPENSE' = 'EXPENSE';
   if (
     lower.includes('received') ||
     lower.includes('income') ||
     lower.includes('salary') ||
     lower.includes('got paid') ||
-    lower.includes('earned')
+    lower.includes('earned') ||
+    lower.includes('freelance payment') ||
+    lower.includes('refund')
   ) {
     type = 'INCOME';
   }
 
+  let detectedCurrency: string | undefined;
+  if (/(?:₹|\brupees?\b|\binr\b|\brs\.?\b)/i.test(lower)) detectedCurrency = 'INR';
+  else if (/(?:\$|\bdollars?\b|\bbucks\b|\busd\b)/i.test(lower)) detectedCurrency = 'USD';
+  else if (/(?:€|\beuros?\b|\beur\b)/i.test(lower)) detectedCurrency = 'EUR';
+  else if (/(?:£|\bpounds?\b|\bgbp\b)/i.test(lower)) detectedCurrency = 'GBP';
+
   let amount = 0;
-  const numMatches = lower.match(
-    /(?:₹|rs\.?|inr|\$|usd|€|£)?\s*([0-9]+(?:[.,][0-9]{1,2})?)\s*(?:rupees|bucks|dollars|euros)?/i
+  const moneyMatch = trimmed.match(
+    /(?:₹|rs\.?|inr|\$|usd|€|eur|£|gbp)?\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(?:rupees?|bucks|dollars?|euros?|pounds?|inr|usd|eur|gbp)?/i
   );
-  if (numMatches && numMatches[1]) {
-    amount = parseFloat(numMatches[1].replace(',', ''));
-  } else {
-    const rawDigits = lower.match(/\b\d+\b/);
-    if (rawDigits) amount = parseInt(rawDigits[0], 10);
+  if (moneyMatch && moneyMatch[1]) {
+    const parsedNum = parseFloat(moneyMatch[1].replace(/,/g, ''));
+    if (Number.isFinite(parsedNum) && parsedNum > 0) {
+      amount = Math.round(parsedNum * 100) / 100;
+    }
   }
 
-  let merchant = 'Spoken Entry';
-  const atMatch = lower.match(
-    /(?:at|for|to|from)\s+([a-zA-Z0-9\s&'-]+?)(?:\s+(?:for|via|with|on|using|rupees|dollars|yesterday|today)|$)/i
+  let dateObj = new Date();
+  if (/\byesterday\b/i.test(lower)) {
+    dateObj = new Date(Date.now() - 86400000);
+  }
+  const isoDate = dateObj.toISOString().split('T')[0];
+
+  let merchant = '';
+  const atMatch = trimmed.match(
+    /(?:at|for|to|from)\s+([a-zA-Z0-9\s&'-]+?)(?:\s+(?:for|via|with|on|in|using|rupees?|dollars?|bucks|euros?|pounds?|yesterday|today|\d)|$)/i
   );
   if (atMatch && atMatch[1]) {
-    merchant = atMatch[1].trim();
+    const cleanedMerchant = atMatch[1].trim();
+    if (cleanedMerchant.length >= 2 && !/^(my|the|a|an|some)$/i.test(cleanedMerchant)) {
+      merchant = cleanedMerchant;
+    }
   }
 
-  const prediction = predictTransactionCategory(transcript + ' ' + merchant, amount, type);
+  const merchantFound = Boolean(merchant);
+  const displayMerchant = merchantFound
+    ? merchant.charAt(0).toUpperCase() + merchant.slice(1)
+    : 'Spoken Entry';
+
+  const prediction = predictTransactionCategory(`${trimmed} ${displayMerchant}`, amount, type);
 
   let paymentMethod = 'UPI / Instant Transfer';
   if (lower.includes('credit card') || lower.includes('credit')) paymentMethod = 'Credit Card';
-  else if (lower.includes('debit') || lower.includes('card')) paymentMethod = 'Debit Card';
+  else if (lower.includes('debit card') || lower.includes('debit')) paymentMethod = 'Debit Card';
   else if (lower.includes('cash')) paymentMethod = 'Cash';
-  else if (lower.includes('net banking') || lower.includes('bank transfer'))
+  else if (lower.includes('net banking') || lower.includes('netbanking'))
     paymentMethod = 'Net Banking';
+  else if (lower.includes('bank transfer') || lower.includes('wire') || lower.includes('ach'))
+    paymentMethod = 'Bank Transfer';
+  else if (lower.includes('upi')) paymentMethod = 'UPI / Instant Transfer';
+
+  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+  const noisyTranscript =
+    wordCount < 2 || /^(um+|uh+|ah+|hmm+|test|testing|hello|noise|static|\W)+$/i.test(trimmed);
+
+  let confidence = 25;
+  if (amount > 0) confidence += 40;
+  else
+    warnings.push(
+      'No monetary amount was detected in the transcript. Enter the exact amount manually.'
+    );
+
+  if (merchantFound) confidence += 20;
+  else
+    warnings.push('Merchant or description could not be clearly isolated. Verify before saving.');
+
+  if (prediction.confidence >= 70) confidence += 10;
+  if (noisyTranscript) {
+    confidence = Math.min(confidence, 30);
+    warnings.push('Input appears noisy or incomplete. Manual verification is required.');
+  }
+
+  confidence = Math.min(95, Math.max(15, confidence));
+  const isLowConfidence = amount <= 0 || confidence < 70 || noisyTranscript;
 
   return {
-    amount: amount || 250,
+    amount,
+    detectedCurrency,
     category: prediction.predictedCategory,
     subcategory: prediction.subcategory,
-    merchant: merchant.charAt(0).toUpperCase() + merchant.slice(1),
+    merchant: displayMerchant,
     type,
-    date: new Date().toISOString().split('T')[0],
+    date: isoDate,
     paymentMethod,
-    notes: `Voice Entry: "${transcript}"`,
-    confidence: prediction.confidence,
-    transcript,
-    reasons: prediction.reasons,
+    notes: `Voice Entry: "${trimmed}"`,
+    confidence,
+    isLowConfidence,
+    needsReview: isLowConfidence,
+    warnings,
+    transcript: trimmed,
+    reasons: [
+      ...prediction.reasons,
+      ...(amount > 0 ? [`Detected monetary value ${amount}`] : ['No monetary value detected']),
+    ],
   };
 }
 
