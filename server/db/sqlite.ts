@@ -28,6 +28,9 @@ import {
   Bill,
   Subscription,
   Loan,
+  LoanType,
+  LoanRateType,
+  LoanStatus,
   ReceiptRecord,
   NotificationItem,
   AuditEvent,
@@ -324,14 +327,19 @@ export class SqliteAdapter implements IDatabaseAdapter {
         user_id TEXT NOT NULL,
         name TEXT NOT NULL,
         lender TEXT NOT NULL,
+        loan_type TEXT NOT NULL DEFAULT 'PERSONAL_LOAN',
+        rate_type TEXT NOT NULL DEFAULT 'FIXED',
         principal REAL NOT NULL,
         outstanding_balance REAL NOT NULL,
         interest_rate REAL NOT NULL,
         emi_amount REAL NOT NULL,
         due_date TEXT NOT NULL,
+        start_date TEXT,
+        maturity_date TEXT,
         tenure_months INTEGER NOT NULL,
         remaining_tenure_months INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'ACTIVE',
+        notes TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -595,6 +603,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
       `ALTER TABLE subscriptions ADD COLUMN anchor_day INTEGER;`,
       `ALTER TABLE subscriptions ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';`,
       `ALTER TABLE subscriptions ADD COLUMN reminder_days_before INTEGER NOT NULL DEFAULT 3;`,
+      `ALTER TABLE loans ADD COLUMN loan_type TEXT NOT NULL DEFAULT 'PERSONAL_LOAN';`,
+      `ALTER TABLE loans ADD COLUMN rate_type TEXT NOT NULL DEFAULT 'FIXED';`,
+      `ALTER TABLE loans ADD COLUMN start_date TEXT;`,
+      `ALTER TABLE loans ADD COLUMN maturity_date TEXT;`,
+      `ALTER TABLE loans ADD COLUMN notes TEXT;`,
     ];
     for (const stmt of alterStatements) {
       try {
@@ -1185,32 +1198,52 @@ export class SqliteAdapter implements IDatabaseAdapter {
     }));
   }
 
+  private mapLoanRow(r: any): Loan {
+    const defaultStart = r.created_at
+      ? String(r.created_at).split('T')[0]
+      : new Date().toISOString().split('T')[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      loanName: r.name,
+      lender: r.lender,
+      loanType: (r.loan_type || 'PERSONAL_LOAN') as LoanType,
+      rateType: (r.rate_type === 'VARIABLE' ? 'VARIABLE' : 'FIXED') as LoanRateType,
+      principal: Number(r.principal),
+      outstandingBalance: Number(r.outstanding_balance),
+      interestRate: Number(r.interest_rate),
+      emi: Number(r.emi_amount),
+      dueDate: r.due_date,
+      startDate: r.start_date || defaultStart,
+      maturityDate:
+        r.maturity_date || new Date(Date.now() + 5 * 365 * 86400000).toISOString().split('T')[0],
+      tenureMonths: Number(r.tenure_months || 60),
+      remainingMonths:
+        r.remaining_tenure_months !== undefined && r.remaining_tenure_months !== null
+          ? Number(r.remaining_tenure_months)
+          : Number(r.tenure_months || 60),
+      status: r.status as LoanStatus,
+      notes: r.notes || undefined,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
   public async getLoanForUser(loanId: string, userId: string): Promise<Loan | null> {
     const rows = await this.query(`SELECT * FROM loans WHERE id = ? AND user_id = ?`, [
       loanId,
       userId,
     ]);
     if (rows.length === 0) return null;
-    const r = rows[0];
-    return {
-      id: r.id,
-      userId: r.user_id,
-      loanName: r.name,
-      lender: r.lender,
-      loanType: 'PERSONAL_LOAN',
-      principal: Number(r.principal),
-      outstandingBalance: Number(r.outstanding_balance),
-      interestRate: Number(r.interest_rate),
-      emi: Number(r.emi_amount),
-      dueDate: r.due_date,
-      startDate: new Date().toISOString().split('T')[0],
-      maturityDate: new Date().toISOString().split('T')[0],
-      tenureMonths: Number(r.tenure_months || 60),
-      remainingMonths: Number(r.remaining_tenure_months || 48),
-      status: r.status,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    };
+    return this.mapLoanRow(rows[0]);
+  }
+
+  public async getLoansForUser(userId: string): Promise<Loan[]> {
+    const rows = await this.query(
+      `SELECT * FROM loans WHERE user_id = ? ORDER BY created_at DESC;`,
+      [userId]
+    );
+    return rows.map((r) => this.mapLoanRow(r));
   }
 
   public async getSubscriptionForUser(
@@ -1626,21 +1659,26 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async saveLoan(l: Loan): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO loans (id, user_id, name, lender, principal, outstanding_balance, interest_rate, emi_amount, due_date, tenure_months, remaining_tenure_months, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO loans (id, user_id, name, lender, loan_type, rate_type, principal, outstanding_balance, interest_rate, emi_amount, due_date, start_date, maturity_date, tenure_months, remaining_tenure_months, status, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         l.id,
         l.userId,
         l.loanName,
         l.lender,
+        l.loanType || 'PERSONAL_LOAN',
+        l.rateType === 'VARIABLE' ? 'VARIABLE' : 'FIXED',
         l.principal,
         l.outstandingBalance,
         l.interestRate,
         l.emi,
         l.dueDate,
+        l.startDate || null,
+        l.maturityDate || null,
         l.tenureMonths || 60,
-        l.remainingMonths || 48,
+        l.remainingMonths ?? l.tenureMonths ?? 60,
         l.status,
+        l.notes || null,
         l.createdAt,
         l.updatedAt,
       ]
@@ -2605,6 +2643,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
   public async payLoanEmiAtomic(data: {
     loan: Loan;
     paymentAmount?: number;
+    principalReduction?: number;
     transaction: Transaction;
     account: FinancialAccount;
     newBalance?: number;
@@ -2615,22 +2654,40 @@ export class SqliteAdapter implements IDatabaseAdapter {
     updatedBalance?: number;
     updatedAvailableBalance?: number;
     updatedOutstandingBalance?: number;
+    updatedRemainingMonths?: number;
+    updatedStatus?: LoanStatus;
   }> {
     return this.withTransaction(async (tx) => {
       const existingLoan = await tx.getLoanForUser(data.loan.id, data.loan.userId);
       if (!existingLoan) throw new Error('LOAN_NOT_FOUND');
+      const currentStatus = String(existingLoan.status || 'ACTIVE').toUpperCase();
+      const currentOutstanding = roundMoney(existingLoan.outstandingBalance, 'Outstanding balance');
+      if (currentStatus === 'CLOSED' || currentStatus === 'PAID_OFF' || currentOutstanding <= 0) {
+        throw new Error('LOAN_ALREADY_CLOSED');
+      }
+
       const acc = await tx.getAccountForUser(data.account.id, data.loan.userId);
       if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+      if (String(acc.status || 'ACTIVE').toUpperCase() === 'CLOSED') {
+        throw new Error('ACCOUNT_ARCHIVED');
+      }
 
       const t = data.transaction;
-      const payment = roundMoney(data.paymentAmount ?? t.amount);
+      const payment = roundMoney(data.paymentAmount ?? t.amount, 'Loan payment amount');
+      const principalReduction =
+        data.principalReduction !== undefined
+          ? roundMoney(data.principalReduction, 'Principal reduction')
+          : payment;
+      if (principalReduction > currentOutstanding) {
+        throw new Error('OVERPAYMENT_EXCEEDS_BALANCE');
+      }
+
       t.amount = payment;
-      const updatedOutstandingBalance = Math.max(
-        0,
-        subtractMoney(existingLoan.outstandingBalance, payment)
-      );
-      const nextStatus = updatedOutstandingBalance === 0 ? 'CLOSED' : existingLoan.status;
-      const nextRemaining = Math.max(0, (existingLoan.remainingMonths || 1) - 1);
+      const updatedOutstandingBalance = subtractMoney(currentOutstanding, principalReduction);
+      const nextStatus: LoanStatus =
+        updatedOutstandingBalance === 0 ? 'CLOSED' : (existingLoan.status as LoanStatus);
+      const nextRemaining =
+        updatedOutstandingBalance === 0 ? 0 : Math.max(0, (existingLoan.remainingMonths ?? 1) - 1);
       const updatedBalance = subtractMoney(acc.currentBalance, payment);
       const updatedAvailableBalance =
         acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
@@ -2709,7 +2766,14 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.saveBlockchainRecord(data.ledgerRecord);
       }
 
-      return { success: true, updatedBalance, updatedAvailableBalance, updatedOutstandingBalance };
+      return {
+        success: true,
+        updatedBalance,
+        updatedAvailableBalance,
+        updatedOutstandingBalance,
+        updatedRemainingMonths: nextRemaining,
+        updatedStatus: nextStatus,
+      };
     });
   }
 
@@ -3777,21 +3841,26 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
         for (const [, loan] of dbInstance.loans || []) {
           sqliteDb.run(
-            `INSERT OR REPLACE INTO loans (id, user_id, name, lender, principal, outstanding_balance, interest_rate, emi_amount, due_date, tenure_months, remaining_tenure_months, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+            `INSERT OR REPLACE INTO loans (id, user_id, name, lender, loan_type, rate_type, principal, outstanding_balance, interest_rate, emi_amount, due_date, start_date, maturity_date, tenure_months, remaining_tenure_months, status, notes, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
             cleanRow([
               loan.id,
               loan.userId,
               loan.loanName,
               loan.lender,
+              loan.loanType || 'PERSONAL_LOAN',
+              loan.rateType === 'VARIABLE' ? 'VARIABLE' : 'FIXED',
               loan.principal,
               loan.outstandingBalance,
               loan.interestRate,
               loan.emi,
               loan.dueDate,
+              loan.startDate || null,
+              loan.maturityDate || null,
               loan.tenureMonths || 60,
-              loan.remainingMonths || 48,
+              loan.remainingMonths ?? loan.tenureMonths ?? 60,
               loan.status,
+              loan.notes || null,
               loan.createdAt,
               loan.updatedAt,
             ])
@@ -4105,25 +4174,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
       const loanRows = await this.query(`SELECT * FROM loans WHERE user_id = ?;`, [userId]);
       for (const row of loanRows) {
-        dbInstance.loans.set(row.id, {
-          id: row.id,
-          userId: row.user_id,
-          loanName: row.name,
-          lender: row.lender,
-          loanType: 'PERSONAL_LOAN',
-          principal: Number(row.principal),
-          outstandingBalance: Number(row.outstanding_balance),
-          interestRate: Number(row.interest_rate),
-          emi: Number(row.emi_amount),
-          dueDate: row.due_date,
-          startDate: new Date().toISOString().split('T')[0],
-          maturityDate: new Date().toISOString().split('T')[0],
-          tenureMonths: Number(row.tenure_months || 60),
-          remainingMonths: Number(row.remaining_tenure_months || 48),
-          status: row.status,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.loans.set(row.id, this.mapLoanRow(row));
       }
 
       const rcptRows = await this.query(`SELECT * FROM receipts WHERE user_id = ?;`, [userId]);
@@ -4391,25 +4442,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       const loanStmt = this.db.prepare('SELECT * FROM loans');
       while (loanStmt.step()) {
         const row = loanStmt.getAsObject() as any;
-        dbInstance.loans.set(row.id, {
-          id: row.id,
-          userId: row.user_id,
-          loanName: row.name,
-          lender: row.lender,
-          loanType: 'PERSONAL_LOAN',
-          principal: Number(row.principal),
-          outstandingBalance: Number(row.outstanding_balance),
-          interestRate: Number(row.interest_rate),
-          emi: Number(row.emi_amount),
-          dueDate: row.due_date,
-          startDate: new Date().toISOString().split('T')[0],
-          maturityDate: new Date().toISOString().split('T')[0],
-          tenureMonths: Number(row.tenure_months || 60),
-          remainingMonths: Number(row.remaining_tenure_months || 48),
-          status: row.status,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.loans.set(row.id, this.mapLoanRow(row));
       }
       loanStmt.free();
 

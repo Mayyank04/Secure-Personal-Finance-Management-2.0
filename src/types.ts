@@ -207,8 +207,16 @@ export interface RecurringOccurrence {
 }
 
 export type LoanType =
-  'PERSONAL_LOAN' | 'EDUCATION_LOAN' | 'HOME_LOAN' | 'VEHICLE_LOAN' | 'CREDIT_CARD' | 'OTHER';
-export type LoanStatus = 'ACTIVE' | 'CLOSED' | 'DEFAULTED';
+  | 'PERSONAL_LOAN'
+  | 'EDUCATION_LOAN'
+  | 'HOME_LOAN'
+  | 'VEHICLE_LOAN'
+  | 'CREDIT_CARD'
+  | 'CREDIT_CARD_DEBT'
+  | 'OTHER'
+  | 'OTHER_DEBT';
+export type LoanRateType = 'FIXED' | 'VARIABLE';
+export type LoanStatus = 'ACTIVE' | 'PAID_OFF' | 'CLOSED' | 'DEFAULTED';
 
 export interface Loan {
   id: string;
@@ -216,6 +224,7 @@ export interface Loan {
   lender: string;
   loanName: string;
   loanType: LoanType;
+  rateType?: LoanRateType;
   principal: number;
   outstandingBalance: number;
   interestRate: number;
@@ -223,10 +232,54 @@ export interface Loan {
   dueDate: string;
   startDate: string;
   maturityDate: string;
+  tenureMonths?: number;
+  remainingMonths?: number;
   status: LoanStatus;
   notes?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AmortizationInstallment {
+  installmentNumber: number;
+  dueDate: string;
+  openingBalance: number;
+  payment: number;
+  principal: number;
+  interest: number;
+  closingBalance: number;
+  isFinalAdjustment: boolean;
+}
+
+export interface LoanAmortizationSchedule {
+  loanId?: string;
+  rateType: LoanRateType;
+  annualInterestRate: number;
+  monthlyEmi: number;
+  installmentCount: number;
+  totalPrincipal: number;
+  totalInterest: number;
+  totalPayable: number;
+  estimatedPayoffDate: string | null;
+  roundingPolicy: string;
+  rateAssumptionNote: string;
+  lenderDisclaimer: string;
+  schedule: AmortizationInstallment[];
+}
+
+export interface LoanPrepaymentScenario {
+  rateType: LoanRateType;
+  extraLumpSum: number;
+  extraMonthlyPayment: number;
+  baselineMonths: number;
+  baselineTotalInterest: number;
+  acceleratedMonths: number;
+  acceleratedTotalInterest: number;
+  monthsSaved: number;
+  interestSaved: number;
+  acceleratedPayoffDate: string | null;
+  rateAssumptionNote: string;
+  lenderDisclaimer: string;
 }
 
 export interface ReceiptItem {

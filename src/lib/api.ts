@@ -1348,14 +1348,48 @@ class ApiClient {
         totalMonthlyEmi: number;
         weightedInterestRate: number;
         activeLoansCount: number;
-        debtToIncomeRatio: number;
+        closedLoansCount?: number;
+        debtToIncomeRatio: number | null;
+        estimatedMonthlyIncome?: number | null;
+        lenderDisclaimer?: string;
+        roundingPolicy?: string;
       };
     }>('/api/loans');
   }
 
-  async createLoan(data: any) {
+  async getLoanAmortization(id: string, opts?: { extraLumpSum?: number; extraMonthly?: number }) {
+    const params = new URLSearchParams();
+    if (opts?.extraLumpSum && opts.extraLumpSum > 0) {
+      params.set('extraLumpSum', String(opts.extraLumpSum));
+    }
+    if (opts?.extraMonthly && opts.extraMonthly > 0) {
+      params.set('extraMonthly', String(opts.extraMonthly));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return this.request<{
+      loan: any;
+      amortization: any;
+    }>(`/api/loans/${id}/amortization${qs}`);
+  }
+
+  async simulateLoanPrepayment(
+    id: string,
+    data: { extraLumpSum?: number; extraMonthlyPayment?: number }
+  ) {
+    return this.request<{
+      loan: any;
+      simulation: any;
+      acceleratedSchedule: any;
+    }>(`/api/loans/${id}/prepayment-preview`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async createLoan(data: any, idempotencyKey?: string) {
     return this.request<{ message: string; loan: any }>('/api/loans', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   }
@@ -1369,15 +1403,34 @@ class ApiClient {
 
   async recordLoanPayment(
     id: string,
-    data: { paymentAmount?: number; accountId?: string; paymentMethod?: string; notes?: string }
+    data: {
+      paymentAmount?: number;
+      accountId?: string;
+      paymentMethod?: string;
+      paymentMode?: 'PRINCIPAL_REDUCTION' | 'AMORTIZED_INSTALLMENT';
+      notes?: string;
+    },
+    idempotencyKey?: string
   ) {
-    return this.request<{ message: string; loan: any; transaction: any }>(
-      `/api/loans/${id}/payment`,
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }
-    );
+    return this.request<{
+      message: string;
+      loan: any;
+      transaction?: any;
+      allocation?: {
+        paymentAmount: number;
+        interestComponent: number;
+        principalComponent: number;
+        newOutstandingBalance: number;
+        paymentMode: 'PRINCIPAL_REDUCTION' | 'AMORTIZED_INSTALLMENT';
+        isPartialPayment: boolean;
+        isFullPayoff: boolean;
+      };
+      updatedAccountBalance?: number;
+    }>(`/api/loans/${id}/payment`, {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(data),
+    });
   }
 
   async deleteLoan(id: string) {

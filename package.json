@@ -1,7 +1,7 @@
 {
   "name": "cipherledger-ai",
   "private": true,
-  "version": "3.0.0-phase12",
+  "version": "3.0.0-phase13",
   "type": "module",
   "engines": {
     "node": ">=20.0.0",
@@ -29,6 +29,7 @@
     "test:transactions": "vitest run tests/integration/transactions-atomic.test.ts",
     "test:planning": "vitest run tests/integration/budgets-goals-atomic.test.ts",
     "test:recurring": "vitest run tests/integration/recurring-durable.test.ts",
+    "test:loans": "vitest run tests/integration/loans-repayment.test.ts",
     "test:e2e": "playwright test",
     "db:migrate": "tsx server/db/runMigrations.ts",
     "db:backup": "tsx server/db/backupRestore.ts backup",

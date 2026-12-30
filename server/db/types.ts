@@ -12,6 +12,7 @@ import {
   Bill,
   Subscription,
   Loan,
+  LoanStatus,
   ReceiptRecord,
   NotificationItem,
   AuditEvent,
@@ -77,6 +78,7 @@ export interface IDatabaseAdapter {
   getGoalForUser(goalId: string, userId: string): Promise<SavingsGoal | null>;
   getGoalContributionsForUser(goalId: string, userId: string): Promise<GoalContributionRecord[]>;
   getLoanForUser(loanId: string, userId: string): Promise<Loan | null>;
+  getLoansForUser(userId: string): Promise<Loan[]>;
   getSubscriptionForUser(subscriptionId: string, userId: string): Promise<Subscription | null>;
   getRecurringOccurrencesForUser(userId: string): Promise<RecurringOccurrence[]>;
   upsertRecurringOccurrenceIdempotent(
@@ -240,6 +242,7 @@ export interface IDatabaseAdapter {
   payLoanEmiAtomic(data: {
     loan: Loan;
     paymentAmount?: number;
+    principalReduction?: number;
     transaction: Transaction;
     account: FinancialAccount;
     newBalance?: number;
@@ -250,6 +253,8 @@ export interface IDatabaseAdapter {
     updatedBalance?: number;
     updatedAvailableBalance?: number;
     updatedOutstandingBalance?: number;
+    updatedRemainingMonths?: number;
+    updatedStatus?: LoanStatus;
   }>;
 
   contributeGoalAtomic(data: {

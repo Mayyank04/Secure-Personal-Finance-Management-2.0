@@ -125,6 +125,18 @@ function createPool(connectionString: string): pg.Pool {
 export async function collectMonetarySums(client: pg.PoolClient): Promise<MonetaryTableSummary[]> {
   const summaries: MonetaryTableSummary[] = [];
   for (const spec of MONETARY_SUM_SPECS) {
+    const existsRes = await client.query(`SELECT to_regclass($1) AS rel;`, [
+      `public.${spec.table}`,
+    ]);
+    if (!existsRes.rows[0]?.rel) {
+      summaries.push({
+        table: spec.table,
+        column: spec.column,
+        rowCount: 0,
+        sumDecimal: '0.00',
+      });
+      continue;
+    }
     const res = await client.query(
       `SELECT COUNT(*)::int AS cnt, COALESCE(SUM(${spec.column}::numeric), 0)::numeric(18,2)::text AS total FROM ${spec.table};`
     );

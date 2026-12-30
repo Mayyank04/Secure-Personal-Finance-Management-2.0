@@ -28,6 +28,9 @@ import {
   Bill,
   Subscription,
   Loan,
+  LoanType,
+  LoanRateType,
+  LoanStatus,
   ReceiptRecord,
   NotificationItem,
   AuditEvent,
@@ -754,32 +757,52 @@ export class PostgresAdapter implements IDatabaseAdapter {
     }));
   }
 
+  private mapLoanRow(r: any): Loan {
+    const defaultStart = r.created_at
+      ? String(r.created_at).split('T')[0]
+      : new Date().toISOString().split('T')[0];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      loanName: r.name,
+      lender: r.lender,
+      loanType: (r.loan_type || 'PERSONAL_LOAN') as LoanType,
+      rateType: (r.rate_type === 'VARIABLE' ? 'VARIABLE' : 'FIXED') as LoanRateType,
+      principal: Number(r.principal),
+      outstandingBalance: Number(r.outstanding_balance),
+      interestRate: Number(r.interest_rate),
+      emi: Number(r.emi_amount),
+      dueDate: r.due_date,
+      startDate: r.start_date || defaultStart,
+      maturityDate:
+        r.maturity_date || new Date(Date.now() + 5 * 365 * 86400000).toISOString().split('T')[0],
+      tenureMonths: Number(r.tenure_months || 60),
+      remainingMonths:
+        r.remaining_tenure_months !== undefined && r.remaining_tenure_months !== null
+          ? Number(r.remaining_tenure_months)
+          : Number(r.tenure_months || 60),
+      status: r.status as LoanStatus,
+      notes: r.notes || undefined,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
   public async getLoanForUser(loanId: string, userId: string): Promise<Loan | null> {
     const rows = await this.query(`SELECT * FROM loans WHERE id = $1 AND user_id = $2`, [
       loanId,
       userId,
     ]);
     if (rows.length === 0) return null;
-    const r = rows[0];
-    return {
-      id: r.id,
-      userId: r.user_id,
-      loanName: r.name,
-      lender: r.lender,
-      loanType: 'PERSONAL_LOAN',
-      principal: Number(r.principal),
-      outstandingBalance: Number(r.outstanding_balance),
-      interestRate: Number(r.interest_rate),
-      emi: Number(r.emi_amount),
-      dueDate: r.due_date,
-      startDate: new Date().toISOString().split('T')[0],
-      maturityDate: new Date().toISOString().split('T')[0],
-      tenureMonths: Number(r.tenure_months || 60),
-      remainingMonths: Number(r.remaining_tenure_months || 48),
-      status: r.status,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    };
+    return this.mapLoanRow(rows[0]);
+  }
+
+  public async getLoansForUser(userId: string): Promise<Loan[]> {
+    const rows = await this.query(
+      `SELECT * FROM loans WHERE user_id = $1 ORDER BY created_at DESC;`,
+      [userId]
+    );
+    return rows.map((r) => this.mapLoanRow(r));
   }
 
   public async getSubscriptionForUser(
@@ -1237,26 +1260,33 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
   public async saveLoan(l: Loan): Promise<void> {
     await this.execute(
-      `INSERT INTO loans (id, user_id, name, lender, principal, outstanding_balance, interest_rate, emi_amount, due_date, tenure_months, remaining_tenure_months, status, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+      `INSERT INTO loans (id, user_id, name, lender, loan_type, rate_type, principal, outstanding_balance, interest_rate, emi_amount, due_date, start_date, maturity_date, tenure_months, remaining_tenure_months, status, notes, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
        ON CONFLICT (id) DO UPDATE SET
-         name = EXCLUDED.name, lender = EXCLUDED.lender, principal = EXCLUDED.principal,
-         outstanding_balance = EXCLUDED.outstanding_balance, interest_rate = EXCLUDED.interest_rate,
-         emi_amount = EXCLUDED.emi_amount, due_date = EXCLUDED.due_date, tenure_months = EXCLUDED.tenure_months,
-         remaining_tenure_months = EXCLUDED.remaining_tenure_months, status = EXCLUDED.status, updated_at = EXCLUDED.updated_at;`,
+         name = EXCLUDED.name, lender = EXCLUDED.lender, loan_type = EXCLUDED.loan_type, rate_type = EXCLUDED.rate_type,
+         principal = EXCLUDED.principal, outstanding_balance = EXCLUDED.outstanding_balance, interest_rate = EXCLUDED.interest_rate,
+         emi_amount = EXCLUDED.emi_amount, due_date = EXCLUDED.due_date, start_date = EXCLUDED.start_date,
+         maturity_date = EXCLUDED.maturity_date, tenure_months = EXCLUDED.tenure_months,
+         remaining_tenure_months = EXCLUDED.remaining_tenure_months, status = EXCLUDED.status,
+         notes = EXCLUDED.notes, updated_at = EXCLUDED.updated_at;`,
       [
         l.id,
         l.userId,
         l.loanName,
         l.lender,
-        l.principal,
-        l.outstandingBalance,
+        l.loanType || 'PERSONAL_LOAN',
+        l.rateType === 'VARIABLE' ? 'VARIABLE' : 'FIXED',
+        formatMoneyDecimal(l.principal),
+        formatMoneyDecimal(l.outstandingBalance),
         l.interestRate,
-        l.emi,
+        formatMoneyDecimal(l.emi),
         l.dueDate,
+        l.startDate || null,
+        l.maturityDate || null,
         l.tenureMonths || 60,
-        l.remainingMonths || 48,
+        l.remainingMonths ?? l.tenureMonths ?? 60,
         l.status,
+        l.notes || null,
         l.createdAt,
         l.updatedAt,
       ]
@@ -2411,6 +2441,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
   public async payLoanEmiAtomic(data: {
     loan: Loan;
     paymentAmount?: number;
+    principalReduction?: number;
     transaction: Transaction;
     account: FinancialAccount;
     newBalance?: number;
@@ -2421,6 +2452,8 @@ export class PostgresAdapter implements IDatabaseAdapter {
     updatedBalance?: number;
     updatedAvailableBalance?: number;
     updatedOutstandingBalance?: number;
+    updatedRemainingMonths?: number;
+    updatedStatus?: LoanStatus;
   }> {
     return this.withTransaction(async (tx) => {
       const loanRows = await tx.query(
@@ -2431,24 +2464,46 @@ export class PostgresAdapter implements IDatabaseAdapter {
         throw new Error('LOAN_NOT_FOUND');
       }
 
+      const currentStatus = String(loanRows[0].status || 'ACTIVE').toUpperCase();
+      const currentOutstanding = roundMoney(
+        Number(loanRows[0].outstanding_balance),
+        'Outstanding balance'
+      );
+      if (currentStatus === 'CLOSED' || currentStatus === 'PAID_OFF' || currentOutstanding <= 0) {
+        throw new Error('LOAN_ALREADY_CLOSED');
+      }
+
       const accRows = await tx.query(
-        `SELECT current_balance, account_type, credit_limit FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+        `SELECT current_balance, account_type, credit_limit, status FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
         [data.account.id, data.loan.userId]
       );
       if (accRows.length === 0) {
         throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
       }
+      if (String(accRows[0].status || 'ACTIVE').toUpperCase() === 'CLOSED') {
+        throw new Error('ACCOUNT_ARCHIVED');
+      }
 
       const t = data.transaction;
       const payment = roundMoney(data.paymentAmount ?? t.amount, 'Loan payment amount');
+      const principalReduction =
+        data.principalReduction !== undefined
+          ? roundMoney(data.principalReduction, 'Principal reduction')
+          : payment;
+
+      if (principalReduction > currentOutstanding) {
+        throw new Error('OVERPAYMENT_EXCEEDS_BALANCE');
+      }
+
       t.amount = payment;
 
-      const updatedOutstandingBalance = Math.max(
-        0,
-        subtractMoney(Number(loanRows[0].outstanding_balance), payment)
-      );
-      const nextStatus = updatedOutstandingBalance === 0 ? 'CLOSED' : String(loanRows[0].status);
-      const nextRemainingMonths = Math.max(0, Number(loanRows[0].remaining_tenure_months || 1) - 1);
+      const updatedOutstandingBalance = subtractMoney(currentOutstanding, principalReduction);
+      const nextStatus: LoanStatus =
+        updatedOutstandingBalance === 0 ? 'CLOSED' : (currentStatus as LoanStatus);
+      const nextRemainingMonths =
+        updatedOutstandingBalance === 0
+          ? 0
+          : Math.max(0, Number(loanRows[0].remaining_tenure_months ?? 1) - 1);
 
       const updatedBalance = subtractMoney(Number(accRows[0].current_balance), payment);
       const updatedAvailableBalance = computeAvailableBalance(
@@ -2542,6 +2597,8 @@ export class PostgresAdapter implements IDatabaseAdapter {
         updatedBalance,
         updatedAvailableBalance,
         updatedOutstandingBalance,
+        updatedRemainingMonths: nextRemainingMonths,
+        updatedStatus: nextStatus,
       };
     });
   }
@@ -3742,26 +3799,33 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
       for (const [, loan] of dbInstance.loans || []) {
         await tx.execute(
-          `INSERT INTO loans (id, user_id, name, lender, principal, outstanding_balance, interest_rate, emi_amount, due_date, tenure_months, remaining_tenure_months, status, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          `INSERT INTO loans (id, user_id, name, lender, loan_type, rate_type, principal, outstanding_balance, interest_rate, emi_amount, due_date, start_date, maturity_date, tenure_months, remaining_tenure_months, status, notes, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
            ON CONFLICT (id) DO UPDATE SET
-             name = EXCLUDED.name, lender = EXCLUDED.lender, principal = EXCLUDED.principal,
-             outstanding_balance = EXCLUDED.outstanding_balance, interest_rate = EXCLUDED.interest_rate,
-             emi_amount = EXCLUDED.emi_amount, due_date = EXCLUDED.due_date, tenure_months = EXCLUDED.tenure_months,
-             remaining_tenure_months = EXCLUDED.remaining_tenure_months, status = EXCLUDED.status, updated_at = EXCLUDED.updated_at;`,
+             name = EXCLUDED.name, lender = EXCLUDED.lender, loan_type = EXCLUDED.loan_type, rate_type = EXCLUDED.rate_type,
+             principal = EXCLUDED.principal, outstanding_balance = EXCLUDED.outstanding_balance, interest_rate = EXCLUDED.interest_rate,
+             emi_amount = EXCLUDED.emi_amount, due_date = EXCLUDED.due_date, start_date = EXCLUDED.start_date,
+             maturity_date = EXCLUDED.maturity_date, tenure_months = EXCLUDED.tenure_months,
+             remaining_tenure_months = EXCLUDED.remaining_tenure_months, status = EXCLUDED.status,
+             notes = EXCLUDED.notes, updated_at = EXCLUDED.updated_at;`,
           [
             loan.id,
             loan.userId,
             loan.loanName,
             loan.lender,
-            loan.principal,
-            loan.outstandingBalance,
+            loan.loanType || 'PERSONAL_LOAN',
+            loan.rateType === 'VARIABLE' ? 'VARIABLE' : 'FIXED',
+            formatMoneyDecimal(loan.principal),
+            formatMoneyDecimal(loan.outstandingBalance),
             loan.interestRate,
-            loan.emi,
+            formatMoneyDecimal(loan.emi),
             loan.dueDate,
+            loan.startDate || null,
+            loan.maturityDate || null,
             loan.tenureMonths || 60,
-            loan.remainingMonths || 48,
+            loan.remainingMonths ?? loan.tenureMonths ?? 60,
             loan.status,
+            loan.notes || null,
             loan.createdAt,
             loan.updatedAt,
           ]
@@ -4056,25 +4120,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
       const loanRows = await this.query(`SELECT * FROM loans WHERE user_id = $1;`, [userId]);
       for (const row of loanRows) {
-        dbInstance.loans.set(row.id, {
-          id: row.id,
-          userId: row.user_id,
-          loanName: row.name,
-          lender: row.lender,
-          loanType: 'PERSONAL_LOAN',
-          principal: Number(row.principal),
-          outstandingBalance: Number(row.outstanding_balance),
-          interestRate: Number(row.interest_rate),
-          emi: Number(row.emi_amount),
-          dueDate: row.due_date,
-          startDate: new Date().toISOString().split('T')[0],
-          maturityDate: new Date().toISOString().split('T')[0],
-          tenureMonths: Number(row.tenure_months || 60),
-          remainingMonths: Number(row.remaining_tenure_months || 48),
-          status: row.status,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.loans.set(row.id, this.mapLoanRow(row));
       }
 
       const rcptRows = await this.query(`SELECT * FROM receipts WHERE user_id = $1;`, [userId]);
@@ -4323,25 +4369,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
       const loanRows = await this.query(`SELECT * FROM loans;`);
       for (const row of loanRows) {
-        dbInstance.loans.set(row.id, {
-          id: row.id,
-          userId: row.user_id,
-          loanName: row.name,
-          lender: row.lender,
-          loanType: 'PERSONAL_LOAN',
-          principal: Number(row.principal),
-          outstandingBalance: Number(row.outstanding_balance),
-          interestRate: Number(row.interest_rate),
-          emi: Number(row.emi_amount),
-          dueDate: row.due_date,
-          startDate: new Date().toISOString().split('T')[0],
-          maturityDate: new Date().toISOString().split('T')[0],
-          tenureMonths: Number(row.tenure_months || 60),
-          remainingMonths: Number(row.remaining_tenure_months || 48),
-          status: row.status,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.loans.set(row.id, this.mapLoanRow(row));
       }
 
       const rcptRows = await this.query(`SELECT * FROM receipts;`);

@@ -141,9 +141,12 @@ export type LoanType =
   | 'EDUCATION_LOAN'
   | 'HOME_LOAN'
   | 'VEHICLE_LOAN'
+  | 'CREDIT_CARD'
   | 'CREDIT_CARD_DEBT'
+  | 'OTHER'
   | 'OTHER_DEBT';
-export type LoanStatus = 'ACTIVE' | 'CLOSED' | 'DEFAULTED';
+export type LoanRateType = 'FIXED' | 'VARIABLE';
+export type LoanStatus = 'ACTIVE' | 'PAID_OFF' | 'CLOSED' | 'DEFAULTED';
 
 export interface Loan {
   id: string;
@@ -151,6 +154,7 @@ export interface Loan {
   lender: string;
   loanName: string;
   loanType: LoanType;
+  rateType?: LoanRateType;
   principal: number;
   outstandingBalance: number;
   interestRate: number;

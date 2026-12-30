@@ -7,7 +7,7 @@ export interface MigrationFile {
 }
 
 export const MIGRATION_ADVISORY_LOCK_KEY = 7248192043;
-export const LATEST_MIGRATION_VERSION = '012';
+export const LATEST_MIGRATION_VERSION = '013';
 
 export const EMBEDDED_MIGRATIONS: MigrationFile[] = [
   {
@@ -905,6 +905,32 @@ export const EMBEDDED_MIGRATIONS: MigrationFile[] = [
           OR current_setting('app.current_user_id', true) = ''
           OR user_id = current_setting('app.current_user_id', true)
         );
+    `,
+  },
+  {
+    version: '013',
+    name: '013_loans_amortization_and_rate_model',
+    sql: `
+      ALTER TABLE loans ADD COLUMN IF NOT EXISTS loan_type VARCHAR(32) NOT NULL DEFAULT 'PERSONAL_LOAN';
+      ALTER TABLE loans ADD COLUMN IF NOT EXISTS rate_type VARCHAR(16) NOT NULL DEFAULT 'FIXED';
+      ALTER TABLE loans ADD COLUMN IF NOT EXISTS start_date VARCHAR(32);
+      ALTER TABLE loans ADD COLUMN IF NOT EXISTS maturity_date VARCHAR(32);
+      ALTER TABLE loans ADD COLUMN IF NOT EXISTS notes TEXT;
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_loans_rate_type_valid') THEN
+          ALTER TABLE loans
+            ADD CONSTRAINT chk_loans_rate_type_valid
+            CHECK (rate_type IN ('FIXED', 'VARIABLE'));
+        END IF;
+
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_loans_interest_rate_bounds') THEN
+          ALTER TABLE loans
+            ADD CONSTRAINT chk_loans_interest_rate_bounds
+            CHECK (interest_rate >= 0 AND interest_rate <= 100);
+        END IF;
+      END $$;
     `,
   },
 ];
