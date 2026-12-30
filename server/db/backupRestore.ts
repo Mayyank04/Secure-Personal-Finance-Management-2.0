@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import pg from 'pg';
 import { runPostgresMigrations } from './migrations/index.js';
+import { buildPostgresSslConfig } from './tls.js';
 
 const { Pool } = pg;
 
@@ -117,15 +118,10 @@ const EXPECTED_RLS_TABLES = [
 ];
 
 function createPool(connectionString: string): pg.Pool {
-  const isLocalhost =
-    connectionString.includes('localhost') ||
-    connectionString.includes('127.0.0.1') ||
-    connectionString.includes('::1');
   const cleanUrl = connectionString.replace(/[?&]sslmode=[^&]+/g, '').replace(/\?$/, '');
-  const useSsl = connectionString.includes('sslmode=require') || !isLocalhost;
   return new Pool({
     connectionString: cleanUrl,
-    ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+    ssl: buildPostgresSslConfig(connectionString),
     max: 3,
     connectionTimeoutMillis: 10000,
   });

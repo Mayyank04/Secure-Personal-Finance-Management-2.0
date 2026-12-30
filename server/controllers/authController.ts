@@ -234,7 +234,9 @@ authController.post(
     try {
       const ip = req.ip || '127.0.0.1';
       const adapter = getDatabaseAdapter();
-      const rateCheck = await adapter.checkRateLimit(`register:${ip}`, 15, 60000);
+      const registerLimit =
+        process.env.NODE_ENV !== 'production' && process.env.IS_E2E_TEST === 'true' ? 60 : 15;
+      const rateCheck = await adapter.checkRateLimit(`register:${ip}`, registerLimit, 60000);
       if (!rateCheck.allowed) {
         return res.status(429).json({
           error: `Too many registration attempts. Please try again in ${rateCheck.retryAfterSeconds} seconds.`,

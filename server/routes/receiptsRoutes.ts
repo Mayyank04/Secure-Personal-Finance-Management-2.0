@@ -820,7 +820,7 @@ receiptsRouter.delete('/:id', async (req: Request, res: Response) => {
       await deletePrivateFileForUser(rcpt.privateFileId, userId);
     }
 
-    await adapter.deleteReceipt(req.params.id);
+    await adapter.deleteReceipt(req.params.id, userId);
     db.receipts.delete(req.params.id);
 
     db.recordAuditEvent({

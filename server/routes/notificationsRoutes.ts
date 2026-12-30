@@ -257,7 +257,7 @@ notificationsRouter.delete('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Notification not found.' });
     }
 
-    await adapter.deleteNotification(notifId);
+    await adapter.deleteNotification(notifId, userId);
     db.notifications.delete(notifId);
     setNoStore(res);
     return res.json({ message: 'Notification deleted successfully.' });

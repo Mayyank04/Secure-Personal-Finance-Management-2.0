@@ -126,7 +126,7 @@ const ProductWalkthrough = lazy(() =>
 );
 
 const ViewLoadingFallback: React.FC = () => (
-  <div className="space-y-6" aria-busy="true" aria-label="Loading view">
+  <div className="space-y-6" role="status" aria-busy="true" aria-label="Loading view">
     <MetricCardsGridSkeleton count={4} />
     <TableSkeleton rows={5} />
   </div>

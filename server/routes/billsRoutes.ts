@@ -805,7 +805,7 @@ billsRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
     }
 
     await adapter.cancelPlannedOccurrencesForSource(userId, 'BILL', billId);
-    await adapter.deleteBill(billId);
+    await adapter.deleteBill(billId, userId);
     db.bills.delete(billId);
 
     db.recordAuditEvent({

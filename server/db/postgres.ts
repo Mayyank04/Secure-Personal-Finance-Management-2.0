@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { IDatabaseAdapter, IdempotencyClaimResult, TransactionQueryFilters } from './types.js';
 import { runPostgresMigrations } from './migrations/index.js';
+import { buildPostgresSslConfig } from './tls.js';
 import { computeBlockMerkleRoot } from '../canonicalHash.js';
 import {
   addMoney,
@@ -101,11 +102,6 @@ export class PostgresAdapter implements IDatabaseAdapter {
       throw new Error('[PostgresAdapter] DATABASE_URL is not set.');
     }
 
-    const isLocalhost =
-      this.connectionString.includes('localhost') ||
-      this.connectionString.includes('127.0.0.1') ||
-      this.connectionString.includes('::1');
-
     let cleanConnectionString: string;
     try {
       const parsed = new URL(this.connectionString);
@@ -117,12 +113,10 @@ export class PostgresAdapter implements IDatabaseAdapter {
         .replace(/\?$/, '');
     }
 
-    const useSsl = this.connectionString.includes('sslmode=require') || !isLocalhost;
-
     const isVercel = Boolean(process.env.VERCEL);
     this.pool = new Pool({
       connectionString: cleanConnectionString,
-      ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+      ssl: buildPostgresSslConfig(this.connectionString),
       max: isVercel ? 3 : 15,
       idleTimeoutMillis: isVercel ? 10000 : 30000,
       connectionTimeoutMillis: 8000,
@@ -3092,8 +3086,12 @@ export class PostgresAdapter implements IDatabaseAdapter {
     });
   }
 
-  public async deleteTransaction(id: string): Promise<void> {
-    await this.execute(`DELETE FROM transactions WHERE id = $1;`, [id]);
+  public async deleteTransaction(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM transactions WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM transactions WHERE id = $1;`, [id]);
+    }
   }
 
   public async deleteSession(id: string): Promise<void> {
@@ -3707,40 +3705,74 @@ export class PostgresAdapter implements IDatabaseAdapter {
     });
   }
 
-  public async deleteAccount(id: string): Promise<void> {
+  public async deleteAccount(id: string, userId?: string): Promise<void> {
     await this.withTransaction(async (tx) => {
-      await tx.execute(`UPDATE bills SET account_id = NULL WHERE account_id = $1;`, [id]);
-      await tx.execute(`UPDATE subscriptions SET account_id = NULL WHERE account_id = $1;`, [id]);
-      await tx.execute(`DELETE FROM accounts WHERE id = $1;`, [id]);
+      if (userId) {
+        await tx.execute(`UPDATE bills SET account_id = NULL WHERE account_id = $1 AND user_id = $2;`, [id, userId]);
+        await tx.execute(`UPDATE subscriptions SET account_id = NULL WHERE account_id = $1 AND user_id = $2;`, [id, userId]);
+        await tx.execute(`DELETE FROM accounts WHERE id = $1 AND user_id = $2;`, [id, userId]);
+      } else {
+        await tx.execute(`UPDATE bills SET account_id = NULL WHERE account_id = $1;`, [id]);
+        await tx.execute(`UPDATE subscriptions SET account_id = NULL WHERE account_id = $1;`, [id]);
+        await tx.execute(`DELETE FROM accounts WHERE id = $1;`, [id]);
+      }
     });
   }
 
-  public async deleteBill(id: string): Promise<void> {
-    await this.execute(`DELETE FROM bills WHERE id = $1;`, [id]);
+  public async deleteBill(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM bills WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM bills WHERE id = $1;`, [id]);
+    }
   }
 
-  public async deleteSubscription(id: string): Promise<void> {
-    await this.execute(`DELETE FROM subscriptions WHERE id = $1;`, [id]);
+  public async deleteSubscription(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM subscriptions WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM subscriptions WHERE id = $1;`, [id]);
+    }
   }
 
-  public async deleteLoan(id: string): Promise<void> {
-    await this.execute(`DELETE FROM loans WHERE id = $1;`, [id]);
+  public async deleteLoan(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM loans WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM loans WHERE id = $1;`, [id]);
+    }
   }
 
-  public async deleteGoal(id: string): Promise<void> {
-    await this.execute(`DELETE FROM goals WHERE id = $1;`, [id]);
+  public async deleteGoal(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM goals WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM goals WHERE id = $1;`, [id]);
+    }
   }
 
-  public async deleteBudget(id: string): Promise<void> {
-    await this.execute(`DELETE FROM budgets WHERE id = $1;`, [id]);
+  public async deleteBudget(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM budgets WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM budgets WHERE id = $1;`, [id]);
+    }
   }
 
-  public async deleteReceipt(id: string): Promise<void> {
-    await this.execute(`DELETE FROM receipts WHERE id = $1;`, [id]);
+  public async deleteReceipt(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM receipts WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM receipts WHERE id = $1;`, [id]);
+    }
   }
 
-  public async deleteNotification(id: string): Promise<void> {
-    await this.execute(`DELETE FROM notifications WHERE id = $1;`, [id]);
+  public async deleteNotification(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM notifications WHERE id = $1 AND user_id = $2;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM notifications WHERE id = $1;`, [id]);
+    }
   }
 
   public async deleteUserAccountPermanently(

@@ -4,6 +4,7 @@ import { db } from '../db.js';
 import { getDatabaseAdapter } from '../db/index.js';
 import { blockchainAdapter } from '../blockchain.js';
 import { sendSuccess, sendError } from '../apiResponse.js';
+import { getEnvConfig } from '../config/env.js';
 import { containsRegulatedIdentityNumber } from '../services/piiRedaction.js';
 import {
   createExpiringDownloadToken,
@@ -483,6 +484,19 @@ kycRouter.post('/reset', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
     const adapter = getDatabaseAdapter();
+    const cfg = getEnvConfig();
+
+    if (cfg.isProduction && !cfg.demoMode) {
+      const requester = await adapter.getUserById(userId);
+      if (requester?.role !== 'ADMIN') {
+        return sendError(
+          res,
+          403,
+          'FORBIDDEN_IN_PRODUCTION',
+          'KYC reset is restricted to administrators or demonstration environments.'
+        );
+      }
+    }
 
     const existing = (await adapter.getKycRecordForUser(userId)) || db.getUserKyc(userId);
     if (existing?.privateFileId) {

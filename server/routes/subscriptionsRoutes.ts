@@ -775,7 +775,7 @@ subscriptionsRouter.delete('/:id', async (req: AuthenticatedRequest, res: Respon
     }
 
     await adapter.cancelPlannedOccurrencesForSource(userId, 'SUBSCRIPTION', subId);
-    await adapter.deleteSubscription(subId);
+    await adapter.deleteSubscription(subId, userId);
     db.subscriptions.delete(subId);
 
     db.recordAuditEvent({

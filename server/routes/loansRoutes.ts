@@ -816,7 +816,7 @@ loansRouter.delete('/:id', async (req: Request, res: Response) => {
       return sendError(res, 404, 'LOAN_NOT_FOUND', 'Loan record not found or inaccessible.');
     }
 
-    await adapter.deleteLoan(loanId);
+    await adapter.deleteLoan(loanId, userId);
     db.loans.delete(loanId);
 
     db.recordAuditEvent({

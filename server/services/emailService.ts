@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { getEnvConfig, type EmailProviderMode } from '../config/env.js';
 import { logger } from '../core/logger.js';
+import { assertSafeOutboundUrl } from '../core/ssrf.js';
 
 export type EmailTemplateType = 'EMAIL_VERIFICATION' | 'PASSWORD_RESET';
 
@@ -153,6 +154,7 @@ async function dispatchEmail(params: {
 
   if (provider === 'webhook' && cfg.emailWebhookUrl) {
     try {
+      const safeWebhookUrl = assertSafeOutboundUrl(cfg.emailWebhookUrl);
       const bodyStr = JSON.stringify({
         from: cfg.emailFrom,
         to: params.to,
@@ -171,7 +173,7 @@ async function dispatchEmail(params: {
           .update(bodyStr)
           .digest('hex');
       }
-      const response = await fetch(cfg.emailWebhookUrl, {
+      const response = await fetch(safeWebhookUrl.toString(), {
         method: 'POST',
         headers,
         body: bodyStr,

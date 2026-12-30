@@ -324,17 +324,17 @@ export interface IDatabaseAdapter {
   }): Promise<void>;
   releaseIdempotencyKey(userId: string, key: string): Promise<void>;
 
-  deleteTransaction(id: string): Promise<void>;
+  deleteTransaction(id: string, userId?: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
   deleteSessionByToken(token: string): Promise<void>;
-  deleteAccount(id: string): Promise<void>;
-  deleteBill(id: string): Promise<void>;
-  deleteSubscription(id: string): Promise<void>;
-  deleteLoan(id: string): Promise<void>;
-  deleteGoal(id: string): Promise<void>;
-  deleteBudget(id: string): Promise<void>;
-  deleteReceipt(id: string): Promise<void>;
-  deleteNotification(id: string): Promise<void>;
+  deleteAccount(id: string, userId?: string): Promise<void>;
+  deleteBill(id: string, userId?: string): Promise<void>;
+  deleteSubscription(id: string, userId?: string): Promise<void>;
+  deleteLoan(id: string, userId?: string): Promise<void>;
+  deleteGoal(id: string, userId?: string): Promise<void>;
+  deleteBudget(id: string, userId?: string): Promise<void>;
+  deleteReceipt(id: string, userId?: string): Promise<void>;
+  deleteNotification(id: string, userId?: string): Promise<void>;
   deleteUserAccountPermanently(
     userId: string
   ): Promise<{ success: boolean; deletedEntitiesCount: number }>;

@@ -325,7 +325,7 @@ goalsRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
       return sendError(res, 404, 'GOAL_NOT_FOUND', 'Savings goal not found or inaccessible.');
     }
 
-    await adapter.deleteGoal(goalId);
+    await adapter.deleteGoal(goalId, userId);
     db.goals.delete(goalId);
 
     db.recordAuditEvent({

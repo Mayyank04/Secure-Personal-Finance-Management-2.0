@@ -47,6 +47,7 @@ export default defineConfig({
     timeout: 30000,
     env: {
       NODE_ENV: 'development',
+      IS_E2E_TEST: 'true',
       SERVE_STATIC_CLIENT: 'true',
       PORT: String(E2E_PORT),
       DEMO_MODE: 'true',

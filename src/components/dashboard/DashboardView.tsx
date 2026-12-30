@@ -302,7 +302,12 @@ export const DashboardView: React.FC = () => {
 
   if (isLoading && !data) {
     return (
-      <div className="space-y-6 pb-8" aria-busy="true" aria-label="Loading financial dashboard">
+      <div
+        className="space-y-6 pb-8"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading financial dashboard"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-2">
             <div className="h-6 w-48 rounded-[var(--cl-radius-sm)] bg-[var(--cl-surface-2)] animate-pulse" />

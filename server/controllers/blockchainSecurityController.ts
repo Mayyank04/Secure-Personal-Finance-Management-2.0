@@ -10,11 +10,13 @@ import {
 } from '../blockchain.js';
 import { persistentSqlite, getDatabaseAdapter } from '../database.js';
 import { createRequestLogger } from '../core/logger.js';
+import { getEnvConfig } from '../config/env.js';
 import {
   verifyPassword,
   verifyTOTPWithStep,
   encryptAES256GCM,
   decryptAES256GCM,
+  getServerAuthorityKeys,
   signEd25519,
   verifyEd25519,
 } from '../security.js';
@@ -865,77 +867,114 @@ blockchainSecurityController.get(
   }
 );
 
+function resolveTenantBackupPassphrase(userId: string, provided?: unknown): string {
+  if (typeof provided === 'string' && provided.trim().length > 0) {
+    return provided.trim();
+  }
+  const cfg = getEnvConfig();
+  const rootMaterial =
+    process.env.BACKUP_ENCRYPTION_KEY?.trim() || cfg.dataEncryptionKey || cfg.sessionSecret;
+  if (cfg.isProduction && (!rootMaterial || rootMaterial.length < 32)) {
+    throw new Error(
+      'Missing BACKUP_ENCRYPTION_KEY, DATA_ENCRYPTION_KEY, or strong SESSION_SECRET in production.'
+    );
+  }
+  const derived = crypto.hkdfSync(
+    'sha256',
+    Buffer.from(rootMaterial || 'dev-ephemeral-backup-material-not-for-prod', 'utf8'),
+    Buffer.from('cipherledger-tenant-backup-salt-v1', 'utf8'),
+    Buffer.from(`cipherledger-backup:${userId}`, 'utf8'),
+    32
+  );
+  return Buffer.from(derived).toString('hex');
+}
+
 blockchainSecurityController.post(
   '/api/security/backup/export',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const passphrase = req.body?.passphrase;
-    const user = db.users.get(userId);
-    const profile = db.profiles.get(userId);
-    const transactions = db.getUserTransactions(userId);
-    const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
-    const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
-    const accounts = db.getUserAccounts(userId);
-    const bills = db.getUserBills(userId);
-    const subscriptions = db.getUserSubscriptions(userId);
-    const loans = db.getUserLoans(userId);
-    const receipts = db.getUserReceipts(userId);
+  async (req: AuthenticatedRequest, res) => {
+    const reqLogger = createRequestLogger(String(res.locals.correlationId || 'backup'), 'backup');
+    try {
+      const userId = req.userId!;
+      const passphrase = resolveTenantBackupPassphrase(userId, req.body?.passphrase);
+      const adapter = getDatabaseAdapter();
+      await adapter.hydrateUserTenantData(userId, db);
 
-    const rawPayload = JSON.stringify({
-      userId,
-      version: '3.2.0',
-      createdAt: new Date().toISOString(),
-      user: { id: user?.id, email: user?.email, name: user?.name },
-      profile,
-      transactions,
-      budgets,
-      goals,
-      accounts,
-      bills,
-      subscriptions,
-      loans,
-      receipts,
-    });
+      const [user, profile, txPage, accounts, loans, receipts] = await Promise.all([
+        adapter.getUserById(userId),
+        adapter.getProfileForUser(userId),
+        adapter.queryTransactionsPaginated(userId, { page: 1, limit: 10000 }),
+        adapter.getAccountsForUser(userId),
+        adapter.getLoansForUser(userId),
+        adapter.getReceiptsForUser(userId),
+      ]);
+      const transactions = txPage.transactions;
+      const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
+      const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
+      const bills = db.getUserBills(userId);
+      const subscriptions = db.getUserSubscriptions(userId);
 
-    const checksum = crypto.createHash('sha256').update(rawPayload).digest('hex');
-    const { signatureHex, publicKeyPem } = signEd25519(rawPayload);
-    const encryptedContainer = encryptAES256GCM(rawPayload, passphrase);
-
-    const backupContainer = {
-      header: {
-        format: 'AEGIS_ENCRYPTED_BACKUP_V3',
-        algorithm: 'AES-256-GCM-AUTHENTICATED',
-        checksum,
-        createdAt: new Date().toISOString(),
-        recordCount: transactions.length,
+      const rawPayload = JSON.stringify({
         userId,
-        publicKeyPem,
-      },
-      payload: encryptedContainer.ciphertext,
-      encryptionMeta: {
-        iv: encryptedContainer.iv,
-        salt: encryptedContainer.salt,
-        authTag: encryptedContainer.authTag,
-        algorithm: encryptedContainer.algorithm,
-        iterations: encryptedContainer.iterations,
-      },
-      signature: signatureHex,
-    };
+        version: '3.2.0',
+        createdAt: new Date().toISOString(),
+        user: { id: user?.id, email: user?.email, name: user?.name },
+        profile,
+        transactions,
+        budgets,
+        goals,
+        accounts,
+        bills,
+        subscriptions,
+        loans,
+        receipts,
+      });
 
-    db.recordAuditEvent({
-      userId,
-      eventType: 'BACKUP_CREATED',
-      description: `Exported AES-256-GCM encrypted backup containing ${transactions.length} transactions, signed with Ed25519.`,
-      ipAddress: req.ip,
-    });
+      const checksum = crypto.createHash('sha256').update(rawPayload).digest('hex');
+      const { signatureHex, publicKeyPem } = signEd25519(rawPayload);
+      const encryptedContainer = encryptAES256GCM(rawPayload, passphrase);
 
-    return res.json({
-      backupContainer,
-      checksum,
-      createdAt: backupContainer.header.createdAt,
-      message: 'AES-256-GCM encrypted backup archive generated with Ed25519 digital signature.',
-    });
+      const backupContainer = {
+        header: {
+          format: 'CIPHERLEDGER_ENCRYPTED_BACKUP_V3',
+          algorithm: 'AES-256-GCM-AUTHENTICATED',
+          checksum,
+          createdAt: new Date().toISOString(),
+          recordCount: transactions.length,
+          userId,
+          publicKeyPem,
+        },
+        payload: encryptedContainer.ciphertext,
+        encryptionMeta: {
+          iv: encryptedContainer.iv,
+          salt: encryptedContainer.salt,
+          authTag: encryptedContainer.authTag,
+          algorithm: encryptedContainer.algorithm,
+          iterations: encryptedContainer.iterations,
+        },
+        signature: signatureHex,
+      };
+
+      db.recordAuditEvent({
+        userId,
+        eventType: 'BACKUP_CREATED',
+        description: `Exported AES-256-GCM encrypted backup containing ${transactions.length} transactions, signed with Ed25519.`,
+        ipAddress: req.ip,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        backupContainer,
+        checksum,
+        createdAt: backupContainer.header.createdAt,
+        message: 'AES-256-GCM encrypted backup archive generated with Ed25519 digital signature.',
+      });
+    } catch (err: unknown) {
+      reqLogger.error('Backup export failed', { err });
+      return res.status(500).json({
+        error: 'Failed to generate encrypted backup archive. Check server key configuration.',
+      });
+    }
   }
 );
 
@@ -957,28 +996,33 @@ blockchainSecurityController.post(
         });
       }
 
+      if (!backupContainer.encryptionMeta) {
+        return res.status(400).json({
+          isValid: false,
+          error:
+            'Unencrypted backup archives are prohibited. AES-256-GCM encryptionMeta is required.',
+        });
+      }
+
+      const effectivePassphrase = resolveTenantBackupPassphrase(userId, passphrase);
       let decodedPayload = '';
-      if (backupContainer.encryptionMeta) {
-        try {
-          decodedPayload = decryptAES256GCM(
-            {
-              ciphertext: backupContainer.payload,
-              iv: backupContainer.encryptionMeta.iv,
-              salt: backupContainer.encryptionMeta.salt,
-              authTag: backupContainer.encryptionMeta.authTag,
-              algorithm: backupContainer.encryptionMeta.algorithm || 'AES-256-GCM',
-              iterations: backupContainer.encryptionMeta.iterations || 100000,
-            },
-            passphrase
-          );
-        } catch {
-          return res.json({
-            isValid: false,
-            error: 'DECRYPTION FAILED: Invalid passphrase or corrupted AES-256-GCM ciphertext.',
-          });
-        }
-      } else {
-        decodedPayload = Buffer.from(backupContainer.payload, 'base64').toString('utf-8');
+      try {
+        decodedPayload = decryptAES256GCM(
+          {
+            ciphertext: backupContainer.payload,
+            iv: backupContainer.encryptionMeta.iv,
+            salt: backupContainer.encryptionMeta.salt,
+            authTag: backupContainer.encryptionMeta.authTag,
+            algorithm: backupContainer.encryptionMeta.algorithm || 'AES-256-GCM',
+            iterations: backupContainer.encryptionMeta.iterations || 100000,
+          },
+          effectivePassphrase
+        );
+      } catch {
+        return res.json({
+          isValid: false,
+          error: 'DECRYPTION FAILED: Invalid passphrase or corrupted AES-256-GCM ciphertext.',
+        });
       }
 
       const computedChecksum = crypto.createHash('sha256').update(decodedPayload).digest('hex');
@@ -991,20 +1035,17 @@ blockchainSecurityController.post(
         });
       }
 
-      let signatureVerified = false;
-      if (backupContainer.signature && backupContainer.header.publicKeyPem) {
-        signatureVerified = verifyEd25519(
-          decodedPayload,
-          backupContainer.signature,
-          backupContainer.header.publicKeyPem
-        );
-      }
+      const authorityPubKey = getServerAuthorityKeys().publicKeyPem;
+      const signatureVerified = Boolean(
+        backupContainer.signature &&
+        verifyEd25519(decodedPayload, backupContainer.signature, authorityPubKey)
+      );
 
       const parsed = JSON.parse(decodedPayload);
-      if (parsed.userId && parsed.userId !== userId) {
+      if (!parsed.userId || parsed.userId !== userId) {
         return res.status(403).json({
           isValid: false,
-          error: 'Access Denied: Backup archive belongs to another user.',
+          error: 'Access Denied: Backup archive belongs to another user or lacks owner binding.',
         });
       }
 
@@ -1033,7 +1074,7 @@ blockchainSecurityController.post(
 blockchainSecurityController.post(
   '/api/security/backup/restore',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const reqLogger = createRequestLogger(String(res.locals.correlationId || 'restore'), 'backup');
     try {
       const userId = req.userId!;
@@ -1049,8 +1090,16 @@ blockchainSecurityController.post(
         return res.status(400).json({ error: 'Malformed backup archive format.' });
       }
 
+      if (!backupContainer.encryptionMeta) {
+        return res.status(400).json({
+          error:
+            'Unencrypted backup archives cannot be restored. AES-256-GCM encryption is mandatory.',
+        });
+      }
+
+      const effectivePassphrase = resolveTenantBackupPassphrase(userId, passphrase);
       let decodedPayload = '';
-      if (backupContainer.encryptionMeta) {
+      try {
         decodedPayload = decryptAES256GCM(
           {
             ciphertext: backupContainer.payload,
@@ -1060,10 +1109,12 @@ blockchainSecurityController.post(
             algorithm: backupContainer.encryptionMeta.algorithm || 'AES-256-GCM',
             iterations: backupContainer.encryptionMeta.iterations || 100000,
           },
-          passphrase
+          effectivePassphrase
         );
-      } else {
-        decodedPayload = Buffer.from(backupContainer.payload, 'base64').toString('utf-8');
+      } catch {
+        return res.status(400).json({
+          error: 'Decryption failed: invalid passphrase or tampered ciphertext.',
+        });
       }
 
       const computedChecksum = crypto.createHash('sha256').update(decodedPayload).digest('hex');
@@ -1073,53 +1124,76 @@ blockchainSecurityController.post(
           .json({ error: 'Cannot restore corrupted backup: checksum validation failed.' });
       }
 
+      const authorityPubKey = getServerAuthorityKeys().publicKeyPem;
+      const signatureValid = Boolean(
+        backupContainer.signature &&
+        verifyEd25519(decodedPayload, backupContainer.signature, authorityPubKey)
+      );
+      if (!signatureValid) {
+        return res.status(403).json({
+          error: 'Cannot restore backup: Ed25519 authority signature is missing or invalid.',
+        });
+      }
+
       const parsed = JSON.parse(decodedPayload);
 
-      if (parsed.userId && parsed.userId !== userId) {
+      if (!parsed.userId || parsed.userId !== userId) {
         return res
           .status(403)
           .json({ error: 'Access Denied: You cannot restore another user’s backup archive.' });
       }
 
-      if (Array.isArray(parsed.transactions)) {
-        for (const tx of parsed.transactions) {
-          tx.userId = userId;
-          db.transactions.set(tx.id, tx);
-        }
-      }
+      const adapter = getDatabaseAdapter();
+
       if (Array.isArray(parsed.accounts)) {
         for (const acc of parsed.accounts) {
           acc.userId = userId;
+          await adapter.saveAccount(acc);
           db.accounts.set(acc.id, acc);
+        }
+      }
+      if (Array.isArray(parsed.transactions)) {
+        for (const tx of parsed.transactions) {
+          tx.userId = userId;
+          const existing = await adapter.getTransactionForUser(tx.id, userId);
+          if (!existing) {
+            await adapter.createTransactionAtomic({ transaction: tx });
+          }
+          db.transactions.set(tx.id, tx);
         }
       }
       if (Array.isArray(parsed.budgets)) {
         for (const b of parsed.budgets) {
           b.userId = userId;
+          await adapter.saveBudget(b);
           db.budgets.set(b.id, b);
         }
       }
       if (Array.isArray(parsed.goals)) {
         for (const g of parsed.goals) {
           g.userId = userId;
+          await adapter.saveGoal(g);
           db.goals.set(g.id, g);
         }
       }
       if (Array.isArray(parsed.bills)) {
         for (const bill of parsed.bills) {
           bill.userId = userId;
+          await adapter.saveBill(bill);
           db.bills.set(bill.id, bill);
         }
       }
       if (Array.isArray(parsed.subscriptions)) {
         for (const sub of parsed.subscriptions) {
           sub.userId = userId;
+          await adapter.saveSubscription(sub);
           db.subscriptions.set(sub.id, sub);
         }
       }
       if (Array.isArray(parsed.loans)) {
         for (const loan of parsed.loans) {
           loan.userId = userId;
+          await adapter.saveLoan(loan);
           db.loans.set(loan.id, loan);
         }
       }
@@ -1129,7 +1203,7 @@ blockchainSecurityController.post(
       db.recordAuditEvent({
         userId,
         eventType: 'BACKUP_RESTORED',
-        description: `Restored ${parsed.transactions?.length || 0} transactions and ${parsed.accounts?.length || 0} accounts.`,
+        description: `Restored ${parsed.transactions?.length || 0} transactions and ${parsed.accounts?.length || 0} accounts to persistent database.`,
         ipAddress: req.ip,
       });
 

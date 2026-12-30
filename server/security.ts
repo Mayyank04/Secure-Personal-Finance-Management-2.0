@@ -641,15 +641,13 @@ export interface EncryptedPayloadContainer {
   iterations: number;
 }
 
-const DEFAULT_BACKUP_SECRET = 'aegis-fintech-master-vault-encryption-key-2026';
-
-export function encryptAES256GCM(
-  plainText: string,
-  passphrase?: string
-): EncryptedPayloadContainer {
+export function encryptAES256GCM(plainText: string, passphrase: string): EncryptedPayloadContainer {
+  if (!passphrase || !passphrase.trim()) {
+    throw new Error('A non-empty encryption passphrase is required for AES-256-GCM encryption.');
+  }
   const salt = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
-  const key = crypto.pbkdf2Sync(passphrase || DEFAULT_BACKUP_SECRET, salt, 100000, 32, 'sha512');
+  const key = crypto.pbkdf2Sync(passphrase, salt, 100000, 32, 'sha512');
 
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
@@ -665,10 +663,10 @@ export function encryptAES256GCM(
   };
 }
 
-export function decryptAES256GCM(
-  container: EncryptedPayloadContainer,
-  passphrase?: string
-): string {
+export function decryptAES256GCM(container: EncryptedPayloadContainer, passphrase: string): string {
+  if (!passphrase || !passphrase.trim()) {
+    throw new Error('A non-empty decryption passphrase is required for AES-256-GCM decryption.');
+  }
   if (
     !container ||
     !container.ciphertext ||
@@ -684,13 +682,7 @@ export function decryptAES256GCM(
   const salt = Buffer.from(container.salt, 'hex');
   const iv = Buffer.from(container.iv, 'hex');
   const authTag = Buffer.from(container.authTag, 'hex');
-  const key = crypto.pbkdf2Sync(
-    passphrase || DEFAULT_BACKUP_SECRET,
-    salt,
-    container.iterations || 100000,
-    32,
-    'sha512'
-  );
+  const key = crypto.pbkdf2Sync(passphrase, salt, container.iterations || 100000, 32, 'sha512');
 
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(authTag);
@@ -711,24 +703,66 @@ export function generateEd25519KeyPair(): { publicKeyPem: string; privateKeyPem:
   return { publicKeyPem: publicKey, privateKeyPem: privateKey };
 }
 
-const serverAuthorityKeys = generateEd25519KeyPair();
+let cachedAuthorityKeys: {
+  publicKeyPem: string;
+  privateKeyPem: string;
+  source: 'configured' | 'ephemeral';
+} | null = null;
+
+/**
+ * Loads persistent Ed25519 signing keys from SIGNING_PRIVATE_KEY_PEM when configured
+ * (required for cross-cold-start signature verification in serverless production),
+ * falling back to an ephemeral in-process Ed25519 key pair in development/test.
+ */
+export function getServerAuthorityKeys(): {
+  publicKeyPem: string;
+  privateKeyPem: string;
+  source: 'configured' | 'ephemeral';
+} {
+  const rawPem = process.env.SIGNING_PRIVATE_KEY_PEM?.trim();
+  if (rawPem) {
+    const normalizedPrivatePem = rawPem.replace(/\\n/g, '\n');
+    const privateKeyObj = crypto.createPrivateKey(normalizedPrivatePem);
+    const publicKeyPem = crypto
+      .createPublicKey(privateKeyObj)
+      .export({ type: 'spki', format: 'pem' })
+      .toString();
+    return {
+      privateKeyPem: normalizedPrivatePem,
+      publicKeyPem,
+      source: 'configured',
+    };
+  }
+  if (!cachedAuthorityKeys) {
+    const ephemeral = generateEd25519KeyPair();
+    cachedAuthorityKeys = { ...ephemeral, source: 'ephemeral' };
+  }
+  return cachedAuthorityKeys;
+}
 
 export function signEd25519(
   data: string,
   privateKeyPem?: string
 ): { signatureHex: string; publicKeyPem: string } {
-  const key = privateKeyPem || serverAuthorityKeys.privateKeyPem;
-  const pub = privateKeyPem ? undefined : serverAuthorityKeys.publicKeyPem;
+  const authority = getServerAuthorityKeys();
+  const key = privateKeyPem || authority.privateKeyPem;
+  const pub = privateKeyPem
+    ? crypto
+        .createPublicKey(crypto.createPrivateKey(privateKeyPem))
+        .export({ type: 'spki', format: 'pem' })
+        .toString()
+    : authority.publicKeyPem;
   const signature = crypto.sign(null, Buffer.from(data, 'utf8'), key);
   return {
     signatureHex: signature.toString('hex'),
-    publicKeyPem: pub || serverAuthorityKeys.publicKeyPem,
+    publicKeyPem: pub,
   };
 }
 
 export function verifyEd25519(data: string, signatureHex: string, publicKeyPem?: string): boolean {
   try {
-    const key = publicKeyPem || serverAuthorityKeys.publicKeyPem;
+    const authority = getServerAuthorityKeys();
+    const key = publicKeyPem || authority.publicKeyPem;
     const sigBuf = Buffer.from(signatureHex, 'hex');
     return crypto.verify(null, Buffer.from(data, 'utf8'), key, sigBuf);
   } catch {

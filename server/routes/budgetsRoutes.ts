@@ -304,7 +304,7 @@ budgetsRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response) =>
       return sendError(res, 404, 'BUDGET_NOT_FOUND', 'Budget not found or inaccessible.');
     }
 
-    await adapter.deleteBudget(budgetId);
+    await adapter.deleteBudget(budgetId, userId);
     db.budgets.delete(budgetId);
 
     db.recordAuditEvent({

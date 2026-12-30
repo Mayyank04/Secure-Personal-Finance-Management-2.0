@@ -1,7 +1,19 @@
 import crypto from 'crypto';
-import type { VercelRequest, VercelResponse } from '@vercel/node';
+import type { IncomingMessage, ServerResponse } from 'http';
 import app, { initDb } from '../server.js';
 import { logger } from '../server/core/logger.js';
+
+export interface VercelRequest extends IncomingMessage {
+  query: Record<string, string | string[] | undefined>;
+  cookies?: Record<string, string>;
+  body: unknown;
+}
+
+export interface VercelResponse extends ServerResponse {
+  status(statusCode: number): VercelResponse;
+  json(body: unknown): VercelResponse;
+  send(body: unknown): VercelResponse;
+}
 
 let initPromise: Promise<void> | null = null;
 

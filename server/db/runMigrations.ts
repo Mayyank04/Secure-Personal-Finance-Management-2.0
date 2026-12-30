@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import pg from 'pg';
 import { runPostgresMigrations, EMBEDDED_MIGRATIONS } from './migrations/index.js';
+import { buildPostgresSslConfig } from './tls.js';
 
 const { Pool } = pg;
 
@@ -17,18 +18,13 @@ async function main() {
   console.log(`Target: ${connectionString.replace(/:[^:@]*@/, ':****@')}`);
   console.log(`Total available migration steps: ${EMBEDDED_MIGRATIONS.length}`);
 
-  const isLocalhost =
-    connectionString.includes('localhost') ||
-    connectionString.includes('127.0.0.1') ||
-    connectionString.includes('::1');
-
   const cleanConnectionString = connectionString
     .replace(/[?&]sslmode=[^&]+/g, '')
     .replace(/\?$/, '');
 
   const pool = new Pool({
     connectionString: cleanConnectionString,
-    ssl: isLocalhost ? false : { rejectUnauthorized: false },
+    ssl: buildPostgresSslConfig(connectionString),
     connectionTimeoutMillis: 10000,
   });
 

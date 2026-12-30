@@ -6,7 +6,7 @@ export const openApiSpec = {
   openapi: '3.1.0',
   info: {
     title: 'CipherLedger AI — Secure Personal Finance Management API',
-    version: '3.0.0-phase05',
+    version: '3.0.0-phase23',
     description: `
 **Secure Personal Finance Management System**
 
@@ -22,7 +22,7 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
 - **Programmatic API Clients:** Pass \`Authorization: Bearer <session_token>\`.
 `,
     contact: {
-      name: 'AegisFinance Engineering Team',
+      name: 'CipherLedger AI Engineering Team',
       url: 'https://github.com/Mayyank04/Secure-Personal-Finance-Management-2.0',
     },
     license: {
@@ -1344,20 +1344,40 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
   },
 };
 
+function isApiDocsEnabled(): boolean {
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) return true;
+  return process.env.ENABLE_API_DOCS === 'true';
+}
+
 openapiRouter.get('/openapi.json', (_req: Request, res: Response) => {
+  if (!isApiDocsEnabled()) {
+    return res.status(404).json({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'API documentation is disabled in production.' },
+    });
+  }
   res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-store');
   return res.json(openApiSpec);
 });
 
 openapiRouter.get('/', (_req: Request, res: Response) => {
+  if (!isApiDocsEnabled()) {
+    return res.status(404).json({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'API documentation is disabled in production.' },
+    });
+  }
   res.setHeader('Content-Type', 'text/html');
+  res.setHeader('Cache-Control', 'no-store');
   return res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>AegisFinance API Documentation — Swagger UI</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui.css" />
-  <link rel="icon" type="image/png" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%234f46e5'><path d='M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z'/></svg>" />
+  <title>CipherLedger AI 3.0 API Documentation — Swagger UI</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui.css" crossorigin="anonymous" referrerpolicy="no-referrer" />
+  <link rel="icon" type="image/png" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2338d9a9'><path d='M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z'/></svg>" />
   <style>
     body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #fafafa; }
     .topbar { display: none; }
@@ -1367,8 +1387,8 @@ openapiRouter.get('/', (_req: Request, res: Response) => {
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui-bundle.js"></script>
-  <script src="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui-standalone-preset.js"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui-bundle.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui-standalone-preset.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script>
     window.onload = function() {
       SwaggerUIBundle({

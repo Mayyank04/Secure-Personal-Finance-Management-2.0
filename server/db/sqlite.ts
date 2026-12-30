@@ -3269,8 +3269,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
     });
   }
 
-  public async deleteTransaction(id: string): Promise<void> {
-    await this.execute(`DELETE FROM transactions WHERE id = ?;`, [id]);
+  public async deleteTransaction(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM transactions WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM transactions WHERE id = ?;`, [id]);
+    }
   }
 
   public async deleteSession(id: string): Promise<void> {
@@ -3868,36 +3872,68 @@ export class SqliteAdapter implements IDatabaseAdapter {
     });
   }
 
-  public async deleteAccount(id: string): Promise<void> {
-    await this.execute(`DELETE FROM accounts WHERE id = ?;`, [id]);
+  public async deleteAccount(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM accounts WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM accounts WHERE id = ?;`, [id]);
+    }
   }
 
-  public async deleteBill(id: string): Promise<void> {
-    await this.execute(`DELETE FROM bills WHERE id = ?;`, [id]);
+  public async deleteBill(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM bills WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM bills WHERE id = ?;`, [id]);
+    }
   }
 
-  public async deleteSubscription(id: string): Promise<void> {
-    await this.execute(`DELETE FROM subscriptions WHERE id = ?;`, [id]);
+  public async deleteSubscription(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM subscriptions WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM subscriptions WHERE id = ?;`, [id]);
+    }
   }
 
-  public async deleteLoan(id: string): Promise<void> {
-    await this.execute(`DELETE FROM loans WHERE id = ?;`, [id]);
+  public async deleteLoan(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM loans WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM loans WHERE id = ?;`, [id]);
+    }
   }
 
-  public async deleteGoal(id: string): Promise<void> {
-    await this.execute(`DELETE FROM goals WHERE id = ?;`, [id]);
+  public async deleteGoal(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM goals WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM goals WHERE id = ?;`, [id]);
+    }
   }
 
-  public async deleteBudget(id: string): Promise<void> {
-    await this.execute(`DELETE FROM budgets WHERE id = ?;`, [id]);
+  public async deleteBudget(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM budgets WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM budgets WHERE id = ?;`, [id]);
+    }
   }
 
-  public async deleteReceipt(id: string): Promise<void> {
-    await this.execute(`DELETE FROM receipts WHERE id = ?;`, [id]);
+  public async deleteReceipt(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM receipts WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM receipts WHERE id = ?;`, [id]);
+    }
   }
 
-  public async deleteNotification(id: string): Promise<void> {
-    await this.execute(`DELETE FROM notifications WHERE id = ?;`, [id]);
+  public async deleteNotification(id: string, userId?: string): Promise<void> {
+    if (userId) {
+      await this.execute(`DELETE FROM notifications WHERE id = ? AND user_id = ?;`, [id, userId]);
+    } else {
+      await this.execute(`DELETE FROM notifications WHERE id = ?;`, [id]);
+    }
   }
 
   public async deleteUserAccountPermanently(
