@@ -21,6 +21,7 @@ const envSchema = z.object({
     .transform((v) => v === 'true'),
   GEMINI_API_KEY: z.string().trim().optional(),
   ALLOWED_ORIGINS: z.string().trim().optional(),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).optional(),
   DEFAULT_SESSION_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(1440).default(30),
   SQLITE_STORAGE_DIR: z.string().trim().optional(),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error', 'silent']).optional(),
@@ -50,6 +51,7 @@ export interface AppEnvConfig {
   demoMode: boolean;
   geminiApiKey?: string;
   allowedOrigins: string[];
+  trustProxyHops: number;
   defaultSessionTimeoutMinutes: number;
   sqliteStorageDir?: string;
   logLevel: 'debug' | 'info' | 'warn' | 'error' | 'silent';
@@ -74,6 +76,7 @@ function computeEnvFingerprint(raw: NodeJS.ProcessEnv): string {
     raw.APP_PUBLIC_URL ?? '',
     raw.DEMO_MODE ?? '',
     raw.ALLOWED_ORIGINS ?? '',
+    raw.TRUST_PROXY_HOPS ?? '',
     raw.LOG_LEVEL ?? '',
     raw.VERCEL ?? '',
     raw.IS_INTEGRATION_TEST ?? '',
@@ -103,6 +106,10 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     DEMO_MODE: raw.DEMO_MODE === 'true' || raw.DEMO_MODE === 'false' ? raw.DEMO_MODE : undefined,
     GEMINI_API_KEY: raw.GEMINI_API_KEY,
     ALLOWED_ORIGINS: raw.ALLOWED_ORIGINS,
+    TRUST_PROXY_HOPS:
+      raw.TRUST_PROXY_HOPS !== undefined && raw.TRUST_PROXY_HOPS !== ''
+        ? raw.TRUST_PROXY_HOPS
+        : undefined,
     DEFAULT_SESSION_TIMEOUT_MINUTES: raw.DEFAULT_SESSION_TIMEOUT_MINUTES || '30',
     SQLITE_STORAGE_DIR: raw.SQLITE_STORAGE_DIR,
     LOG_LEVEL: raw.LOG_LEVEL,
@@ -178,6 +185,7 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     demoMode: Boolean(data.DEMO_MODE),
     geminiApiKey: geminiKey,
     allowedOrigins,
+    trustProxyHops: data.TRUST_PROXY_HOPS !== undefined ? data.TRUST_PROXY_HOPS : isVercel ? 1 : 0,
     defaultSessionTimeoutMinutes: data.DEFAULT_SESSION_TIMEOUT_MINUTES,
     sqliteStorageDir: data.SQLITE_STORAGE_DIR || undefined,
     logLevel: data.LOG_LEVEL || defaultLogLevel,
@@ -248,6 +256,7 @@ export function getSafeEnvSummary(raw: NodeJS.ProcessEnv = process.env): Record<
     demoMode: cfg.demoMode,
     geminiConfigured: Boolean(cfg.geminiApiKey),
     allowedOriginsCount: cfg.allowedOrigins.length,
+    trustProxyHops: cfg.trustProxyHops,
     logLevel: cfg.logLevel,
   };
 }

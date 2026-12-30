@@ -55,7 +55,7 @@ goalsRouter.get('/', async (req: Request, res: Response) => {
     const goalsWithMetrics = list.map(computeGoalMetrics);
     return sendSuccess(res, 200, { goals: goalsWithMetrics });
   } catch (err: any) {
-    return sendError(res, 500, 'GOAL_FETCH_ERROR', 'Failed to retrieve goals: ' + err.message);
+    return sendError(res, 500, 'GOAL_FETCH_ERROR', 'Failed to retrieve goals.');
   }
 });
 
@@ -80,7 +80,7 @@ goalsRouter.get('/:id', async (req: Request, res: Response) => {
     const goalWithMetrics = computeGoalMetrics(goal);
     return sendSuccess(res, 200, { goal: goalWithMetrics });
   } catch (err: any) {
-    return sendError(res, 500, 'GOAL_FETCH_ERROR', 'Failed to retrieve savings goal: ' + err.message);
+    return sendError(res, 500, 'GOAL_FETCH_ERROR', 'Failed to retrieve savings goal.');
   }
 });
 
@@ -156,7 +156,7 @@ goalsRouter.post('/', async (req: Request, res: Response) => {
     const goalWithMetrics = computeGoalMetrics(newGoal);
     return sendSuccess(res, 201, { goal: goalWithMetrics }, 'Savings goal created.');
   } catch (err: any) {
-    return sendError(res, 500, 'GOAL_CREATE_ERROR', 'Failed to create savings goal: ' + err.message);
+    return sendError(res, 500, 'GOAL_CREATE_ERROR', 'Failed to create savings goal.');
   }
 });
 
@@ -246,7 +246,7 @@ async function handleUpdateGoal(req: Request, res: Response) {
     const goalWithMetrics = computeGoalMetrics(goal);
     return sendSuccess(res, 200, { goal: goalWithMetrics }, 'Savings goal updated.');
   } catch (err: any) {
-    return sendError(res, 500, 'GOAL_UPDATE_ERROR', 'Failed to update savings goal: ' + err.message);
+    return sendError(res, 500, 'GOAL_UPDATE_ERROR', 'Failed to update savings goal.');
   }
 }
 
@@ -282,7 +282,7 @@ goalsRouter.delete('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { id: goalId }, 'Savings goal deleted.');
   } catch (err: any) {
-    return sendError(res, 500, 'GOAL_DELETE_ERROR', 'Failed to delete savings goal: ' + err.message);
+    return sendError(res, 500, 'GOAL_DELETE_ERROR', 'Failed to delete savings goal.');
   }
 });
 
@@ -400,6 +400,6 @@ goalsRouter.post('/:id/contribute', idempotencyMiddleware, async (req: Request, 
     const goalWithMetrics = computeGoalMetrics(goal);
     return sendSuccess(res, 200, { goal: goalWithMetrics, contributionId }, `Successfully contributed ₹${parsedAmount.value}.`);
   } catch (err: any) {
-    return sendError(res, 500, 'GOAL_CONTRIBUTE_ERROR', 'Failed to record contribution: ' + err.message);
+    return sendError(res, 500, 'GOAL_CONTRIBUTE_ERROR', 'Failed to record contribution.');
   }
 });

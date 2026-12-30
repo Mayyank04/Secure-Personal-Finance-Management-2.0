@@ -92,7 +92,7 @@ transactionsRouter.get('/', async (req: Request, res: Response) => {
       },
     });
   } catch (err: any) {
-    return sendError(res, 500, 'TRANSACTIONS_FETCH_ERROR', 'Failed to retrieve transactions: ' + err.message);
+    return sendError(res, 500, 'TRANSACTIONS_FETCH_ERROR', 'Failed to retrieve transactions.');
   }
 });
 
@@ -121,7 +121,7 @@ transactionsRouter.get('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { transaction: tx });
   } catch (err: any) {
-    return sendError(res, 500, 'TRANSACTION_FETCH_ERROR', 'Failed to retrieve transaction: ' + err.message);
+    return sendError(res, 500, 'TRANSACTION_FETCH_ERROR', 'Failed to retrieve transaction.');
   }
 });
 
@@ -280,7 +280,7 @@ transactionsRouter.post('/', idempotencyMiddleware, async (req: Request, res: Re
       'Transaction created and anchored on cryptographic ledger.'
     );
   } catch (err: any) {
-    return sendError(res, 500, 'TRANSACTION_CREATE_ERROR', 'Failed to save transaction: ' + err.message);
+    return sendError(res, 500, 'TRANSACTION_CREATE_ERROR', 'Failed to save transaction.');
   }
 });
 
@@ -408,7 +408,7 @@ async function handleUpdateTransaction(req: Request, res: Response) {
 
     return sendSuccess(res, 200, { transaction: tx }, 'Transaction updated and re-anchored on blockchain.');
   } catch (err: any) {
-    return sendError(res, 500, 'TRANSACTION_UPDATE_ERROR', 'Failed to update transaction: ' + err.message);
+    return sendError(res, 500, 'TRANSACTION_UPDATE_ERROR', 'Failed to update transaction.');
   }
 }
 
@@ -470,7 +470,7 @@ transactionsRouter.delete('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { id: txId }, 'Transaction deleted.');
   } catch (err: any) {
-    return sendError(res, 500, 'TRANSACTION_DELETE_ERROR', 'Failed to delete transaction: ' + err.message);
+    return sendError(res, 500, 'TRANSACTION_DELETE_ERROR', 'Failed to delete transaction.');
   }
 });
 
@@ -564,6 +564,6 @@ transactionsRouter.post('/import', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 201, { count: imported.length, transactions: imported }, `Imported ${imported.length} transactions successfully.`);
   } catch (err: any) {
-    return sendError(res, 500, 'TRANSACTION_IMPORT_ERROR', 'Failed to import transactions: ' + err.message);
+    return sendError(res, 500, 'TRANSACTION_IMPORT_ERROR', 'Failed to import transactions.');
   }
 });

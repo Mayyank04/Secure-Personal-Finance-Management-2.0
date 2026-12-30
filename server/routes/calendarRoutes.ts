@@ -27,7 +27,11 @@ function calculateDateStatus(dateStr: string, currentStatus?: string): 'UPCOMING
 calendarRouter.get('/events', (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
-    const { month = '2026-08' } = req.query as { month?: string };
+    const rawMonth = String(req.query.month || '2026-08').trim();
+    if (!/^\d{4}-\d{2}$/.test(rawMonth)) {
+      return res.status(400).json({ error: 'Invalid month parameter. Expected YYYY-MM format.' });
+    }
+    const month = rawMonth;
 
     const events: CalendarEvent[] = [];
 

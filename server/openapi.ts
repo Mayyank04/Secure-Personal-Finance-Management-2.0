@@ -5,21 +5,19 @@ export const openapiRouter = Router();
 export const openApiSpec = {
   openapi: '3.1.0',
   info: {
-    title: 'AegisFinance / CipherLedger AI - Secure Personal Finance API',
-    version: '2.0.0',
+    title: 'CipherLedger AI — Secure Personal Finance Management API',
+    version: '3.0.0-phase04',
     description: `
-**Secure Personal Finance Management System using Blockchain and AI**
+**Secure Personal Finance Management System**
 
-Production-grade, database-backed REST API deployed on Vercel with managed PostgreSQL (Supabase / Neon),
-HMAC-SHA256 signed session tokens, RFC 6238 TOTP multi-factor authentication, cryptographic Merkle ledger anchoring,
-and AI-driven transaction categorization and anomaly detection.
+Production-hardened, PostgreSQL-backed REST API featuring Argon2id password hashing,
+HttpOnly SameSite=Lax session cookies with double-submit CSRF protection, RFC 6238 TOTP MFA
+with AES-256-GCM encrypted secrets and replay protection, PostgreSQL Row-Level Security (RLS),
+exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-scoped SHA-256 ledger verification.
 
 ### Authentication
-Include the Bearer token in the \`Authorization\` header:
-\`\`\`http
-Authorization: Bearer <your_session_token>
-\`\`\`
-Or via the \`x-session-token\` custom header.
+- **Browser Clients (Recommended):** Authenticate via \`HttpOnly\` cookie \`cl_session\` (set by \`/api/auth/login\` and \`/api/auth/register\`) paired with \`X-CSRF-Token\` matching the \`cl_csrf\` cookie on all mutating requests (\`POST\`, \`PUT\`, \`PATCH\`, \`DELETE\`).
+- **Programmatic API Clients:** Pass \`Authorization: Bearer <session_token>\`.
 `,
     contact: {
       name: 'AegisFinance Engineering Team',
@@ -38,10 +36,22 @@ Or via the \`x-session-token\` custom header.
   ],
   components: {
     securitySchemes: {
+      CookieAuth: {
+        type: 'apiKey',
+        in: 'cookie',
+        name: 'cl_session',
+        description: 'HttpOnly, SameSite=Lax (Secure in production/HTTPS) opaque session cookie.',
+      },
+      CsrfTokenHeader: {
+        type: 'apiKey',
+        in: 'header',
+        name: 'X-CSRF-Token',
+        description: 'Double-submit CSRF token matching the cl_csrf cookie for cookie-authenticated mutations.',
+      },
       BearerAuth: {
         type: 'http',
         scheme: 'bearer',
-        bearerFormat: 'HMAC-SHA256 Token (tok.<userId>.<expiresAt>.<sig>)',
+        bearerFormat: 'Opaque Session Token (SHA-256 hashed at rest)',
       },
       SessionTokenHeader: {
         type: 'apiKey',
@@ -205,12 +215,22 @@ Or via the \`x-session-token\` custom header.
     },
   },
   paths: {
+    '/api/live': {
+      get: {
+        summary: 'Process Liveness Probe',
+        tags: ['Diagnostics'],
+        responses: {
+          200: { description: 'API process is live' },
+        },
+      },
+    },
     '/api/health': {
       get: {
-        summary: 'Application Liveness & Health Probe',
+        summary: 'Application Health & Database/Email Delivery Status',
         tags: ['Diagnostics'],
         responses: {
           200: { description: 'Application operational' },
+          503: { description: 'Database unreachable or misconfigured' },
         },
       },
     },
@@ -224,9 +244,50 @@ Or via the \`x-session-token\` custom header.
         },
       },
     },
+    '/api/exchange-rates': {
+      get: {
+        summary: 'Retrieve Currency Exchange Rates',
+        tags: ['Currency'],
+        parameters: [
+          { name: 'base', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{3}$', default: 'USD' } },
+        ],
+        responses: {
+          200: { description: 'Exchange rates returned' },
+          400: { description: 'Invalid ISO-4217 currency code' },
+        },
+      },
+    },
+    '/api/currency/convert': {
+      post: {
+        summary: 'Convert Monetary Amount Between Currencies',
+        tags: ['Currency'],
+        responses: {
+          200: { description: 'Converted monetary amount returned' },
+          400: { description: 'Invalid amount or currency codes' },
+        },
+      },
+    },
+    '/api/auth/csrf': {
+      get: {
+        summary: 'Issue or Retrieve Double-Submit CSRF Token Cookie',
+        tags: ['Authentication'],
+        responses: {
+          200: { description: 'CSRF token returned and cl_csrf cookie set' },
+        },
+      },
+    },
+    '/api/auth/session': {
+      get: {
+        summary: 'Non-Throwing Cookie Session Status Probe',
+        tags: ['Authentication'],
+        responses: {
+          200: { description: 'Returns authenticated boolean, CSRF token, and user/profile if signed in' },
+        },
+      },
+    },
     '/api/auth/register': {
       post: {
-        summary: 'Register New User Account',
+        summary: 'Register New User Account (Argon2id + HttpOnly Cookie)',
         tags: ['Authentication'],
         requestBody: {
           required: true,
@@ -246,9 +307,10 @@ Or via the \`x-session-token\` custom header.
           },
         },
         responses: {
-          201: { description: 'User registered and session token issued' },
+          201: { description: 'User registered, HttpOnly session cookie issued, verification email dispatched (never returns raw verification tokens)' },
           400: { description: 'Validation failed or weak password' },
           409: { description: 'Email address already exists' },
+          429: { description: 'Rate limit exceeded' },
         },
       },
     },
@@ -272,9 +334,83 @@ Or via the \`x-session-token\` custom header.
           },
         },
         responses: {
-          200: { description: 'Authenticated successfully' },
+          200: { description: 'Authenticated successfully or MFA challenge ticket issued' },
           401: { description: 'Invalid email or password' },
+          429: { description: 'Distributed rate limit exceeded' },
+        },
+      },
+    },
+    '/api/auth/mfa/challenge': {
+      post: {
+        summary: 'Complete Login MFA Challenge (RFC 6238 TOTP or Single-Use Recovery Code)',
+        tags: ['Authentication'],
+        responses: {
+          200: { description: 'MFA verified, session rotated, HttpOnly cookie issued' },
+          401: { description: 'Invalid ticket, TOTP replay detected, or invalid code' },
+          429: { description: 'MFA challenge rate limit exceeded' },
+        },
+      },
+    },
+    '/api/auth/logout': {
+      post: {
+        summary: 'Revoke Active Session & Clear Auth Cookies',
+        tags: ['Authentication'],
+        responses: {
+          200: { description: 'Session revoked in database and cookies cleared' },
+        },
+      },
+    },
+    '/api/auth/forgot-password': {
+      post: {
+        summary: 'Request Generic Non-Enumerating Password Reset Email',
+        tags: ['Authentication'],
+        responses: {
+          200: { description: 'Generic confirmation returned (never returns reset tokens)' },
+          400: { description: 'Invalid email format' },
           429: { description: 'Rate limit exceeded' },
+        },
+      },
+    },
+    '/api/auth/reset-password': {
+      post: {
+        summary: 'Complete Atomic Single-Use Password Reset (Revokes All Existing Sessions)',
+        tags: ['Authentication'],
+        responses: {
+          200: { description: 'Password reset with Argon2id and all sessions revoked' },
+          400: { description: 'Invalid/expired/used token or weak password' },
+        },
+      },
+    },
+    '/api/auth/verify-email': {
+      post: {
+        summary: 'Verify Email Address via Atomic Single-Use Token',
+        tags: ['Authentication'],
+        responses: {
+          200: { description: 'Email verified' },
+          400: { description: 'Invalid, expired, or already used token' },
+        },
+      },
+    },
+    '/api/auth/resend-verification': {
+      post: {
+        summary: 'Dispatch Fresh Email Verification Link',
+        tags: ['Authentication'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Verification email dispatched (never returns raw token)' },
+          401: { description: 'Unauthorized' },
+          429: { description: 'Rate limit exceeded' },
+        },
+      },
+    },
+    '/api/auth/password/change': {
+      post: {
+        summary: 'Change Password with Reauthentication (Rotates Session & Revokes Other Devices)',
+        tags: ['Authentication'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Password updated, current session rotated, other sessions revoked' },
+          401: { description: 'Reauthentication (password or MFA) failed' },
         },
       },
     },
@@ -282,11 +418,38 @@ Or via the \`x-session-token\` custom header.
       get: {
         summary: 'Get Authenticated User Profile & Identity',
         tags: ['Authentication'],
-        security: [{ BearerAuth: [] }, { SessionTokenHeader: [] }],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
         responses: {
           200: { description: 'Authenticated user and profile returned' },
           401: { description: 'Unauthorized' },
         },
+      },
+    },
+    '/api/profile/onboarding': {
+      patch: {
+        summary: 'Update Authenticated User Onboarding Preferences',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Onboarding preferences saved' },
+          400: { description: 'Validation failed or unrecognized keys rejected' },
+        },
+      },
+    },
+    '/api/dashboard': {
+      get: {
+        summary: 'Retrieve Authenticated User Financial Dashboard Overview',
+        tags: ['Dashboard & Analytics'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Dashboard financial summary' }, 401: { description: 'Unauthorized' } },
+      },
+    },
+    '/api/transactions/categorize-preview': {
+      post: {
+        summary: 'Preview AI Category Prediction for a Transaction Description',
+        tags: ['AI Intelligence'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Category prediction returned' }, 401: { description: 'Unauthorized' } },
       },
     },
     '/api/transactions': {
@@ -674,26 +837,201 @@ Or via the \`x-session-token\` custom header.
     },
     '/api/blockchain/audit': {
       get: {
-        summary: 'Read-Only Cryptographic Ledger Status & Blocks',
+        summary: 'Tenant-Scoped Cryptographic Ledger Status & User Records',
         tags: ['Cryptographic Audit Ledger'],
-        security: [{ BearerAuth: [] }, { SessionTokenHeader: [] }],
-        responses: { 200: { description: 'Ledger blocks and anchoring records' } },
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Tenant-scoped ledger blocks and anchoring records' }, 401: { description: 'Unauthorized' } },
+      },
+    },
+    '/api/blockchain/blocks': {
+      get: {
+        summary: 'Paginated Block Headers with Tenant-Scoped Records',
+        tags: ['Cryptographic Audit Ledger'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Paginated blocks filtered to caller records' }, 401: { description: 'Unauthorized' } },
+      },
+    },
+    '/api/blockchain/verify': {
+      post: {
+        summary: 'Verify Integrity of an Owned Transaction Against the Hash Ledger',
+        tags: ['Cryptographic Audit Ledger'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Cryptographic hash verification result for caller transaction' },
+          404: { description: 'Transaction not found in caller ledger' },
+        },
+      },
+    },
+    '/api/blockchain/verify-tx/{id}': {
+      get: {
+        summary: 'Verify Owned Transaction Integrity by ID',
+        tags: ['Cryptographic Audit Ledger'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Cryptographic hash verification result' },
+          404: { description: 'Transaction not found in caller ledger' },
+        },
+      },
+    },
+    '/api/blockchain/verify-block/{blockNumber}': {
+      get: {
+        summary: 'Verify Cryptographic Block Header & Merkle Root Integrity (No Financial PII)',
+        tags: ['Cryptographic Audit Ledger'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Block Merkle & hash linkage verification metadata' },
+          400: { description: 'Invalid block number' },
+          401: { description: 'Unauthorized' },
+        },
       },
     },
     '/api/blockchain/verify-chain': {
       post: {
         summary: 'Verify Merkle Root & Block Integrity of Entire Audit Ledger',
         tags: ['Cryptographic Audit Ledger'],
-        security: [{ BearerAuth: [] }, { SessionTokenHeader: [] }],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
         responses: { 200: { description: 'Ledger cryptographic integrity verified' } },
+      },
+    },
+    '/api/security/overview': {
+      get: {
+        summary: 'Account Security Posture & Session Summary',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Security overview returned' } },
+      },
+    },
+    '/api/security/sessions': {
+      get: {
+        summary: 'List Active Sessions for Authenticated User (Tokens Redacted)',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Active sessions list' } },
+      },
+    },
+    '/api/security/sessions/{id}': {
+      delete: {
+        summary: 'Revoke a Remote Device Session',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Session revoked' }, 404: { description: 'Session not found' } },
+      },
+    },
+    '/api/security/sessions/revoke-all': {
+      post: {
+        summary: 'Revoke All Other Active Device Sessions',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Other device sessions revoked' } },
+      },
+    },
+    '/api/security/session-timeout': {
+      patch: {
+        summary: 'Update Sliding Inactivity Session Timeout (5–1440 min)',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Session timeout updated' } },
+      },
+    },
+    '/api/security/mfa/setup': {
+      post: {
+        summary: 'Initiate RFC 6238 TOTP MFA Enrollment (Encrypted Pending Secret + Real QR + 80-bit Recovery Codes)',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Enrollment QR URI and single-use recovery codes returned once' } },
+      },
+    },
+    '/api/security/mfa/verify': {
+      post: {
+        summary: 'Confirm & Activate MFA Using Server-Stored Pending Secret',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'MFA activated and session rotated' }, 400: { description: 'Invalid TOTP or expired setup' } },
+      },
+    },
+    '/api/security/mfa/disable': {
+      post: {
+        summary: 'Disable MFA (Requires Password + TOTP/Recovery Code Reauthentication)',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'MFA disabled and session rotated' }, 401: { description: 'Reauthentication failed' } },
+      },
+    },
+    '/api/security/mfa/recovery-codes/regenerate': {
+      post: {
+        summary: 'Regenerate Single-Use Recovery Codes (Requires Password + TOTP Reauthentication)',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Fresh recovery codes returned once' }, 401: { description: 'Reauthentication failed' } },
+      },
+    },
+    '/api/security/backup/export': {
+      post: {
+        summary: 'Export AES-256-GCM Encrypted & Ed25519 Signed User Backup',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Encrypted backup container returned' } },
+      },
+    },
+    '/api/security/backup/validate': {
+      post: {
+        summary: 'Validate Caller Encrypted Backup Integrity & Signature',
+        tags: ['Security & Sessions'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Validation result returned' }, 403: { description: 'Backup belongs to another user' } },
       },
     },
     '/api/security/logs': {
       get: {
-        summary: 'Read-Only User Security & Audit Events',
+        summary: 'Read-Only Tenant-Scoped User Security & Audit Events',
         tags: ['Audit Records'],
-        security: [{ BearerAuth: [] }, { SessionTokenHeader: [] }],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
         responses: { 200: { description: 'Audit events log' } },
+      },
+    },
+    '/api/privacy': {
+      get: {
+        summary: 'Get User Privacy & AI Consent Preferences',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Privacy settings returned' } },
+      },
+      patch: {
+        summary: 'Update Strict Allowlisted Privacy Preferences',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Privacy settings updated' }, 400: { description: 'Unknown or invalid fields rejected' } },
+      },
+    },
+    '/api/receipts': {
+      get: {
+        summary: 'List User Receipts Vault',
+        tags: ['Receipts & Calendar'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Receipts list returned' } },
+      },
+      post: {
+        summary: 'Store & Parse Receipt Record',
+        tags: ['Receipts & Calendar'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 201: { description: 'Receipt stored' } },
+      },
+    },
+    '/api/calendar/events': {
+      get: {
+        summary: 'Get Monthly Financial Obligations Calendar',
+        tags: ['Receipts & Calendar'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        parameters: [{ name: 'month', in: 'query', schema: { type: 'string', pattern: '^\\d{4}-\\d{2}$' } }],
+        responses: { 200: { description: 'Calendar events returned' }, 400: { description: 'Invalid month format' } },
+      },
+    },
+    '/api/account/delete': {
+      delete: {
+        summary: 'Permanently Delete User Account & Financial Data (Requires Password + MFA Reauth)',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Account purged and sessions revoked' }, 401: { description: 'Reauthentication failed' } },
       },
     },
   },

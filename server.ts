@@ -22,6 +22,7 @@ import {
   securityHeadersMiddleware,
 } from './server/middleware/securityHeaders.js';
 import { csrfProtectionMiddleware } from './server/middleware/cookiesAndCsrf.js';
+import { requestSafetyMiddleware } from './server/middleware/requestSafety.js';
 import { authenticate, getSessionSecret } from './server/middleware/authenticate.js';
 import { notFoundApiHandler, errorHandler } from './server/middleware/errorHandler.js';
 
@@ -29,6 +30,7 @@ import { healthController } from './server/controllers/healthController.js';
 import { authController } from './server/controllers/authController.js';
 import { dashboardAiController } from './server/controllers/dashboardAiController.js';
 import { blockchainSecurityController } from './server/controllers/blockchainSecurityController.js';
+import { demoController } from './server/controllers/demoController.js';
 
 import { accountsRouter } from './server/routes/accountsRoutes.js';
 import { transactionsRouter } from './server/routes/transactionsRoutes.js';
@@ -51,12 +53,36 @@ export const app = express();
 const envConfig = getEnvConfig();
 const PORT = envConfig.port;
 
+// Disable framework fingerprint header and configure explicit proxy hop trust
+app.disable('x-powered-by');
+app.set('trust proxy', envConfig.trustProxyHops > 0 ? envConfig.trustProxyHops : false);
+
 // Core request pipeline
 app.use(correlationIdMiddleware);
 app.use(clientIpMiddleware);
 app.use(vercelBodyNormalizerMiddleware);
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+
+// Route-scoped higher payload limit ONLY for document/image/backup/import endpoints;
+// strict 256kb default JSON limit everywhere else to prevent memory exhaustion DoS.
+const largeJsonParser = express.json({ limit: '10mb' });
+const defaultJsonParser = express.json({ limit: '256kb' });
+const LARGE_PAYLOAD_PREFIXES = [
+  '/api/receipts',
+  '/api/receipt/scan',
+  '/api/import',
+  '/api/kyc',
+  '/api/security/backup',
+  '/api/transactions/import',
+];
+app.use((req, res, next) => {
+  const targetPath = req.path || '';
+  if (LARGE_PAYLOAD_PREFIXES.some((prefix) => targetPath.startsWith(prefix))) {
+    return largeJsonParser(req, res, next);
+  }
+  return defaultJsonParser(req, res, next);
+});
+app.use(express.urlencoded({ extended: true, limit: '256kb' }));
+app.use(requestSafetyMiddleware);
 
 // Vercel serverless rewrite dispatcher
 app.all(['/api/index', '/api/index.js'], (req, res, next) => {
@@ -109,6 +135,11 @@ app.use(dashboardAiController);
 
 // Security, sessions, privacy, encrypted backup & ledger audit controller
 app.use(blockchainSecurityController);
+
+// Isolated demo tamper/reset routes — completely omitted from production routing unless DEMO_MODE=true
+if (!envConfig.isProduction || envConfig.demoMode) {
+  app.use('/api/demo', demoController);
+}
 
 // Return structured JSON 404 for unknown /api/* routes before SPA fallback
 app.use('/api', notFoundApiHandler);

@@ -90,7 +90,7 @@ billsRouter.get('/', async (req: Request, res: Response) => {
       },
     });
   } catch (err: any) {
-    return sendError(res, 500, 'BILLS_FETCH_ERROR', 'Failed to retrieve bills: ' + err.message);
+    return sendError(res, 500, 'BILLS_FETCH_ERROR', 'Failed to retrieve bills.');
   }
 });
 
@@ -115,7 +115,7 @@ billsRouter.get('/:id', async (req: Request, res: Response) => {
     bill.status = computeBillStatus(bill.dueDate, bill.status);
     return sendSuccess(res, 200, { bill });
   } catch (err: any) {
-    return sendError(res, 500, 'BILL_FETCH_ERROR', 'Failed to retrieve bill: ' + err.message);
+    return sendError(res, 500, 'BILL_FETCH_ERROR', 'Failed to retrieve bill.');
   }
 });
 
@@ -180,7 +180,7 @@ billsRouter.post('/', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 201, { bill: newBill }, 'Bill created successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'BILL_CREATE_ERROR', 'Failed to create bill: ' + err.message);
+    return sendError(res, 500, 'BILL_CREATE_ERROR', 'Failed to create bill.');
   }
 });
 
@@ -249,7 +249,7 @@ async function handleUpdateBill(req: Request, res: Response) {
 
     return sendSuccess(res, 200, { bill }, 'Bill updated successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'BILL_UPDATE_ERROR', 'Failed to update bill: ' + err.message);
+    return sendError(res, 500, 'BILL_UPDATE_ERROR', 'Failed to update bill.');
   }
 }
 
@@ -372,7 +372,7 @@ billsRouter.post('/:id/pay', idempotencyMiddleware, async (req: Request, res: Re
     if (err?.message === 'BILL_ALREADY_PAID') {
       return sendError(res, 409, 'BILL_ALREADY_PAID', 'This bill has already been paid.');
     }
-    return sendError(res, 500, 'BILL_PAY_ERROR', 'Failed to settle bill: ' + err.message);
+    return sendError(res, 500, 'BILL_PAY_ERROR', 'Failed to settle bill.');
   }
 });
 
@@ -405,6 +405,6 @@ billsRouter.delete('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { id: billId }, 'Bill removed successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'BILL_DELETE_ERROR', 'Failed to delete bill: ' + err.message);
+    return sendError(res, 500, 'BILL_DELETE_ERROR', 'Failed to delete bill.');
   }
 });

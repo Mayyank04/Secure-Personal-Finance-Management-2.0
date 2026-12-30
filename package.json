@@ -1,7 +1,7 @@
 {
   "name": "cipherledger-ai",
   "private": true,
-  "version": "3.0.0-phase03",
+  "version": "3.0.0-phase04",
   "type": "module",
   "engines": {
     "node": ">=20.0.0",
@@ -22,6 +22,7 @@
     "test:api": "vitest run tests/integration/api-smoke.test.ts",
     "test:db-integrity": "vitest run tests/integration/database-integrity.test.ts",
     "test:auth-security": "vitest run tests/integration/auth-security.test.ts",
+    "test:api-security": "vitest run tests/integration/api-security.test.ts",
     "test:e2e": "playwright test",
     "db:migrate": "tsx server/db/runMigrations.ts",
     "db:backup": "tsx server/db/backupRestore.ts backup",

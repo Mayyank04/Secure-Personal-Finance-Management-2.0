@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { db } from '../db.js';
+import { getDatabaseAdapter } from '../db/index.js';
 import { persistentSqlite } from '../database.js';
 import { cleanTransactionDescription, predictTransactionCategory } from '../ai_ml.js';
 import { blockchainAdapter } from '../blockchain.js';
@@ -267,14 +268,15 @@ importRouter.post('/csv-preview', (req: Request, res: Response) => {
       },
       previewRows,
     });
-  } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to process statement CSV: ' + err.message });
+  } catch {
+    return res.status(500).json({ error: 'Failed to process statement CSV. Please verify file format.' });
   }
 });
 
-importRouter.post('/csv-confirm', (req: Request, res: Response) => {
+importRouter.post('/csv-confirm', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
+    const adapter = getDatabaseAdapter();
     const { accountId, rows } = req.body as {
       accountId?: string;
       rows: ParsedPreviewRow[];
@@ -284,13 +286,24 @@ importRouter.post('/csv-confirm', (req: Request, res: Response) => {
       return res.status(400).json({ error: 'No transaction rows provided for import.' });
     }
 
-    let targetAccount = accountId ? db.accounts.get(accountId) : undefined;
-    if (targetAccount && targetAccount.userId !== userId) {
-      return res.status(403).json({ error: 'Access Denied: You cannot import transactions into another user’s financial account.' });
-    }
-    if (!targetAccount) {
-      const userAccounts = db.getUserAccounts(userId);
-      targetAccount = userAccounts[0];
+    let targetAccount = undefined;
+    if (accountId) {
+      targetAccount = (await adapter.getAccountForUser(String(accountId), userId)) || undefined;
+      if (!targetAccount) {
+        const memAcc = db.accounts.get(String(accountId));
+        if (memAcc && memAcc.userId === userId) {
+          targetAccount = memAcc;
+        }
+      }
+      if (!targetAccount) {
+        return res.status(403).json({
+          error: 'Access Denied: You cannot import transactions into another user’s financial account.',
+          code: 'ACCOUNT_OWNERSHIP_REQUIRED',
+        });
+      }
+    } else {
+      const userAccounts = await adapter.getAccountsForUser(userId);
+      targetAccount = userAccounts[0] || db.getUserAccounts(userId)[0];
     }
 
     const importedTxs: Transaction[] = [];
@@ -358,7 +371,7 @@ importRouter.post('/csv-confirm', (req: Request, res: Response) => {
       importedCount: importedTxs.length,
       transactions: importedTxs,
     });
-  } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to import CSV statement records: ' + err.message });
+  } catch {
+    return res.status(500).json({ error: 'Failed to import CSV statement records.' });
   }
 });

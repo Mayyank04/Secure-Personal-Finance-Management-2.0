@@ -69,7 +69,7 @@ loansRouter.get('/', async (req: Request, res: Response) => {
       },
     });
   } catch (err: any) {
-    return sendError(res, 500, 'LOANS_FETCH_ERROR', 'Failed to retrieve debt and loan portfolio: ' + err.message);
+    return sendError(res, 500, 'LOANS_FETCH_ERROR', 'Failed to retrieve debt and loan portfolio.');
   }
 });
 
@@ -93,7 +93,7 @@ loansRouter.get('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { loan });
   } catch (err: any) {
-    return sendError(res, 500, 'LOAN_FETCH_ERROR', 'Failed to retrieve loan: ' + err.message);
+    return sendError(res, 500, 'LOAN_FETCH_ERROR', 'Failed to retrieve loan.');
   }
 });
 
@@ -177,7 +177,7 @@ loansRouter.post('/', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 201, { loan: newLoan }, 'Loan registered successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'LOAN_CREATE_ERROR', 'Failed to create loan record: ' + err.message);
+    return sendError(res, 500, 'LOAN_CREATE_ERROR', 'Failed to create loan record.');
   }
 });
 
@@ -268,7 +268,7 @@ async function handleUpdateLoan(req: Request, res: Response) {
 
     return sendSuccess(res, 200, { loan }, 'Loan updated successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'LOAN_UPDATE_ERROR', 'Failed to update loan: ' + err.message);
+    return sendError(res, 500, 'LOAN_UPDATE_ERROR', 'Failed to update loan.');
   }
 }
 
@@ -395,7 +395,7 @@ loansRouter.post('/:id/payment', idempotencyMiddleware, async (req: Request, res
       `Payment of ₹${amount} recorded for ${loan.loanName}.`
     );
   } catch (err: any) {
-    return sendError(res, 500, 'LOAN_PAYMENT_ERROR', 'Failed to record loan payment: ' + err.message);
+    return sendError(res, 500, 'LOAN_PAYMENT_ERROR', 'Failed to record loan payment.');
   }
 });
 
@@ -428,6 +428,6 @@ loansRouter.delete('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { id: loanId }, 'Loan deleted successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'LOAN_DELETE_ERROR', 'Failed to delete loan: ' + err.message);
+    return sendError(res, 500, 'LOAN_DELETE_ERROR', 'Failed to delete loan.');
   }
 });

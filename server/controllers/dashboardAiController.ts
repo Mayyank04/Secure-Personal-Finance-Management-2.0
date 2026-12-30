@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { Router, type Request } from 'express';
 import { db } from '../db.js';
-import { aiRateLimiter, uploadRateLimiter } from '../security.js';
+import { getDatabaseAdapter } from '../database.js';
+import { createRequestLogger } from '../core/logger.js';
 import {
   cleanTransactionDescription,
   predictTransactionCategory,
@@ -21,31 +22,55 @@ import {
   calculateModelEvaluationMetrics,
 } from '../ai_ml.js';
 import { authenticate } from '../middleware/authenticate.js';
-import type { Budget } from '../types.js';
+import { validateBody } from '../middleware/validate.js';
+import {
+  categorizePreviewSchema,
+  whatIfSimulateSchema,
+  chatMessageSchema,
+  voiceParseSchema,
+  recurringCreateSchema,
+  recurringActionSchema,
+  anomalyActionSchema,
+  aiCategoryFeedbackSchema,
+  aiAnomalyFeedbackSchema,
+} from '../validation/apiSchemas.js';
+import type { Budget, TransactionCategory } from '../types.js';
 
 interface AuthenticatedRequest extends Request {
   userId?: string;
   sessionId?: string;
 }
 
+const VALID_HORIZONS = new Set(['7D', '30D', '90D']);
+
 export const dashboardAiController = Router();
 
-dashboardAiController.post('/api/transactions/categorize-preview', (req, res) => {
-  const { description = '', amount = 0, type = 'EXPENSE' } = req.body || {};
-  const { cleaned, extractedMerchant } = cleanTransactionDescription(String(description));
-  const prediction = predictTransactionCategory(cleaned, Number(amount), type);
+// Deny-by-default authentication for all dashboard, analytics, AI, and reporting routes
+dashboardAiController.post(
+  '/api/transactions/categorize-preview',
+  authenticate,
+  validateBody(categorizePreviewSchema),
+  (req, res) => {
+    const { description, amount, type } = req.body as {
+      description: string;
+      amount: number;
+      type: 'INCOME' | 'EXPENSE';
+    };
+    const { cleaned, extractedMerchant } = cleanTransactionDescription(description);
+    const prediction = predictTransactionCategory(cleaned, amount, type);
 
-  return res.json({
-    cleanDescription: cleaned,
-    extractedMerchant,
-    predictedCategory: prediction.predictedCategory,
-    subcategory: prediction.subcategory,
-    confidence: prediction.confidence,
-    isUncertain: prediction.isUncertain,
-    reasons: prediction.reasons,
-    explanation: prediction.explanation,
-  });
-});
+    return res.json({
+      cleanDescription: cleaned,
+      extractedMerchant,
+      predictedCategory: prediction.predictedCategory,
+      subcategory: prediction.subcategory,
+      confidence: prediction.confidence,
+      isUncertain: prediction.isUncertain,
+      reasons: prediction.reasons,
+      explanation: prediction.explanation,
+    });
+  }
+);
 
 dashboardAiController.get('/api/dashboard', authenticate, (req: AuthenticatedRequest, res) => {
   try {
@@ -72,14 +97,20 @@ dashboardAiController.get('/api/anomalies', authenticate, (req: AuthenticatedReq
   return res.json({ anomalies, total: anomalies.length });
 });
 
-dashboardAiController.post('/api/anomalies/:id/action', authenticate, (req, res) => {
-  const { status = 'CONFIRMED_NORMAL' } = req.body || {};
-  return res.json({ message: `Anomaly updated to ${status}. Feedback recorded.` });
-});
+dashboardAiController.post(
+  '/api/anomalies/:id/action',
+  authenticate,
+  validateBody(anomalyActionSchema),
+  (req, res) => {
+    const { status } = req.body as { status: string };
+    return res.json({ message: `Anomaly updated to ${status}. Feedback recorded.` });
+  }
+);
 
 dashboardAiController.get('/api/forecast', authenticate, (req: AuthenticatedRequest, res) => {
   const userId = req.userId!;
-  const horizon = (req.query.horizon as '7D' | '30D' | '90D') || '30D';
+  const rawHorizon = String(req.query.horizon || '30D').toUpperCase();
+  const horizon = (VALID_HORIZONS.has(rawHorizon) ? rawHorizon : '30D') as '7D' | '30D' | '90D';
   const txs = db.getUserTransactions(userId);
   const forecast = generateMultiHorizonSpendingForecast(txs, userId, horizon);
   return res.json(forecast);
@@ -88,21 +119,27 @@ dashboardAiController.get('/api/forecast', authenticate, (req: AuthenticatedRequ
 dashboardAiController.post(
   '/api/what-if/simulate',
   authenticate,
+  validateBody(whatIfSimulateSchema),
   (req: AuthenticatedRequest, res) => {
     try {
       const userId = req.userId!;
-      const {
-        scenarioName,
-        amount = 20000,
-        category = 'Shopping',
-        isRecurring = false,
-      } = req.body || {};
+      const { scenarioName, amount, category, isRecurring } = req.body as {
+        scenarioName?: string;
+        amount: number;
+        category: string;
+        isRecurring: boolean;
+      };
       const summary = db.getDashboardSummary(userId);
       const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
       const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
 
       const result = simulateWhatIfScenario(
-        { scenarioName, amount: Number(amount), category, isRecurring },
+        {
+          scenarioName: scenarioName || 'Financial Scenario',
+          amount,
+          category: category as TransactionCategory,
+          isRecurring,
+        },
         {
           currentBalance: summary.totalBalance,
           monthlyIncome: summary.monthlyIncome,
@@ -166,61 +203,69 @@ dashboardAiController.get('/api/ai/test-suite', authenticate, (req: Authenticate
   });
 });
 
-dashboardAiController.post('/api/chat', authenticate, async (req: AuthenticatedRequest, res) => {
-  try {
-    const userId = req.userId!;
-    const rateCheck = aiRateLimiter.check(`chat:${userId}`);
-    if (!rateCheck.allowed) {
-      return res.status(429).json({
-        error: `AI assistant rate limit reached. Please wait ${rateCheck.retryAfterSeconds} seconds.`,
-      });
+dashboardAiController.post(
+  '/api/chat',
+  authenticate,
+  validateBody(chatMessageSchema),
+  async (req: AuthenticatedRequest, res) => {
+    const reqLogger = createRequestLogger(String(res.locals.correlationId || 'chat'), 'ai');
+    try {
+      const userId = req.userId!;
+      const adapter = getDatabaseAdapter();
+      const rateCheck = await adapter.checkRateLimit(`ai-chat:${userId}`, 30, 60000);
+      if (!rateCheck.allowed) {
+        return res.status(429).json({
+          error: `AI assistant rate limit reached. Please wait ${rateCheck.retryAfterSeconds} seconds.`,
+          code: 'RATE_LIMIT_EXCEEDED',
+        });
+      }
+
+      const { message } = req.body as { message: string };
+      const summary = db.getDashboardSummary(userId);
+      const user = db.users.get(userId);
+      const txs = db.getUserTransactions(userId);
+      const anomalies = detectAnomalies(txs, userId);
+      const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
+
+      const contextData = {
+        userName: user?.name || 'Account Holder',
+        currency: summary.currency === 'INR' ? '₹' : '$',
+        totalBalance: summary.totalBalance,
+        monthlyIncome: summary.monthlyIncome,
+        monthlyExpenses: summary.monthlyExpenses,
+        budgetTotal: summary.totalBudget,
+        recentTransactions: txs,
+        anomalies,
+        topCategories: summary.categoryDistribution,
+        savingsGoals: goals.map((g) => ({
+          title: g.title,
+          current: g.currentAmount,
+          target: g.targetAmount,
+        })),
+      };
+
+      const result = await queryFinancialAssistant(message, contextData);
+      return res.json(result);
+    } catch (err: unknown) {
+      reqLogger.error('AI chat assistant error', { err });
+      return res.status(500).json({ error: 'Assistant error. Please try again.' });
     }
-
-    const { message } = req.body || {};
-    if (!message || typeof message !== 'string') {
-      return res.status(400).json({ error: 'Message query is required.' });
-    }
-
-    const summary = db.getDashboardSummary(userId);
-    const user = db.users.get(userId);
-    const txs = db.getUserTransactions(userId);
-    const anomalies = detectAnomalies(txs, userId);
-    const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
-
-    const contextData = {
-      userName: user?.name || 'Alex Morgan',
-      currency: summary.currency === 'INR' ? '₹' : '$',
-      totalBalance: summary.totalBalance,
-      monthlyIncome: summary.monthlyIncome,
-      monthlyExpenses: summary.monthlyExpenses,
-      budgetTotal: summary.totalBudget,
-      recentTransactions: txs,
-      anomalies,
-      topCategories: summary.categoryDistribution,
-      savingsGoals: goals.map((g) => ({
-        title: g.title,
-        current: g.currentAmount,
-        target: g.targetAmount,
-      })),
-    };
-
-    const result = await queryFinancialAssistant(message, contextData);
-    return res.json(result);
-  } catch {
-    return res.status(500).json({ error: 'Assistant error. Please try again.' });
   }
-});
+);
 
 dashboardAiController.post(
   '/api/receipt/scan',
   authenticate,
   async (req: AuthenticatedRequest, res) => {
+    const reqLogger = createRequestLogger(String(res.locals.correlationId || 'scan'), 'ai');
     try {
       const userId = req.userId!;
-      const rateCheck = uploadRateLimiter.check(`receipt-scan:${userId}`);
+      const adapter = getDatabaseAdapter();
+      const rateCheck = await adapter.checkRateLimit(`receipt-scan:${userId}`, 15, 60000);
       if (!rateCheck.allowed) {
         return res.status(429).json({
           error: `Receipt scanning rate limit exceeded. Please wait ${rateCheck.retryAfterSeconds} seconds.`,
+          code: 'RATE_LIMIT_EXCEEDED',
         });
       }
 
@@ -233,7 +278,8 @@ dashboardAiController.post(
 
       const scanResult = await parseReceiptData({ imageBase64, text, mimeType });
       return res.json(scanResult);
-    } catch {
+    } catch (err: unknown) {
+      reqLogger.error('Receipt scan error', { err });
       return res
         .status(500)
         .json({ error: 'We could not process this receipt. Please try manual entry.' });
@@ -241,21 +287,22 @@ dashboardAiController.post(
   }
 );
 
-dashboardAiController.post('/api/voice/parse', authenticate, async (req, res) => {
-  try {
-    const { transcript } = req.body || {};
-    if (!transcript || typeof transcript !== 'string') {
-      return res.status(400).json({ error: 'Audio transcript text is required.' });
+dashboardAiController.post(
+  '/api/voice/parse',
+  authenticate,
+  validateBody(voiceParseSchema),
+  async (req, res) => {
+    try {
+      const { transcript } = req.body as { transcript: string };
+      const voiceResult = await parseVoiceExpense(transcript.trim());
+      return res.json(voiceResult);
+    } catch {
+      return res
+        .status(500)
+        .json({ error: 'We could not interpret the spoken expense. Please try again.' });
     }
-
-    const voiceResult = await parseVoiceExpense(transcript.trim());
-    return res.json(voiceResult);
-  } catch {
-    return res
-      .status(500)
-      .json({ error: 'We could not interpret the spoken expense. Please try again.' });
   }
-});
+);
 
 dashboardAiController.get(
   '/api/cashflow/forecast',
@@ -289,51 +336,54 @@ dashboardAiController.get('/api/recurring', authenticate, (req: AuthenticatedReq
   });
 });
 
-dashboardAiController.post('/api/recurring', authenticate, (req: AuthenticatedRequest, res) => {
-  const userId = req.userId!;
-  const {
-    merchant,
-    description,
-    amount,
-    frequency = 'MONTHLY',
-    category = 'Subscriptions',
-    nextDueDate,
-  } = req.body || {};
-  if (!merchant || !amount) {
-    return res.status(400).json({ error: 'Merchant and amount are required.' });
+dashboardAiController.post(
+  '/api/recurring',
+  authenticate,
+  validateBody(recurringCreateSchema),
+  (req: AuthenticatedRequest, res) => {
+    const userId = req.userId!;
+    const { merchant, description, amount, frequency, category, nextDueDate } = req.body as {
+      merchant: string;
+      description?: string;
+      amount: number;
+      frequency: 'WEEKLY' | 'MONTHLY' | 'ANNUAL';
+      category: TransactionCategory;
+      nextDueDate?: string;
+    };
+
+    const recId = 'rec-' + crypto.randomBytes(6).toString('hex');
+    const newRec = {
+      id: recId,
+      userId,
+      merchant,
+      description: description || `${merchant} Subscription`,
+      amount: Number(amount),
+      frequency,
+      category,
+      nextDueDate: nextDueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+      status: 'ACTIVE' as const,
+    };
+
+    db.recurring.set(recId, newRec);
+    return res.status(201).json({ message: 'Recurring payment registered.', subscription: newRec });
   }
-
-  const recId = 'rec-' + crypto.randomBytes(6).toString('hex');
-  const newRec = {
-    id: recId,
-    userId,
-    merchant,
-    description: description || `${merchant} Subscription`,
-    amount: Number(amount),
-    frequency,
-    category,
-    nextDueDate: nextDueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-    status: 'ACTIVE' as const,
-  };
-
-  db.recurring.set(recId, newRec);
-  return res.status(201).json({ message: 'Recurring payment registered.', subscription: newRec });
-});
+);
 
 dashboardAiController.post(
   '/api/recurring/:id/action',
   authenticate,
+  validateBody(recurringActionSchema),
   (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const recId = String(req.params.id);
-    const { status } = req.body || {};
+    const { status } = req.body as { status: 'ACTIVE' | 'PAUSED' | 'CANCELLED' };
 
     const rec = db.recurring.get(recId);
     if (!rec || rec.userId !== userId) {
       return res.status(404).json({ error: 'Recurring payment not found.' });
     }
 
-    if (status) rec.status = status;
+    rec.status = status;
     return res.json({ message: `Subscription status updated to ${status}`, subscription: rec });
   }
 );
@@ -349,30 +399,42 @@ dashboardAiController.get(
   }
 );
 
-dashboardAiController.post('/api/ai/feedback/category', authenticate, (req, res) => {
-  const { description, userCategory } = req.body || {};
-  if (!description || !userCategory) {
-    return res.status(400).json({ error: 'Description and user category required.' });
+dashboardAiController.post(
+  '/api/ai/feedback/category',
+  authenticate,
+  validateBody(aiCategoryFeedbackSchema),
+  (req, res) => {
+    const { description, userCategory } = req.body as { description: string; userCategory: string };
+    recordCategoryFeedback(description, userCategory as TransactionCategory);
+    return res.json({ success: true, message: 'Category feedback recorded successfully.' });
   }
-  recordCategoryFeedback(description, userCategory);
-  return res.json({ success: true, message: 'Category feedback recorded successfully.' });
-});
+);
 
-dashboardAiController.post('/api/ai/feedback/anomaly', authenticate, (req, res) => {
-  const { anomalyId, decision, notes } = req.body || {};
-  if (!anomalyId || !decision) {
-    return res.status(400).json({ error: 'Anomaly ID and decision required.' });
+dashboardAiController.post(
+  '/api/ai/feedback/anomaly',
+  authenticate,
+  validateBody(aiAnomalyFeedbackSchema),
+  (req, res) => {
+    const { anomalyId, decision, notes } = req.body as {
+      anomalyId: string;
+      decision: string;
+      notes?: string;
+    };
+    recordAnomalyFeedback(anomalyId, decision, notes);
+    return res.json({ success: true, message: 'Anomaly feedback recorded successfully.' });
   }
-  recordAnomalyFeedback(anomalyId, decision, notes);
-  return res.json({ success: true, message: 'Anomaly feedback recorded successfully.' });
-});
+);
 
 dashboardAiController.get(
   '/api/reports/monthly',
   authenticate,
   (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
-    const month = (req.query.month as string) || '2026-08';
+    const rawMonth = String(req.query.month || '2026-08').trim();
+    if (!/^\d{4}-\d{2}$/.test(rawMonth)) {
+      return res.status(400).json({ error: 'Invalid month parameter. Expected YYYY-MM format.' });
+    }
+    const month = rawMonth;
     const user = db.users.get(userId);
     const txs = db.getUserTransactions(userId).filter((t) => t.date.startsWith(month));
     const anomalies = detectAnomalies(txs, userId);

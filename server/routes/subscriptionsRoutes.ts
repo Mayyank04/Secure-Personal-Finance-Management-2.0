@@ -105,7 +105,7 @@ subscriptionsRouter.get('/', async (req: Request, res: Response) => {
       },
     });
   } catch (err: any) {
-    return sendError(res, 500, 'SUBSCRIPTIONS_FETCH_ERROR', 'Failed to retrieve subscriptions: ' + err.message);
+    return sendError(res, 500, 'SUBSCRIPTIONS_FETCH_ERROR', 'Failed to retrieve subscriptions.');
   }
 });
 
@@ -133,7 +133,7 @@ subscriptionsRouter.get('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { subscription: sub });
   } catch (err: any) {
-    return sendError(res, 500, 'SUBSCRIPTION_FETCH_ERROR', 'Failed to retrieve subscription: ' + err.message);
+    return sendError(res, 500, 'SUBSCRIPTION_FETCH_ERROR', 'Failed to retrieve subscription.');
   }
 });
 
@@ -207,7 +207,7 @@ subscriptionsRouter.post('/', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 201, { subscription: newSub }, 'Subscription added successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'SUBSCRIPTION_CREATE_ERROR', 'Failed to create subscription: ' + err.message);
+    return sendError(res, 500, 'SUBSCRIPTION_CREATE_ERROR', 'Failed to create subscription.');
   }
 });
 
@@ -288,7 +288,7 @@ async function handleUpdateSubscription(req: Request, res: Response) {
 
     return sendSuccess(res, 200, { subscription: sub }, 'Subscription updated successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'SUBSCRIPTION_UPDATE_ERROR', 'Failed to update subscription: ' + err.message);
+    return sendError(res, 500, 'SUBSCRIPTION_UPDATE_ERROR', 'Failed to update subscription.');
   }
 }
 
@@ -332,7 +332,7 @@ subscriptionsRouter.patch('/:id/status', async (req: Request, res: Response) => 
 
     return sendSuccess(res, 200, { subscription: sub }, `Subscription status updated to ${status}.`);
   } catch (err: any) {
-    return sendError(res, 500, 'SUBSCRIPTION_STATUS_ERROR', 'Failed to update subscription status: ' + err.message);
+    return sendError(res, 500, 'SUBSCRIPTION_STATUS_ERROR', 'Failed to update subscription status.');
   }
 });
 
@@ -365,6 +365,6 @@ subscriptionsRouter.delete('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { id: subId }, 'Subscription removed.');
   } catch (err: any) {
-    return sendError(res, 500, 'SUBSCRIPTION_DELETE_ERROR', 'Failed to delete subscription: ' + err.message);
+    return sendError(res, 500, 'SUBSCRIPTION_DELETE_ERROR', 'Failed to delete subscription.');
   }
 });

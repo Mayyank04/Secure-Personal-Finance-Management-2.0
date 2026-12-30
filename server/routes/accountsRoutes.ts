@@ -59,7 +59,7 @@ accountsRouter.get('/', async (req: Request, res: Response) => {
       accountCount: accounts.length,
     });
   } catch (err: any) {
-    return sendError(res, 500, 'ACCOUNTS_FETCH_ERROR', 'Failed to retrieve accounts summary: ' + err.message);
+    return sendError(res, 500, 'ACCOUNTS_FETCH_ERROR', 'Failed to retrieve accounts summary.');
   }
 });
 
@@ -141,7 +141,7 @@ accountsRouter.post('/', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 201, { account: newAccount }, 'Financial account created successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'ACCOUNT_CREATE_ERROR', 'Failed to create financial account: ' + err.message);
+    return sendError(res, 500, 'ACCOUNT_CREATE_ERROR', 'Failed to create financial account.');
   }
 });
 
@@ -165,7 +165,7 @@ accountsRouter.get('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { account: acc });
   } catch (err: any) {
-    return sendError(res, 500, 'ACCOUNT_FETCH_ERROR', 'Failed to retrieve account: ' + err.message);
+    return sendError(res, 500, 'ACCOUNT_FETCH_ERROR', 'Failed to retrieve account.');
   }
 });
 
@@ -252,7 +252,7 @@ async function handleUpdateAccount(req: Request, res: Response) {
 
     return sendSuccess(res, 200, { account: acc }, 'Account updated successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'ACCOUNT_UPDATE_ERROR', 'Failed to update financial account: ' + err.message);
+    return sendError(res, 500, 'ACCOUNT_UPDATE_ERROR', 'Failed to update financial account.');
   }
 }
 
@@ -296,7 +296,7 @@ accountsRouter.patch('/:id/status', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { account: acc }, `Account status updated to ${status}.`);
   } catch (err: any) {
-    return sendError(res, 500, 'ACCOUNT_STATUS_ERROR', 'Failed to update account status: ' + err.message);
+    return sendError(res, 500, 'ACCOUNT_STATUS_ERROR', 'Failed to update account status.');
   }
 });
 
@@ -355,7 +355,7 @@ accountsRouter.delete('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { id: accountId }, 'Financial account removed successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'ACCOUNT_DELETE_ERROR', 'Failed to delete account: ' + err.message);
+    return sendError(res, 500, 'ACCOUNT_DELETE_ERROR', 'Failed to delete account.');
   }
 });
 
@@ -380,6 +380,6 @@ accountsRouter.get('/:id/transactions', async (req: Request, res: Response) => {
     const txs = db.getUserTransactions(userId).filter(t => t.accountId === accountId);
     return sendSuccess(res, 200, { transactions: txs, count: txs.length });
   } catch (err: any) {
-    return sendError(res, 500, 'ACCOUNT_TX_FETCH_ERROR', 'Failed to retrieve account transactions: ' + err.message);
+    return sendError(res, 500, 'ACCOUNT_TX_FETCH_ERROR', 'Failed to retrieve account transactions.');
   }
 });

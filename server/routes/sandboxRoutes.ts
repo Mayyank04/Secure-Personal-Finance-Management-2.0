@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { db } from '../db.js';
+import { getDatabaseAdapter } from '../db/index.js';
 import { persistentSqlite } from '../database.js';
 import {
   AVAILABLE_SANDBOX_PROVIDERS,
@@ -60,14 +61,15 @@ sandboxRouter.get('/sync/:providerId', async (req: Request, res: Response) => {
     const result = await adapter.fetchTransactions('2026-08-01', '2026-08-31', existingUserTxs);
 
     return res.json(result);
-  } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to sync with sandbox provider: ' + err.message });
+  } catch {
+    return res.status(500).json({ error: 'Failed to sync with sandbox provider.' });
   }
 });
 
-sandboxRouter.post('/import', (req: Request, res: Response) => {
+sandboxRouter.post('/import', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
+    const adapter = getDatabaseAdapter();
     const {
       accountId,
       accountName = 'Sandbox Financial Account',
@@ -82,10 +84,24 @@ sandboxRouter.post('/import', (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Please select at least one transaction to import.' });
     }
 
-    let targetAccount = accountId ? db.accounts.get(accountId) : undefined;
-    if (!targetAccount) {
-      const userAccounts = db.getUserAccounts(userId);
-      targetAccount = userAccounts[0];
+    let targetAccount = undefined;
+    if (accountId) {
+      targetAccount = (await adapter.getAccountForUser(String(accountId), userId)) || undefined;
+      if (!targetAccount) {
+        const memAcc = db.accounts.get(String(accountId));
+        if (memAcc && memAcc.userId === userId) {
+          targetAccount = memAcc;
+        }
+      }
+      if (!targetAccount) {
+        return res.status(403).json({
+          error: 'Access Denied: You cannot import sandbox transactions into another user’s account.',
+          code: 'ACCOUNT_OWNERSHIP_REQUIRED',
+        });
+      }
+    } else {
+      const userAccounts = await adapter.getAccountsForUser(userId);
+      targetAccount = userAccounts[0] || db.getUserAccounts(userId)[0];
     }
 
     const importedTransactions: Transaction[] = [];

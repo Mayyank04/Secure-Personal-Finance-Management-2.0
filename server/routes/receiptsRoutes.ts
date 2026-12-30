@@ -19,7 +19,8 @@ receiptsRouter.get('/', async (req: Request, res: Response) => {
     }
 
     const enhanced = receipts.map(r => {
-      const linkedTx = r.linkedTransactionId ? db.transactions.get(r.linkedTransactionId) : undefined;
+      const candidateTx = r.linkedTransactionId ? db.transactions.get(r.linkedTransactionId) : undefined;
+      const linkedTx = candidateTx && candidateTx.userId === userId ? candidateTx : undefined;
       return {
         ...r,
         linkedTransaction: linkedTx
@@ -117,8 +118,8 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
       receipt: newReceipt,
       needsReview: status === 'NEEDS_REVIEW',
     });
-  } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to process receipt: ' + err.message });
+  } catch {
+    return res.status(500).json({ error: 'Failed to process receipt. Please try again.' });
   }
 });
 
@@ -130,7 +131,8 @@ receiptsRouter.get('/:id', (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Receipt not found in vault.' });
   }
 
-  const linkedTx = rcpt.linkedTransactionId ? db.transactions.get(rcpt.linkedTransactionId) : undefined;
+  const candidateTx = rcpt.linkedTransactionId ? db.transactions.get(rcpt.linkedTransactionId) : undefined;
+  const linkedTx = candidateTx && candidateTx.userId === userId ? candidateTx : undefined;
   return res.json({ receipt: rcpt, linkedTransaction: linkedTx });
 });
 
@@ -168,10 +170,11 @@ receiptsRouter.put('/:id', async (req: Request, res: Response) => {
   }
 });
 
-receiptsRouter.post('/:id/link', (req: Request, res: Response) => {
+receiptsRouter.post('/:id/link', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
-    const rcpt = db.receipts.get(req.params.id);
+    const adapter = getDatabaseAdapter();
+    const rcpt = (await adapter.getReceiptForUser(req.params.id, userId)) || db.receipts.get(req.params.id);
 
     if (!rcpt || rcpt.userId !== userId) {
       return res.status(404).json({ error: 'Receipt not found.' });
@@ -190,6 +193,26 @@ receiptsRouter.post('/:id/link', (req: Request, res: Response) => {
       rcpt.linkedTransactionId = targetTx.id;
       rcpt.processingStatus = 'LINKED';
     } else if (createNewTransaction) {
+      let targetAccount = undefined;
+      if (accountId) {
+        targetAccount = (await adapter.getAccountForUser(String(accountId), userId)) || undefined;
+        if (!targetAccount) {
+          const memAcc = db.accounts.get(String(accountId));
+          if (memAcc && memAcc.userId === userId) {
+            targetAccount = memAcc;
+          }
+        }
+        if (!targetAccount) {
+          return res.status(403).json({
+            error: 'Access Denied: Target financial account not found or does not belong to you.',
+            code: 'ACCOUNT_OWNERSHIP_REQUIRED',
+          });
+        }
+      } else {
+        const userAccounts = await adapter.getAccountsForUser(userId);
+        targetAccount = userAccounts[0] || db.getUserAccounts(userId)[0];
+      }
+
       const txId = 'tx-' + crypto.randomBytes(8).toString('hex');
       const canonicalData = {
         id: txId,
@@ -203,8 +226,6 @@ receiptsRouter.post('/:id/link', (req: Request, res: Response) => {
 
       const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
       const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
-
-      const targetAccount = accountId ? db.accounts.get(accountId) : db.getUserAccounts(userId)[0];
 
       const newTx: Transaction = {
         id: txId,
@@ -272,7 +293,7 @@ receiptsRouter.post('/:id/unlink', (req: Request, res: Response) => {
 
   if (rcpt.linkedTransactionId) {
     const tx = db.transactions.get(rcpt.linkedTransactionId);
-    if (tx) tx.receiptId = undefined;
+    if (tx && tx.userId === userId) tx.receiptId = undefined;
   }
 
   rcpt.linkedTransactionId = undefined;
@@ -323,7 +344,7 @@ receiptsRouter.delete('/:id', async (req: Request, res: Response) => {
 
   if (rcpt.linkedTransactionId) {
     const tx = db.transactions.get(rcpt.linkedTransactionId);
-    if (tx) tx.receiptId = undefined;
+    if (tx && tx.userId === userId) tx.receiptId = undefined;
   }
 
   await adapter.deleteReceipt(req.params.id);

@@ -92,6 +92,9 @@ jobs:
       - name: Run Phase 03 Authentication, MFA, recovery & CSRF security tests
         run: npm run test:auth-security
 
+      - name: Run Phase 04 API authorization, HTTP defenses & OpenAPI security tests
+        run: npm run test:api-security
+
       - name: Run PostgreSQL connectivity & migration tests
         run: npm run db:test
 

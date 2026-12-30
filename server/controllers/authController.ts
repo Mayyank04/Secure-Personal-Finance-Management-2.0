@@ -33,6 +33,8 @@ import {
   ensureCsrfCookie,
   isBrowserCookieClient,
 } from '../middleware/cookiesAndCsrf.js';
+import { validateBody } from '../middleware/validate.js';
+import { onboardingSchema } from '../validation/apiSchemas.js';
 import { authRepository } from '../repositories/authRepository.js';
 import { normalizeEmail, buildDefaultProfile, toPublicUser } from '../services/authService.js';
 import {
@@ -1550,6 +1552,7 @@ authController.post(
 authController.patch(
   '/api/profile/onboarding',
   authenticate,
+  validateBody(onboardingSchema),
   async (req: AuthenticatedRequest, res) => {
     try {
       const userId = req.userId!;

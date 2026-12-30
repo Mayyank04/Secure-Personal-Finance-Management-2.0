@@ -43,7 +43,7 @@ kycRouter.get('/status', async (req: Request, res: Response) => {
       kyc: sanitized,
     });
   } catch (err: any) {
-    return sendError(res, 500, 'KYC_STATUS_ERROR', 'Failed to retrieve KYC status: ' + err.message);
+    return sendError(res, 500, 'KYC_STATUS_ERROR', 'Failed to retrieve KYC status.');
   }
 });
 
@@ -68,7 +68,7 @@ kycRouter.get('/', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { kyc: sanitized });
   } catch (err: any) {
-    return sendError(res, 500, 'KYC_FETCH_ERROR', 'Failed to retrieve KYC record: ' + err.message);
+    return sendError(res, 500, 'KYC_FETCH_ERROR', 'Failed to retrieve KYC record.');
   }
 });
 
@@ -148,7 +148,7 @@ kycRouter.post('/submit', async (req: Request, res: Response) => {
       kyc: newKycRecord,
     }, 'KYC documents submitted successfully. Status is now UNDER_REVIEW.');
   } catch (err: any) {
-    return sendError(res, 500, 'KYC_SUBMIT_ERROR', 'Failed to process KYC submission: ' + err.message);
+    return sendError(res, 500, 'KYC_SUBMIT_ERROR', 'Failed to process KYC submission.');
   }
 });
 
@@ -202,7 +202,7 @@ kycRouter.patch('/', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { kyc }, 'KYC profile updated successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'KYC_UPDATE_ERROR', 'Failed to update KYC profile: ' + err.message);
+    return sendError(res, 500, 'KYC_UPDATE_ERROR', 'Failed to update KYC profile.');
   }
 });
 
@@ -276,7 +276,7 @@ kycRouter.post('/review', async (req: Request, res: Response) => {
       kyc,
     }, `KYC status updated to ${kyc.status}.`);
   } catch (err: any) {
-    return sendError(res, 500, 'KYC_REVIEW_ERROR', 'Failed to process KYC review: ' + err.message);
+    return sendError(res, 500, 'KYC_REVIEW_ERROR', 'Failed to process KYC review.');
   }
 });
 
@@ -296,6 +296,6 @@ kycRouter.post('/reset', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { status: 'NOT_STARTED' }, 'KYC record reset successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'KYC_RESET_ERROR', 'Failed to reset KYC record: ' + err.message);
+    return sendError(res, 500, 'KYC_RESET_ERROR', 'Failed to reset KYC record.');
   }
 });

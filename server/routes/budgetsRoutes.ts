@@ -71,7 +71,7 @@ budgetsRouter.get('/', async (req: Request, res: Response) => {
     const budgetsWithProgress = list.map(b => computeBudgetProgress(b, userId));
     return sendSuccess(res, 200, { budgets: budgetsWithProgress });
   } catch (err: any) {
-    return sendError(res, 500, 'BUDGET_FETCH_ERROR', 'Failed to retrieve budgets: ' + err.message);
+    return sendError(res, 500, 'BUDGET_FETCH_ERROR', 'Failed to retrieve budgets.');
   }
 });
 
@@ -96,7 +96,7 @@ budgetsRouter.get('/:id', async (req: Request, res: Response) => {
     const budgetWithProgress = computeBudgetProgress(budget, userId);
     return sendSuccess(res, 200, { budget: budgetWithProgress });
   } catch (err: any) {
-    return sendError(res, 500, 'BUDGET_FETCH_ERROR', 'Failed to retrieve budget: ' + err.message);
+    return sendError(res, 500, 'BUDGET_FETCH_ERROR', 'Failed to retrieve budget.');
   }
 });
 
@@ -149,7 +149,7 @@ budgetsRouter.post('/', async (req: Request, res: Response) => {
     const budgetWithProgress = computeBudgetProgress(newBudget, userId);
     return sendSuccess(res, 201, { budget: budgetWithProgress }, 'Budget configured successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'BUDGET_CREATE_ERROR', 'Failed to configure budget: ' + err.message);
+    return sendError(res, 500, 'BUDGET_CREATE_ERROR', 'Failed to configure budget.');
   }
 });
 
@@ -215,7 +215,7 @@ async function handleUpdateBudget(req: Request, res: Response) {
     const budgetWithProgress = computeBudgetProgress(budget, userId);
     return sendSuccess(res, 200, { budget: budgetWithProgress }, 'Budget updated successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'BUDGET_UPDATE_ERROR', 'Failed to update budget: ' + err.message);
+    return sendError(res, 500, 'BUDGET_UPDATE_ERROR', 'Failed to update budget.');
   }
 }
 
@@ -251,6 +251,6 @@ budgetsRouter.delete('/:id', async (req: Request, res: Response) => {
 
     return sendSuccess(res, 200, { id: budgetId }, 'Budget removed successfully.');
   } catch (err: any) {
-    return sendError(res, 500, 'BUDGET_DELETE_ERROR', 'Failed to delete budget: ' + err.message);
+    return sendError(res, 500, 'BUDGET_DELETE_ERROR', 'Failed to delete budget.');
   }
 });
