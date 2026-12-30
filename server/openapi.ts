@@ -6,13 +6,15 @@ export const openApiSpec = {
   openapi: '3.1.0',
   info: {
     title: 'CipherLedger AI — Secure Personal Finance Management API',
-    version: '3.0.0-phase04',
+    version: '3.0.0-phase05',
     description: `
 **Secure Personal Finance Management System**
 
 Production-hardened, PostgreSQL-backed REST API featuring Argon2id password hashing,
 HttpOnly SameSite=Lax session cookies with double-submit CSRF protection, RFC 6238 TOTP MFA
-with AES-256-GCM encrypted secrets and replay protection, PostgreSQL Row-Level Security (RLS),
+with AES-256-GCM encrypted secrets and replay protection, AES-256-GCM encrypted KYC fields and private
+file vault with short-lived expiring download tokens, server-side AI PII redaction, purpose-specific
+consent enforcement, configurable retention cleanup, PostgreSQL Row-Level Security (RLS),
 exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-scoped SHA-256 ledger verification.
 
 ### Authentication
@@ -991,16 +993,78 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
     },
     '/api/privacy': {
       get: {
-        summary: 'Get User Privacy & AI Consent Preferences',
+        summary: 'Get User Privacy, AI Consent Preferences & Retention Policy',
         tags: ['Profile & Privacy'],
         security: [{ CookieAuth: [] }, { BearerAuth: [] }],
-        responses: { 200: { description: 'Privacy settings returned' } },
+        responses: { 200: { description: 'Privacy settings and retention policy returned' } },
       },
       patch: {
-        summary: 'Update Strict Allowlisted Privacy Preferences',
+        summary: 'Update Strict Allowlisted Purpose-Specific Privacy Preferences',
         tags: ['Profile & Privacy'],
         security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
         responses: { 200: { description: 'Privacy settings updated' }, 400: { description: 'Unknown or invalid fields rejected' } },
+      },
+    },
+    '/api/privacy/consent/withdraw': {
+      post: {
+        summary: 'Immediately Withdraw Specific or All Optional Processing Consents',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Consents withdrawn and anchored to audit trail' } },
+      },
+    },
+    '/api/privacy/retention': {
+      get: {
+        summary: 'Get Data Retention Policy Window (30–3650 days)',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Retention policy returned' } },
+      },
+      patch: {
+        summary: 'Update Data Retention Policy Window',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Retention window updated' }, 400: { description: 'Out-of-range retention days' } },
+      },
+    },
+    '/api/privacy/retention/purge': {
+      post: {
+        summary: 'Run Retention Cleanup for Expired Tokens, Sessions & Aged Notifications',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Retention cleanup report returned' } },
+      },
+    },
+    '/api/privacy/export-ticket': {
+      post: {
+        summary: 'Issue Short-Lived (5 min) Expiring Personal Data Export Download Ticket',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Expiring export download ticket returned' } },
+      },
+    },
+    '/api/export/data': {
+      get: {
+        summary: 'Download Tenant Personal Data Export (Authenticated Session or Expiring Ticket)',
+        tags: ['Profile & Privacy'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'JSON personal data dossier returned' }, 401: { description: 'Missing/expired credentials or ticket' } },
+      },
+    },
+    '/api/files/{fileId}/download-token': {
+      post: {
+        summary: 'Issue 60-Second HMAC-Signed Download Token for an Owned Private Encrypted File',
+        tags: ['Receipts & Calendar'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Expiring download URL returned' }, 404: { description: 'File not found or not owned' } },
+      },
+    },
+    '/api/files/{fileId}/download': {
+      get: {
+        summary: 'Stream Decrypted Private File via Expiring Signed Token',
+        tags: ['Receipts & Calendar'],
+        parameters: [{ name: 'token', in: 'query', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: 'Decrypted file bytes streamed with no-store headers' }, 401: { description: 'Missing or expired token' }, 403: { description: 'Cross-user access blocked' } },
       },
     },
     '/api/receipts': {

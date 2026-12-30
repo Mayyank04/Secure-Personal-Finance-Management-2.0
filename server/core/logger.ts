@@ -1,4 +1,5 @@
 import { getEnvConfig } from '../config/env.js';
+import { redactPiiFromText } from '../services/piiRedaction.js';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
 
@@ -11,17 +12,19 @@ const LEVEL_PRIORITY: Record<LogLevel, number> = {
 };
 
 const SENSITIVE_KEY_PATTERN =
-  /(pass(word|phrase)?|secret|token|authorization|cookie|api[-_]?key|salt|hash|mfa[-_]?secret|recovery[-_]?codes?|document[-_]?number|database[-_]?url|private[-_]?key|connection[-_]?string)/i;
+  /(pass(word|phrase)?|secret|token|ticket|authorization|cookie|api[-_]?key|salt|hash|mfa[-_]?secret|recovery[-_]?codes?|document[-_]?number|database[-_]?url|private[-_]?key|connection[-_]?string|date[-_]?of[-_]?birth|dob|address|aadhaar|pan[-_]?number|ssn|card[-_]?number|account[-_]?number|ocr[-_]?text|raw[-_]?text|image[-_]?base64|image[-_]?data|document[-_]?image[-_]?uri)/i;
 
 const CREDENTIAL_URL_PATTERN = /(postgres(?:ql)?:\/\/[^:\s/]+:)([^@\s/]+)(@)/gi;
 const BEARER_PATTERN = /(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi;
-const QUERY_TOKEN_PATTERN = /([?&](?:token|resetToken|verificationToken|api_key|key)=)([^&\s]+)/gi;
+const QUERY_TOKEN_PATTERN =
+  /([?&](?:token|ticket|resetToken|verificationToken|api_key|key)=)([^&\s]+)/gi;
 
 export function redactString(input: string): string {
-  return input
+  const credentialScrubbed = input
     .replace(CREDENTIAL_URL_PATTERN, '$1***REDACTED***$3')
     .replace(BEARER_PATTERN, '$1***REDACTED***')
     .replace(QUERY_TOKEN_PATTERN, '$1***REDACTED***');
+  return redactPiiFromText(credentialScrubbed);
 }
 
 export function redactValue(value: unknown, depth = 0): unknown {

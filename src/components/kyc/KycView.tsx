@@ -37,12 +37,14 @@ export const KycView: React.FC = () => {
   const [dateOfBirth, setDateOfBirth] = useState<string>('1995-05-12');
   const [address, setAddress] = useState<string>('742 Evergreen Terrace, Sector 4, Bangalore');
   const [country, setCountry] = useState<string>('India');
-  const [documentType, setDocumentType] = useState<KycDocumentType>('NATIONAL_ID');
-  const [documentNumber, setDocumentNumber] = useState<string>('9842 1092 8491');
+  const [documentType, setDocumentType] = useState<KycDocumentType>('DEMO_ID');
+  const [documentNumber, setDocumentNumber] = useState<string>('DEMO-SIM-8491');
   const [documentImageUri, setDocumentImageUri] = useState<string>('');
   const [showMasked, setShowMasked] = useState<boolean>(true);
 
-  const [reviewerNotes, setReviewerNotes] = useState<string>('Biometric & facial integrity verified against simulated identity registry.');
+  const [reviewerNotes, setReviewerNotes] = useState<string>(
+    'Simulated demonstration review note (no real identity registry contacted).'
+  );
 
   const fetchKycStatus = async () => {
     try {
@@ -74,17 +76,17 @@ export const KycView: React.FC = () => {
   const loadSampleDocument = (type: KycDocumentType) => {
     setDocumentType(type);
     if (type === 'PASSPORT') {
-      setDocumentNumber('Z7892014');
-      setReviewerNotes('Machine Readable Zone (MRZ) checksum verified.');
+      setDocumentNumber('DEMO-PASS-2014');
+      setReviewerNotes('Synthetic passport demonstration preset selected.');
     } else if (type === 'DRIVING_LICENSE') {
-      setDocumentNumber('DL-042011002348');
-      setReviewerNotes('Transport Department simulated database verified.');
-    } else if (type === 'NATIONAL_ID') {
-      setDocumentNumber('5421 9802 1204');
-      setReviewerNotes('Simulated UIDAI demographic hash matched.');
+      setDocumentNumber('DEMO-DL-002348');
+      setReviewerNotes('Synthetic driving license demonstration preset selected.');
+    } else if (type === 'DEMO_ID') {
+      setDocumentNumber('DEMO-SIM-8491');
+      setReviewerNotes('Synthetic demonstration identifier preset selected.');
     } else {
-      setDocumentNumber('VTR-9021849');
-      setReviewerNotes('Electoral roll simulated record matched.');
+      setDocumentNumber('DEMO-VTR-21849');
+      setReviewerNotes('Synthetic non-regulated demonstration preset selected.');
     }
   };
 
@@ -169,7 +171,8 @@ export const KycView: React.FC = () => {
       await api.resetKyc();
       setStatus('NOT_STARTED');
       setKycData(null);
-      setDocumentNumber('5421 9802 1204');
+      setDocumentType('DEMO_ID');
+      setDocumentNumber('DEMO-SIM-8491');
       setDocumentImageUri('');
       setMessage({ type: 'success', text: 'KYC record reset to NOT_STARTED.' });
     } catch (err: any) {
@@ -185,7 +188,7 @@ export const KycView: React.FC = () => {
         return (
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold shadow-2xs">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>KYC LEVEL 2 (VERIFIED)</span>
+            <span>SIMULATED DEMO: APPROVED</span>
           </div>
         );
       case 'UNDER_REVIEW':
@@ -247,12 +250,13 @@ export const KycView: React.FC = () => {
         </div>
       </div>
 
-      <div className="p-4 rounded-2xl bg-emerald-50/40 border border-emerald-100 flex items-start gap-3">
-        <Info className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-        <div className="text-xs text-emerald-950 space-y-1">
-          <div className="font-bold">Educational & Academic Transparency Notice</div>
-          <p className="text-emerald-800 leading-relaxed">
-            This module represents an authentic <strong>KYC / Identity Verification Simulation Workflow</strong>. In compliance with security principles, no real government databases (Aadhaar/UIDAI, Passport Seva, DigiLocker) are contacted; all verification records are anchored into the Hyperledger Fabric-compatible ledger simulation for full audit integrity.
+      <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-start gap-3">
+        <Info className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+        <div className="text-xs text-amber-950 space-y-1">
+          <div className="font-bold">Simulated Demonstration Only — Not Regulated Identity Verification</div>
+          <p className="text-amber-900 leading-relaxed">
+            This module demonstrates encrypted intake and role-restricted review workflows using synthetic data.
+            <strong> Do not enter real Aadhaar, PAN, passport, or government ID numbers</strong> — regulated Indian government ID formats are automatically rejected by our data-minimization policy. Submitted demonstration fields and files are encrypted at rest with AES-256-GCM.
           </p>
         </div>
       </div>
@@ -284,27 +288,27 @@ export const KycView: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[11px] font-semibold text-slate-400">Sample Presets:</span>
+                <span className="text-[11px] font-semibold text-slate-400">Synthetic Presets:</span>
                 <button
                   type="button"
-                  onClick={() => loadSampleDocument('NATIONAL_ID')}
+                  onClick={() => loadSampleDocument('DEMO_ID')}
                   className="px-2 py-1 rounded-lg text-[10px] font-mono font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
                 >
-                  National ID
+                  Demo ID
                 </button>
                 <button
                   type="button"
                   onClick={() => loadSampleDocument('PASSPORT')}
                   className="px-2 py-1 rounded-lg text-[10px] font-mono font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
                 >
-                  Passport
+                  Demo Passport
                 </button>
                 <button
                   type="button"
                   onClick={() => loadSampleDocument('DRIVING_LICENSE')}
                   className="px-2 py-1 rounded-lg text-[10px] font-mono font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors"
                 >
-                  License
+                  Demo License
                 </button>
               </div>
             </div>
@@ -343,10 +347,10 @@ export const KycView: React.FC = () => {
                     onChange={(e) => setDocumentType(e.target.value as KycDocumentType)}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-emerald-600 focus:bg-white transition-all shadow-2xs cursor-pointer"
                   >
-                    <option value="NATIONAL_ID">National ID / Aadhaar Card (Demo)</option>
-                    <option value="PASSPORT">International Passport</option>
-                    <option value="DRIVING_LICENSE">Driver's License</option>
-                    <option value="VOTER_ID">Voter Identification Card</option>
+                    <option value="DEMO_ID">Synthetic Demo ID (Recommended)</option>
+                    <option value="PASSPORT">Sample Passport (Demo Only)</option>
+                    <option value="DRIVING_LICENSE">Sample Driver&apos;s License (Demo Only)</option>
+                    <option value="VOTER_ID">Sample ID Card (Demo Only)</option>
                   </select>
                 </div>
 
@@ -367,7 +371,7 @@ export const KycView: React.FC = () => {
                     required
                     value={documentNumber}
                     onChange={(e) => setDocumentNumber(e.target.value)}
-                    placeholder="e.g. 5421 9802 1204"
+                    placeholder="e.g. DEMO-SIM-8491 (no real IDs)"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-800 focus:outline-none focus:border-emerald-600 focus:bg-white transition-all shadow-2xs"
                   />
                 </div>
@@ -403,7 +407,7 @@ export const KycView: React.FC = () => {
                     <div className="text-xs font-semibold text-slate-700">
                       {documentImageUri ? 'Document Attached (Click to Replace)' : 'Click to Upload Document Photo / PDF'}
                     </div>
-                    <p className="text-[10px] text-slate-400">PNG, JPG, PDF up to 5MB (Encrypted storage in SQLite)</p>
+                    <p className="text-[10px] text-slate-400">PNG, JPG, WebP, PDF up to 5MB (AES-256-GCM encrypted private vault)</p>
                   </label>
                 </div>
               </div>

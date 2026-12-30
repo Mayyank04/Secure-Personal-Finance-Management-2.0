@@ -9,6 +9,9 @@ const envSchema = z.object({
   SESSION_SECRET: z.string().trim().optional(),
   AUTH_SECRET: z.string().trim().optional(),
   MFA_ENCRYPTION_KEY: z.string().trim().optional(),
+  DATA_ENCRYPTION_KEY: z.string().trim().optional(),
+  PRIVATE_STORAGE_DIR: z.string().trim().optional(),
+  DEFAULT_RETENTION_DAYS: z.coerce.number().int().min(30).max(3650).default(365),
   EMAIL_PROVIDER: z.enum(['resend', 'webhook', 'capture', 'disabled']).optional(),
   RESEND_API_KEY: z.string().trim().optional(),
   EMAIL_FROM: z.string().trim().optional(),
@@ -42,6 +45,9 @@ export interface AppEnvConfig {
   databaseUrl?: string;
   sessionSecret?: string;
   mfaEncryptionKey?: string;
+  dataEncryptionKey?: string;
+  privateStorageDir?: string;
+  defaultRetentionDays: number;
   emailProvider: EmailProviderMode;
   resendApiKey?: string;
   emailFrom: string;
@@ -68,6 +74,9 @@ function computeEnvFingerprint(raw: NodeJS.ProcessEnv): string {
     raw.SESSION_SECRET ?? '',
     raw.AUTH_SECRET ?? '',
     raw.MFA_ENCRYPTION_KEY ?? '',
+    raw.DATA_ENCRYPTION_KEY ?? '',
+    raw.PRIVATE_STORAGE_DIR ?? '',
+    raw.DEFAULT_RETENTION_DAYS ?? '',
     raw.EMAIL_PROVIDER ?? '',
     raw.RESEND_API_KEY ?? '',
     raw.EMAIL_FROM ?? '',
@@ -91,6 +100,9 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     SESSION_SECRET: raw.SESSION_SECRET,
     AUTH_SECRET: raw.AUTH_SECRET,
     MFA_ENCRYPTION_KEY: raw.MFA_ENCRYPTION_KEY,
+    DATA_ENCRYPTION_KEY: raw.DATA_ENCRYPTION_KEY,
+    PRIVATE_STORAGE_DIR: raw.PRIVATE_STORAGE_DIR,
+    DEFAULT_RETENTION_DAYS: raw.DEFAULT_RETENTION_DAYS || '365',
     EMAIL_PROVIDER:
       raw.EMAIL_PROVIDER === 'resend' ||
       raw.EMAIL_PROVIDER === 'webhook' ||
@@ -176,6 +188,9 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     databaseUrl: data.DATABASE_URL || undefined,
     sessionSecret: resolvedSecret || undefined,
     mfaEncryptionKey: data.MFA_ENCRYPTION_KEY || undefined,
+    dataEncryptionKey: data.DATA_ENCRYPTION_KEY || undefined,
+    privateStorageDir: data.PRIVATE_STORAGE_DIR || undefined,
+    defaultRetentionDays: data.DEFAULT_RETENTION_DAYS,
     emailProvider,
     resendApiKey,
     emailFrom: data.EMAIL_FROM || 'CipherLedger AI <no-reply@cipherledger.local>',
@@ -251,6 +266,10 @@ export function getSafeEnvSummary(raw: NodeJS.ProcessEnv = process.env): Record<
     databaseTarget,
     sessionSecretConfigured: Boolean(cfg.sessionSecret && cfg.sessionSecret.length >= 32),
     mfaEncryptionKeyDedicated: Boolean(cfg.mfaEncryptionKey && cfg.mfaEncryptionKey.length >= 32),
+    dataEncryptionKeyDedicated: Boolean(
+      cfg.dataEncryptionKey && cfg.dataEncryptionKey.length >= 32
+    ),
+    defaultRetentionDays: cfg.defaultRetentionDays,
     emailProvider: cfg.emailProvider,
     emailConfigured: cfg.emailProvider === 'resend' || cfg.emailProvider === 'webhook',
     demoMode: cfg.demoMode,

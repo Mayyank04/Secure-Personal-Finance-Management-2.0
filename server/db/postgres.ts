@@ -8,7 +8,12 @@ import {
   formatMoneyDecimal,
   computeTransactionBalanceDelta,
 } from '../core/money.js';
-import { hashOpaqueToken, verifyAndConsumeRecoveryCode } from '../security.js';
+import {
+  hashOpaqueToken,
+  verifyAndConsumeRecoveryCode,
+  encryptSensitiveField,
+  decryptSensitiveField,
+} from '../security.js';
 import {
   User,
   UserProfile,
@@ -360,6 +365,8 @@ export class PostgresAdapter implements IDatabaseAdapter {
       items: r.line_items_json ? JSON.parse(r.line_items_json) : [],
       processingStatus: r.processing_status,
       linkedTransactionId: r.linked_transaction_id || undefined,
+      privateFileId: r.private_file_id || undefined,
+      hasAttachment: Boolean(r.private_file_id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }));
@@ -386,13 +393,14 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
   public async saveReceipt(rcpt: ReceiptRecord): Promise<void> {
     await this.execute(
-      `INSERT INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, processing_status, linked_transaction_id, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+      `INSERT INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, private_file_id, processing_status, linked_transaction_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
        ON CONFLICT (id) DO UPDATE SET
          merchant = EXCLUDED.merchant, date = EXCLUDED.date, amount = EXCLUDED.amount, tax_amount = EXCLUDED.tax_amount,
          currency = EXCLUDED.currency, category = EXCLUDED.category, payment_method = EXCLUDED.payment_method,
          ocr_confidence = EXCLUDED.ocr_confidence, raw_text = EXCLUDED.raw_text, line_items_json = EXCLUDED.line_items_json,
-         processing_status = EXCLUDED.processing_status, linked_transaction_id = EXCLUDED.linked_transaction_id, updated_at = EXCLUDED.updated_at;`,
+         private_file_id = EXCLUDED.private_file_id, processing_status = EXCLUDED.processing_status,
+         linked_transaction_id = EXCLUDED.linked_transaction_id, updated_at = EXCLUDED.updated_at;`,
       [
         rcpt.id,
         rcpt.userId,
@@ -406,6 +414,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
         rcpt.ocrConfidence || 0,
         rcpt.rawText || rcpt.ocrText || null,
         JSON.stringify(rcpt.items || []),
+        rcpt.privateFileId || null,
         rcpt.processingStatus || 'UNLINKED',
         rcpt.linkedTransactionId || null,
         rcpt.createdAt,
@@ -745,6 +754,8 @@ export class PostgresAdapter implements IDatabaseAdapter {
       items: r.line_items_json ? JSON.parse(r.line_items_json) : [],
       processingStatus: r.processing_status,
       linkedTransactionId: r.linked_transaction_id || undefined,
+      privateFileId: r.private_file_id || undefined,
+      hasAttachment: Boolean(r.private_file_id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -767,23 +778,30 @@ export class PostgresAdapter implements IDatabaseAdapter {
     };
   }
 
-  public async getKycRecordForUser(userId: string): Promise<KycRecord | null> {
-    const rows = await this.query(`SELECT * FROM kyc_records WHERE user_id = $1;`, [userId]);
-    if (rows.length === 0) return null;
-    const r = rows[0];
+  private mapKycRow(r: any): KycRecord {
+    let ocrExtractedData: KycRecord['ocrExtractedData'] = undefined;
+    if (r.ocr_extracted_json) {
+      try {
+        ocrExtractedData = JSON.parse(decryptSensitiveField(String(r.ocr_extracted_json)));
+      } catch {
+        ocrExtractedData = undefined;
+      }
+    }
     return {
       id: r.id,
       userId: r.user_id,
       fullName: r.full_name,
-      dateOfBirth: r.date_of_birth || '',
-      address: r.address || '',
+      dateOfBirth: r.date_of_birth ? decryptSensitiveField(String(r.date_of_birth)) : '',
+      address: r.address ? decryptSensitiveField(String(r.address)) : '',
       country: r.country || 'India',
       documentType: r.document_type,
-      documentNumber: r.document_number,
+      documentNumber: r.document_number ? decryptSensitiveField(String(r.document_number)) : '',
       maskedDocumentNumber: r.masked_document_number,
       status: r.status,
-      documentImageUri: r.document_image_uri || undefined,
-      ocrExtractedData: r.ocr_extracted_json ? JSON.parse(r.ocr_extracted_json) : undefined,
+      privateFileId: r.private_file_id || undefined,
+      hasDocumentFile: Boolean(r.private_file_id),
+      isSimulatedDemo: true,
+      ocrExtractedData,
       reviewerNotes: r.reviewer_notes || undefined,
       submittedAt: r.submitted_at || undefined,
       verifiedAt: r.verified_at || undefined,
@@ -791,6 +809,12 @@ export class PostgresAdapter implements IDatabaseAdapter {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
+  }
+
+  public async getKycRecordForUser(userId: string): Promise<KycRecord | null> {
+    const rows = await this.query(`SELECT * FROM kyc_records WHERE user_id = $1;`, [userId]);
+    if (rows.length === 0) return null;
+    return this.mapKycRow(rows[0]);
   }
 
   public async saveAccount(acc: FinancialAccount): Promise<void> {
@@ -1007,29 +1031,38 @@ export class PostgresAdapter implements IDatabaseAdapter {
   }
 
   public async saveKycRecord(k: KycRecord): Promise<void> {
+    const encDob = k.dateOfBirth ? encryptSensitiveField(k.dateOfBirth) : null;
+    const encAddress = k.address ? encryptSensitiveField(k.address) : null;
+    const encDocNum = k.documentNumber ? encryptSensitiveField(k.documentNumber) : encryptSensitiveField(k.maskedDocumentNumber);
+    const encOcr = k.ocrExtractedData
+      ? encryptSensitiveField(JSON.stringify(k.ocrExtractedData))
+      : null;
+
     await this.execute(
-      `INSERT INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+      `INSERT INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, private_file_id, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
        ON CONFLICT (user_id) DO UPDATE SET
          full_name = EXCLUDED.full_name, date_of_birth = EXCLUDED.date_of_birth, address = EXCLUDED.address,
          country = EXCLUDED.country, document_type = EXCLUDED.document_type, document_number = EXCLUDED.document_number,
          masked_document_number = EXCLUDED.masked_document_number, status = EXCLUDED.status,
-         document_image_uri = EXCLUDED.document_image_uri, ocr_extracted_json = EXCLUDED.ocr_extracted_json,
+         document_image_uri = EXCLUDED.document_image_uri, private_file_id = EXCLUDED.private_file_id,
+         ocr_extracted_json = EXCLUDED.ocr_extracted_json,
          reviewer_notes = EXCLUDED.reviewer_notes, submitted_at = EXCLUDED.submitted_at,
          verified_at = EXCLUDED.verified_at, rejection_reason = EXCLUDED.rejection_reason, updated_at = EXCLUDED.updated_at;`,
       [
         k.id,
         k.userId,
         k.fullName,
-        k.dateOfBirth || null,
-        k.address || null,
+        encDob,
+        encAddress,
         k.country || 'India',
         k.documentType,
-        k.documentNumber,
+        encDocNum,
         k.maskedDocumentNumber,
         k.status,
-        k.documentImageUri || null,
-        k.ocrExtractedData ? JSON.stringify(k.ocrExtractedData) : null,
+        null,
+        k.privateFileId || null,
+        encOcr,
         k.reviewerNotes || null,
         k.submittedAt || null,
         k.verifiedAt || null,
@@ -2159,18 +2192,23 @@ export class PostgresAdapter implements IDatabaseAdapter {
         ? JSON.parse(row.budget_thresholds_json)
         : { normalWarning: 70, highWarning: 90, critical: 100 },
       privacySettings: row.privacy_settings_json ? JSON.parse(row.privacy_settings_json) : undefined,
+      retentionDays: row.retention_days ? Number(row.retention_days) : 365,
+      consentUpdatedAt: row.consent_updated_at || undefined,
       onboardingCompleted: Boolean(row.onboarding_completed),
     };
   }
 
   public async createProfile(profile: UserProfile): Promise<void> {
     await this.execute(
-      `INSERT INTO profiles (user_id, preferred_currency, monthly_income_range, major_categories_json, budget_thresholds_json, privacy_settings_json, onboarding_completed)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO profiles (user_id, preferred_currency, monthly_income_range, major_categories_json, budget_thresholds_json, privacy_settings_json, retention_days, consent_updated_at, onboarding_completed)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (user_id) DO UPDATE SET
          preferred_currency = EXCLUDED.preferred_currency, monthly_income_range = EXCLUDED.monthly_income_range,
          major_categories_json = EXCLUDED.major_categories_json, budget_thresholds_json = EXCLUDED.budget_thresholds_json,
-         privacy_settings_json = EXCLUDED.privacy_settings_json, onboarding_completed = EXCLUDED.onboarding_completed;`,
+         privacy_settings_json = EXCLUDED.privacy_settings_json,
+         retention_days = COALESCE(EXCLUDED.retention_days, profiles.retention_days),
+         consent_updated_at = COALESCE(EXCLUDED.consent_updated_at, profiles.consent_updated_at),
+         onboarding_completed = EXCLUDED.onboarding_completed;`,
       [
         profile.userId,
         profile.preferredCurrency || 'INR',
@@ -2178,6 +2216,8 @@ export class PostgresAdapter implements IDatabaseAdapter {
         JSON.stringify(profile.majorCategories || []),
         JSON.stringify(profile.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 }),
         profile.privacySettings ? JSON.stringify(profile.privacySettings) : null,
+        profile.retentionDays ?? 365,
+        profile.consentUpdatedAt || null,
         profile.onboardingCompleted ? 1 : 0,
       ]
     );
@@ -2431,7 +2471,16 @@ export class PostgresAdapter implements IDatabaseAdapter {
       deleted += await tx.execute(`DELETE FROM goals WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM loans WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM receipts WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM private_files WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM notifications WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM audit_events WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_category_feedback WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_anomaly_feedback WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_recommendation_history WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM email_verification_tokens WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM password_reset_tokens WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM revoked_tokens WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM idempotency_keys WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM sessions WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM profiles WHERE user_id = $1;`, [userId]);
@@ -2777,28 +2826,30 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
       for (const [, kyc] of dbInstance.kycRecords || []) {
         await tx.execute(
-          `INSERT INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+          `INSERT INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, private_file_id, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
            ON CONFLICT (user_id) DO UPDATE SET
              full_name = EXCLUDED.full_name, date_of_birth = EXCLUDED.date_of_birth, address = EXCLUDED.address,
              country = EXCLUDED.country, document_type = EXCLUDED.document_type, document_number = EXCLUDED.document_number,
              masked_document_number = EXCLUDED.masked_document_number, status = EXCLUDED.status,
-             document_image_uri = EXCLUDED.document_image_uri, ocr_extracted_json = EXCLUDED.ocr_extracted_json,
+             document_image_uri = EXCLUDED.document_image_uri, private_file_id = EXCLUDED.private_file_id,
+             ocr_extracted_json = EXCLUDED.ocr_extracted_json,
              reviewer_notes = EXCLUDED.reviewer_notes, submitted_at = EXCLUDED.submitted_at,
              verified_at = EXCLUDED.verified_at, rejection_reason = EXCLUDED.rejection_reason, updated_at = EXCLUDED.updated_at;`,
           [
             kyc.id,
             kyc.userId,
             kyc.fullName,
-            kyc.dateOfBirth || null,
-            kyc.address || null,
+            kyc.dateOfBirth ? encryptSensitiveField(kyc.dateOfBirth) : null,
+            kyc.address ? encryptSensitiveField(kyc.address) : null,
             kyc.country || 'India',
             kyc.documentType,
-            kyc.documentNumber,
+            encryptSensitiveField(kyc.documentNumber || kyc.maskedDocumentNumber),
             kyc.maskedDocumentNumber,
             kyc.status,
-            kyc.documentImageUri || null,
-            kyc.ocrExtractedData ? JSON.stringify(kyc.ocrExtractedData) : null,
+            null,
+            kyc.privateFileId || null,
+            kyc.ocrExtractedData ? encryptSensitiveField(JSON.stringify(kyc.ocrExtractedData)) : null,
             kyc.reviewerNotes || null,
             kyc.submittedAt || null,
             kyc.verifiedAt || null,
@@ -3022,27 +3073,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
       const kycRows = await this.query(`SELECT * FROM kyc_records WHERE user_id = $1;`, [userId]);
       if (kycRows.length > 0) {
-        const row = kycRows[0];
-        dbInstance.kycRecords.set(row.user_id, {
-          id: row.id,
-          userId: row.user_id,
-          fullName: row.full_name,
-          dateOfBirth: row.date_of_birth,
-          address: row.address,
-          country: row.country,
-          documentType: row.document_type,
-          documentNumber: row.document_number,
-          maskedDocumentNumber: row.masked_document_number,
-          status: row.status,
-          documentImageUri: row.document_image_uri || undefined,
-          ocrExtractedData: row.ocr_extracted_json ? JSON.parse(row.ocr_extracted_json) : undefined,
-          reviewerNotes: row.reviewer_notes || undefined,
-          submittedAt: row.submitted_at || undefined,
-          verifiedAt: row.verified_at || undefined,
-          rejectionReason: row.rejection_reason || undefined,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.kycRecords.set(kycRows[0].user_id, this.mapKycRow(kycRows[0]));
       }
     } catch (err) {
       console.error(`[PostgresAdapter] Error hydrating tenant data for user ${userId}:`, err);
@@ -3316,26 +3347,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
       const kycRows = await this.query(`SELECT * FROM kyc_records;`);
       for (const row of kycRows) {
-        dbInstance.kycRecords.set(row.user_id, {
-          id: row.id,
-          userId: row.user_id,
-          fullName: row.full_name,
-          dateOfBirth: row.date_of_birth || '',
-          address: row.address || '',
-          country: row.country || 'India',
-          documentType: row.document_type,
-          documentNumber: row.document_number,
-          maskedDocumentNumber: row.masked_document_number,
-          status: row.status,
-          documentImageUri: row.document_image_uri || undefined,
-          ocrExtractedData: row.ocr_extracted_json ? JSON.parse(row.ocr_extracted_json) : undefined,
-          reviewerNotes: row.reviewer_notes || undefined,
-          submittedAt: row.submitted_at || undefined,
-          verifiedAt: row.verified_at || undefined,
-          rejectionReason: row.rejection_reason || undefined,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.kycRecords.set(row.user_id, this.mapKycRow(row));
       }
 
       console.log(

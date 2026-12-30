@@ -95,6 +95,9 @@ jobs:
       - name: Run Phase 04 API authorization, HTTP defenses & OpenAPI security tests
         run: npm run test:api-security
 
+      - name: Run Phase 05 Privacy, KYC minimization, encrypted files & consent tests
+        run: npm run test:privacy
+
       - name: Run PostgreSQL connectivity & migration tests
         run: npm run db:test
 

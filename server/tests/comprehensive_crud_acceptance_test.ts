@@ -491,14 +491,14 @@ async function runSuite() {
     // --------------------------------------------------------------------------
     console.log('\n--> Section 10: KYC Records & Status Escalation Guard...');
     {
-      // SUBMIT KYC
+      // SUBMIT KYC (using synthetic non-regulated DEMO_ID per Phase 05 data minimization policy)
       const resKycSubmit = await fetch(`${baseUrl}/api/kyc/submit`, {
         method: 'POST',
         headers: headersA,
         body: JSON.stringify({
           fullName: 'Mayank Gautam',
-          documentType: 'PAN',
-          documentNumber: 'ABCDE1234F',
+          documentType: 'DEMO_ID',
+          documentNumber: 'DEMO-SIM-9842',
           dateOfBirth: '1995-05-15',
           address: '42 Financial Park, Bengaluru, India',
         }),

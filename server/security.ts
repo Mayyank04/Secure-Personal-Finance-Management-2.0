@@ -276,6 +276,109 @@ export function decryptMfaSecret(storedSecret: string): string {
   return decrypted.toString('utf8');
 }
 
+function getDataEncryptionKeyBytes(): Buffer {
+  const cfg = getEnvConfig();
+  const rawMaterial = cfg.dataEncryptionKey || cfg.sessionSecret;
+  if (cfg.isProduction) {
+    if (!rawMaterial || rawMaterial === INSECURE_DEV_FALLBACK_SECRET || rawMaterial.length < 32) {
+      throw new Error(
+        'Missing DATA_ENCRYPTION_KEY or strong SESSION_SECRET in production for sensitive field encryption.'
+      );
+    }
+  }
+  const effectiveKey = rawMaterial || INSECURE_DEV_FALLBACK_SECRET;
+  const derived = crypto.hkdfSync(
+    'sha256',
+    Buffer.from(effectiveKey, 'utf8'),
+    Buffer.from('cipherledger-pii-field-salt-v1', 'utf8'),
+    Buffer.from('cipherledger-pii-aes-256-gcm-v1', 'utf8'),
+    32
+  );
+  return Buffer.from(derived);
+}
+
+export function isEncryptedField(value?: string | null): boolean {
+  return typeof value === 'string' && value.startsWith('enc:pii:v1:');
+}
+
+/**
+ * Encrypts sensitive PII fields (e.g., KYC document numbers, DOB, address) at rest using AES-256-GCM.
+ */
+export function encryptSensitiveField(plainText: string): string {
+  if (!plainText) return '';
+  if (plainText.startsWith('enc:pii:v1:')) return plainText;
+  const key = getDataEncryptionKeyBytes();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `enc:pii:v1:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('base64')}`;
+}
+
+/**
+ * Decrypts an AES-256-GCM encrypted sensitive field.
+ * Transparently passes through unencrypted legacy strings.
+ */
+export function decryptSensitiveField(storedValue: string): string {
+  if (!storedValue) return '';
+  if (!storedValue.startsWith('enc:pii:v1:')) {
+    return storedValue;
+  }
+  const parts = storedValue.split(':');
+  if (parts.length !== 6) {
+    throw new Error('Malformed encrypted PII field envelope.');
+  }
+  const [, , , ivHex, tagHex, cipherB64] = parts;
+  const key = getDataEncryptionKeyBytes();
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(cipherB64, 'base64')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}
+
+const PRIVATE_FILE_MAGIC = Buffer.from('CLPF1', 'ascii');
+
+/**
+ * Encrypts binary file payloads (receipt images, demo KYC attachments) with AES-256-GCM.
+ */
+export function encryptPrivateBuffer(plainBuffer: Buffer): Buffer {
+  const key = getDataEncryptionKeyBytes();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plainBuffer), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([PRIVATE_FILE_MAGIC, iv, authTag, ciphertext]);
+}
+
+/**
+ * Decrypts a binary AES-256-GCM encrypted file payload produced by `encryptPrivateBuffer`.
+ */
+export function decryptPrivateBuffer(encryptedBuffer: Buffer): Buffer {
+  const minLength = PRIVATE_FILE_MAGIC.length + 12 + 16;
+  if (!encryptedBuffer || encryptedBuffer.length < minLength) {
+    throw new Error('Corrupted private encrypted file container.');
+  }
+  const magic = encryptedBuffer.subarray(0, PRIVATE_FILE_MAGIC.length);
+  if (!crypto.timingSafeEqual(magic, PRIVATE_FILE_MAGIC)) {
+    throw new Error('Invalid private encrypted file header.');
+  }
+  const ivStart = PRIVATE_FILE_MAGIC.length;
+  const tagStart = ivStart + 12;
+  const dataStart = tagStart + 16;
+
+  const key = getDataEncryptionKeyBytes();
+  const iv = encryptedBuffer.subarray(ivStart, tagStart);
+  const authTag = encryptedBuffer.subarray(tagStart, dataStart);
+  const ciphertext = encryptedBuffer.subarray(dataStart);
+
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
 const BASE32_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 /**

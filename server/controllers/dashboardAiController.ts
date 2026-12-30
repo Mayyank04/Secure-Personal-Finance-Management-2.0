@@ -23,6 +23,7 @@ import {
 } from '../ai_ml.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { validateBody } from '../middleware/validate.js';
+import { authRepository } from '../repositories/authRepository.js';
 import {
   categorizePreviewSchema,
   whatIfSimulateSchema,
@@ -42,6 +43,22 @@ interface AuthenticatedRequest extends Request {
 }
 
 const VALID_HORIZONS = new Set(['7D', '30D', '90D']);
+
+async function getEffectivePrivacyConsent(userId: string) {
+  const profile = (await authRepository.findProfileByUserId(userId)) || db.profiles.get(userId);
+  const ps = profile?.privacySettings;
+  const aiPersonalization =
+    ps?.aiPersonalizationConsent !== false && ps?.aiPersonalization !== false;
+  const ocrProcessing = ps?.ocrProcessing !== false;
+  const voiceProcessing = ps?.voiceProcessing !== false;
+  return {
+    aiPersonalization,
+    ocrProcessing,
+    voiceProcessing,
+    dataSharing: Boolean(ps?.dataSharingConsent || ps?.dataSharing),
+    analytics: ps?.analyticsPermission !== false && ps?.analytics !== false,
+  };
+}
 
 export const dashboardAiController = Router();
 
@@ -120,9 +137,17 @@ dashboardAiController.post(
   '/api/what-if/simulate',
   authenticate,
   validateBody(whatIfSimulateSchema),
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     try {
       const userId = req.userId!;
+      const consent = await getEffectivePrivacyConsent(userId);
+      if (!consent.aiPersonalization) {
+        return res.status(403).json({
+          error:
+            'AI personalization consent is currently withdrawn. Re-enable AI Personalization in Security & Privacy settings to run simulations.',
+          code: 'CONSENT_WITHDRAWN',
+        });
+      }
       const { scenarioName, amount, category, isRecurring } = req.body as {
         scenarioName?: string;
         amount: number;
@@ -159,8 +184,16 @@ dashboardAiController.post(
 dashboardAiController.get(
   '/api/ai/budget-recommendations',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
+    const consent = await getEffectivePrivacyConsent(userId);
+    if (!consent.aiPersonalization) {
+      return res.status(403).json({
+        error:
+          'AI personalization consent is withdrawn. Re-enable AI Personalization in Security & Privacy settings to generate budget recommendations.',
+        code: 'CONSENT_WITHDRAWN',
+      });
+    }
     const txs = db.getUserTransactions(userId);
     const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
     const currentBudget = budgets[0] || ({ categoryBudgets: [] } as unknown as Budget);
@@ -173,8 +206,16 @@ dashboardAiController.get(
 dashboardAiController.get(
   '/api/ai/goal-recommendations',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
+    const consent = await getEffectivePrivacyConsent(userId);
+    if (!consent.aiPersonalization) {
+      return res.status(403).json({
+        error:
+          'AI personalization consent is withdrawn. Re-enable AI Personalization in Security & Privacy settings to generate goal recommendations.',
+        code: 'CONSENT_WITHDRAWN',
+      });
+    }
     const summary = db.getDashboardSummary(userId);
     const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
     const headroom = summary.monthlyIncome - summary.monthlyExpenses;
@@ -211,6 +252,15 @@ dashboardAiController.post(
     const reqLogger = createRequestLogger(String(res.locals.correlationId || 'chat'), 'ai');
     try {
       const userId = req.userId!;
+      const consent = await getEffectivePrivacyConsent(userId);
+      if (!consent.aiPersonalization) {
+        return res.status(403).json({
+          error:
+            'AI Assistant access requires AI Personalization consent. You can re-enable it in Security & Privacy settings.',
+          code: 'CONSENT_WITHDRAWN',
+        });
+      }
+
       const adapter = getDatabaseAdapter();
       const rateCheck = await adapter.checkRateLimit(`ai-chat:${userId}`, 30, 60000);
       if (!rateCheck.allowed) {
@@ -244,7 +294,9 @@ dashboardAiController.post(
         })),
       };
 
-      const result = await queryFinancialAssistant(message, contextData);
+      const result = await queryFinancialAssistant(message, contextData, {
+        allowExternalAi: consent.aiPersonalization,
+      });
       return res.json(result);
     } catch (err: unknown) {
       reqLogger.error('AI chat assistant error', { err });
@@ -260,6 +312,15 @@ dashboardAiController.post(
     const reqLogger = createRequestLogger(String(res.locals.correlationId || 'scan'), 'ai');
     try {
       const userId = req.userId!;
+      const consent = await getEffectivePrivacyConsent(userId);
+      if (!consent.ocrProcessing) {
+        return res.status(403).json({
+          error:
+            'Receipt OCR processing is disabled in your privacy consent settings. Re-enable OCR consent to scan receipts.',
+          code: 'CONSENT_WITHDRAWN',
+        });
+      }
+
       const adapter = getDatabaseAdapter();
       const rateCheck = await adapter.checkRateLimit(`receipt-scan:${userId}`, 15, 60000);
       if (!rateCheck.allowed) {
@@ -276,7 +337,10 @@ dashboardAiController.post(
           .json({ error: 'Please provide either a receipt image or OCR text to scan.' });
       }
 
-      const scanResult = await parseReceiptData({ imageBase64, text, mimeType });
+      const scanResult = await parseReceiptData(
+        { imageBase64, text, mimeType },
+        { allowExternalAi: consent.aiPersonalization }
+      );
       return res.json(scanResult);
     } catch (err: unknown) {
       reqLogger.error('Receipt scan error', { err });
@@ -291,10 +355,21 @@ dashboardAiController.post(
   '/api/voice/parse',
   authenticate,
   validateBody(voiceParseSchema),
-  async (req, res) => {
+  async (req: AuthenticatedRequest, res) => {
     try {
+      const userId = req.userId!;
+      const consent = await getEffectivePrivacyConsent(userId);
+      if (!consent.voiceProcessing) {
+        return res.status(403).json({
+          error:
+            'Voice expense parsing is disabled in your privacy consent settings. Re-enable Voice Processing consent to parse transcripts.',
+          code: 'CONSENT_WITHDRAWN',
+        });
+      }
       const { transcript } = req.body as { transcript: string };
-      const voiceResult = await parseVoiceExpense(transcript.trim());
+      const voiceResult = await parseVoiceExpense(transcript.trim(), {
+        allowExternalAi: consent.aiPersonalization,
+      });
       return res.json(voiceResult);
     } catch {
       return res

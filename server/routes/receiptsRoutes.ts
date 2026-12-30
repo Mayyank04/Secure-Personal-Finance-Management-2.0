@@ -5,9 +5,25 @@ import { getDatabaseAdapter } from '../db/index.js';
 import { persistentSqlite } from '../database.js';
 import { parseReceiptData } from '../ai_ml.js';
 import { blockchainAdapter } from '../blockchain.js';
+import { authRepository } from '../repositories/authRepository.js';
+import {
+  createExpiringDownloadToken,
+  deletePrivateFileForUser,
+  getPrivateFileMetadataForUser,
+  readDecryptedPrivateFileForUser,
+  storeEncryptedPrivateFile,
+} from '../services/privateFileService.js';
 import { ReceiptRecord, Transaction, TransactionCategory } from '../types.js';
 
 export const receiptsRouter = Router();
+
+function stripInlineReceiptImage(r: ReceiptRecord): ReceiptRecord {
+  const { imageData: _rawBase64, ...safe } = r;
+  return {
+    ...safe,
+    hasAttachment: Boolean(r.privateFileId),
+  };
+}
 
 receiptsRouter.get('/', async (req: Request, res: Response) => {
   try {
@@ -18,11 +34,11 @@ receiptsRouter.get('/', async (req: Request, res: Response) => {
       receipts = db.getUserReceipts(userId);
     }
 
-    const enhanced = receipts.map(r => {
+    const enhanced = receipts.map((r) => {
       const candidateTx = r.linkedTransactionId ? db.transactions.get(r.linkedTransactionId) : undefined;
       const linkedTx = candidateTx && candidateTx.userId === userId ? candidateTx : undefined;
       return {
-        ...r,
+        ...stripInlineReceiptImage(r),
         linkedTransaction: linkedTx
           ? {
               id: linkedTx.id,
@@ -35,8 +51,8 @@ receiptsRouter.get('/', async (req: Request, res: Response) => {
       };
     });
 
-    const needsReviewCount = receipts.filter(r => r.processingStatus === 'NEEDS_REVIEW').length;
-    const linkedCount = receipts.filter(r => r.processingStatus === 'LINKED').length;
+    const needsReviewCount = receipts.filter((r) => r.processingStatus === 'NEEDS_REVIEW').length;
+    const linkedCount = receipts.filter((r) => r.processingStatus === 'LINKED').length;
 
     return res.json({
       receipts: enhanced,
@@ -55,15 +71,55 @@ receiptsRouter.get('/', async (req: Request, res: Response) => {
 receiptsRouter.post('/', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
-    const { imageBase64, text, mimeType, manualMerchant, manualAmount, manualCategory } = req.body;
+    const { imageBase64, text, mimeType, manualMerchant, manualAmount, manualCategory } = req.body || {};
 
     if (!imageBase64 && !text && !manualMerchant) {
       return res.status(400).json({ error: 'Please provide either a receipt image or text to process.' });
     }
 
+    const profile = (await authRepository.findProfileByUserId(userId)) || db.profiles.get(userId);
+    const privacy = profile?.privacySettings;
+    if ((imageBase64 || text) && privacy?.ocrProcessing === false) {
+      return res.status(403).json({
+        error: 'Receipt OCR processing is disabled in your privacy consent settings. Re-enable OCR consent or use manual entry.',
+        code: 'CONSENT_WITHDRAWN',
+      });
+    }
+
+    const allowExternalAi =
+      privacy?.aiPersonalizationConsent !== false && privacy?.aiPersonalization !== false;
+
+    const receiptId = 'rcpt-' + crypto.randomBytes(6).toString('hex');
+
+    let privateFileId: string | undefined;
+    if (typeof imageBase64 === 'string' && imageBase64.trim().length > 0) {
+      try {
+        const stored = await storeEncryptedPrivateFile({
+          userId,
+          resourceType: 'RECEIPT',
+          resourceId: receiptId,
+          dataUriOrBase64: imageBase64.trim(),
+          mimeType,
+        });
+        privateFileId = stored.id;
+      } catch (uploadErr: any) {
+        const code = uploadErr?.message || 'INVALID_UPLOAD';
+        if (code === 'FILE_TOO_LARGE') {
+          return res.status(400).json({
+            error: 'Receipt file exceeds the maximum allowed size of 5 MB.',
+            code: 'FILE_TOO_LARGE',
+          });
+        }
+        return res.status(400).json({
+          error: 'Unsupported or invalid receipt file. Only valid PNG, JPEG, WebP, and PDF files are accepted.',
+          code: 'UNSUPPORTED_FILE_TYPE',
+        });
+      }
+    }
+
     let parsedResult;
     if (imageBase64 || text) {
-      parsedResult = await parseReceiptData({ imageBase64, text, mimeType });
+      parsedResult = await parseReceiptData({ imageBase64, text, mimeType }, { allowExternalAi });
     } else {
       parsedResult = {
         merchant: manualMerchant || 'Merchant Receipt',
@@ -77,7 +133,6 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
       };
     }
 
-    const receiptId = 'rcpt-' + crypto.randomBytes(6).toString('hex');
     const confidence = parsedResult.confidence || 85;
     const status = confidence < 70 ? 'NEEDS_REVIEW' : 'UNLINKED';
 
@@ -93,8 +148,12 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
       ocrConfidence: confidence,
       category: (parsedResult.category as TransactionCategory) || 'Shopping',
       processingStatus: status,
-      imageData: imageBase64 ? imageBase64.slice(0, 500000) : undefined,
-      notes: confidence < 70 ? 'Low OCR confidence detected — please verify merchant and item totals.' : undefined,
+      privateFileId,
+      hasAttachment: Boolean(privateFileId),
+      notes:
+        confidence < 70
+          ? 'Low OCR confidence detected. Please verify merchant and item totals.'
+          : undefined,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -106,7 +165,7 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
     db.recordAuditEvent({
       userId,
       eventType: 'RECEIPT_STORED',
-      description: `Stored receipt for "${newReceipt.merchant}" (₹${newReceipt.amount}) in Receipt Vault.`,
+      description: `Stored receipt for "${newReceipt.merchant}" (${newReceipt.amount}) in encrypted Receipt Vault.`,
     });
 
     if (adapter.provider === 'sqlite') {
@@ -114,8 +173,8 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
     }
 
     return res.status(201).json({
-      message: 'Receipt processed and added to Vault.',
-      receipt: newReceipt,
+      message: 'Receipt processed and added to encrypted Vault.',
+      receipt: stripInlineReceiptImage(newReceipt),
       needsReview: status === 'NEEDS_REVIEW',
     });
   } catch {
@@ -123,9 +182,10 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
   }
 });
 
-receiptsRouter.get('/:id', (req: Request, res: Response) => {
+receiptsRouter.get('/:id', async (req: Request, res: Response) => {
   const userId = (req as any).userId;
-  const rcpt = db.receipts.get(req.params.id);
+  const adapter = getDatabaseAdapter();
+  const rcpt = (await adapter.getReceiptForUser(req.params.id, userId)) || db.receipts.get(req.params.id);
 
   if (!rcpt || rcpt.userId !== userId) {
     return res.status(404).json({ error: 'Receipt not found in vault.' });
@@ -133,7 +193,47 @@ receiptsRouter.get('/:id', (req: Request, res: Response) => {
 
   const candidateTx = rcpt.linkedTransactionId ? db.transactions.get(rcpt.linkedTransactionId) : undefined;
   const linkedTx = candidateTx && candidateTx.userId === userId ? candidateTx : undefined;
-  return res.json({ receipt: rcpt, linkedTransaction: linkedTx });
+  return res.json({ receipt: stripInlineReceiptImage(rcpt), linkedTransaction: linkedTx });
+});
+
+receiptsRouter.post('/:id/download-token', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).userId;
+    const adapter = getDatabaseAdapter();
+    const rcpt = (await adapter.getReceiptForUser(req.params.id, userId)) || db.receipts.get(req.params.id);
+
+    if (!rcpt || rcpt.userId !== userId) {
+      return res.status(404).json({ error: 'Receipt not found in vault.' });
+    }
+    if (!rcpt.privateFileId) {
+      return res.status(404).json({ error: 'This receipt does not have a stored file attachment.' });
+    }
+
+    const meta = await getPrivateFileMetadataForUser(rcpt.privateFileId, userId);
+    if (!meta) {
+      return res.status(404).json({ error: 'Private receipt attachment not found.' });
+    }
+
+    const issued = createExpiringDownloadToken({
+      userId,
+      resourceId: rcpt.privateFileId,
+      purpose: 'PRIVATE_FILE',
+      ttlSeconds: 60,
+    });
+
+    return res.json({
+      receiptId: rcpt.id,
+      fileId: rcpt.privateFileId,
+      mimeType: meta.mimeType,
+      sizeBytes: meta.sizeBytes,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      expiresInSeconds: issued.expiresInSeconds,
+      downloadUrl: `/api/files/${encodeURIComponent(rcpt.privateFileId)}/download?token=${encodeURIComponent(issued.token)}`,
+    });
+  } catch {
+    return res.status(500).json({ error: 'Failed to issue receipt download authorization.' });
+  }
 });
 
 receiptsRouter.put('/:id', async (req: Request, res: Response) => {
@@ -164,7 +264,7 @@ receiptsRouter.put('/:id', async (req: Request, res: Response) => {
       persistentSqlite.syncFromMemoryDb(db);
     }
 
-    return res.json({ message: 'Receipt updated successfully.', receipt: rcpt });
+    return res.json({ message: 'Receipt updated successfully.', receipt: stripInlineReceiptImage(rcpt) });
   } catch {
     return res.status(500).json({ error: 'Failed to update receipt.' });
   }
@@ -264,6 +364,7 @@ receiptsRouter.post('/:id/link', async (req: Request, res: Response) => {
     }
 
     rcpt.updatedAt = new Date().toISOString();
+    await adapter.saveReceipt(rcpt);
 
     db.recordAuditEvent({
       userId,
@@ -271,11 +372,13 @@ receiptsRouter.post('/:id/link', async (req: Request, res: Response) => {
       description: `Linked receipt ${rcpt.id} to transaction ${targetTx?.id}.`,
     });
 
-    persistentSqlite.syncFromMemoryDb(db);
+    if (adapter.provider === 'sqlite') {
+      persistentSqlite.syncFromMemoryDb(db);
+    }
 
     return res.json({
       message: 'Receipt linked to transaction successfully.',
-      receipt: rcpt,
+      receipt: stripInlineReceiptImage(rcpt),
       transaction: targetTx,
     });
   } catch {
@@ -283,9 +386,10 @@ receiptsRouter.post('/:id/link', async (req: Request, res: Response) => {
   }
 });
 
-receiptsRouter.post('/:id/unlink', (req: Request, res: Response) => {
+receiptsRouter.post('/:id/unlink', async (req: Request, res: Response) => {
   const userId = (req as any).userId;
-  const rcpt = db.receipts.get(req.params.id);
+  const adapter = getDatabaseAdapter();
+  const rcpt = (await adapter.getReceiptForUser(req.params.id, userId)) || db.receipts.get(req.params.id);
 
   if (!rcpt || rcpt.userId !== userId) {
     return res.status(404).json({ error: 'Receipt not found.' });
@@ -299,23 +403,51 @@ receiptsRouter.post('/:id/unlink', (req: Request, res: Response) => {
   rcpt.linkedTransactionId = undefined;
   rcpt.processingStatus = 'UNLINKED';
   rcpt.updatedAt = new Date().toISOString();
+  await adapter.saveReceipt(rcpt);
+  db.receipts.set(rcpt.id, rcpt);
 
-  return res.json({ message: 'Receipt unlinked successfully.', receipt: rcpt });
+  return res.json({ message: 'Receipt unlinked successfully.', receipt: stripInlineReceiptImage(rcpt) });
 });
 
 receiptsRouter.post('/:id/reprocess', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
-    const rcpt = db.receipts.get(req.params.id);
+    const adapter = getDatabaseAdapter();
+    const rcpt = (await adapter.getReceiptForUser(req.params.id, userId)) || db.receipts.get(req.params.id);
 
     if (!rcpt || rcpt.userId !== userId) {
       return res.status(404).json({ error: 'Receipt not found.' });
     }
 
-    const scanResult = await parseReceiptData({
-      text: rcpt.ocrText,
-      imageBase64: rcpt.imageData,
-    });
+    const profile = (await authRepository.findProfileByUserId(userId)) || db.profiles.get(userId);
+    const privacy = profile?.privacySettings;
+    if (privacy?.ocrProcessing === false) {
+      return res.status(403).json({
+        error: 'Receipt OCR processing is disabled in your privacy consent settings.',
+        code: 'CONSENT_WITHDRAWN',
+      });
+    }
+    const allowExternalAi =
+      privacy?.aiPersonalizationConsent !== false && privacy?.aiPersonalization !== false;
+
+    let decryptedBase64: string | undefined;
+    let decryptedMime: string | undefined;
+    if (rcpt.privateFileId) {
+      const stored = await readDecryptedPrivateFileForUser(rcpt.privateFileId, userId);
+      if (stored) {
+        decryptedBase64 = stored.buffer.toString('base64');
+        decryptedMime = stored.mimeType;
+      }
+    }
+
+    const scanResult = await parseReceiptData(
+      {
+        text: rcpt.ocrText,
+        imageBase64: decryptedBase64,
+        mimeType: decryptedMime,
+      },
+      { allowExternalAi }
+    );
 
     rcpt.merchant = scanResult.merchant || rcpt.merchant;
     rcpt.date = scanResult.date || rcpt.date;
@@ -324,10 +456,16 @@ receiptsRouter.post('/:id/reprocess', async (req: Request, res: Response) => {
     rcpt.items = scanResult.items || rcpt.items;
     rcpt.ocrConfidence = scanResult.confidence || 85;
     rcpt.category = (scanResult.category as TransactionCategory) || rcpt.category;
-    rcpt.processingStatus = rcpt.ocrConfidence < 70 ? 'NEEDS_REVIEW' : (rcpt.linkedTransactionId ? 'LINKED' : 'UNLINKED');
+    rcpt.processingStatus =
+      rcpt.ocrConfidence < 70 ? 'NEEDS_REVIEW' : rcpt.linkedTransactionId ? 'LINKED' : 'UNLINKED';
     rcpt.updatedAt = new Date().toISOString();
+    await adapter.saveReceipt(rcpt);
+    db.receipts.set(rcpt.id, rcpt);
 
-    return res.json({ message: 'Receipt reprocessed with AI OCR parser.', receipt: rcpt });
+    return res.json({
+      message: 'Receipt reprocessed with OCR parser.',
+      receipt: stripInlineReceiptImage(rcpt),
+    });
   } catch {
     return res.status(500).json({ error: 'Failed to reprocess receipt.' });
   }
@@ -347,11 +485,15 @@ receiptsRouter.delete('/:id', async (req: Request, res: Response) => {
     if (tx && tx.userId === userId) tx.receiptId = undefined;
   }
 
+  if (rcpt.privateFileId) {
+    await deletePrivateFileForUser(rcpt.privateFileId, userId);
+  }
+
   await adapter.deleteReceipt(req.params.id);
   db.receipts.delete(req.params.id);
   if (adapter.provider === 'sqlite') {
     persistentSqlite.deleteReceipt(req.params.id);
     persistentSqlite.syncFromMemoryDb(db);
   }
-  return res.json({ message: 'Receipt deleted from Vault.' });
+  return res.json({ message: 'Receipt and encrypted attachment deleted from Vault.' });
 });

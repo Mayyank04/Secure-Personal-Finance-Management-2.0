@@ -456,7 +456,7 @@ describe.skipIf(!HAS_POSTGRES)(
       const res = await request(app).get('/api/docs/openapi.json');
       expect(res.status).toBe(200);
       expect(res.body.openapi).toBe('3.1.0');
-      expect(res.body.info.version).toBe('3.0.0-phase04');
+      expect(res.body.info.version).toMatch(/^3\.0\.0-phase\d{2}/);
       expect(res.body.components.securitySchemes.CookieAuth).toBeDefined();
       expect(res.body.components.securitySchemes.CsrfTokenHeader).toBeDefined();
       expect(res.body.components.securitySchemes.BearerAuth).toBeDefined();

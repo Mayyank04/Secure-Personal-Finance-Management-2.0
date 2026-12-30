@@ -673,7 +673,7 @@ export interface DashboardData {
 }
 
 export type KycStatus = 'NOT_STARTED' | 'PENDING' | 'UNDER_REVIEW' | 'VERIFIED' | 'REJECTED';
-export type KycDocumentType = 'PASSPORT' | 'DRIVING_LICENSE' | 'NATIONAL_ID' | 'VOTER_ID';
+export type KycDocumentType = 'DEMO_ID' | 'PASSPORT' | 'DRIVING_LICENSE' | 'NATIONAL_ID' | 'VOTER_ID';
 
 export interface KycRecord {
   id: string;

@@ -135,6 +135,8 @@ export interface ReceiptRecord {
   linkedTransactionId?: string;
   processingStatus: 'PROCESSED' | 'NEEDS_REVIEW' | 'LINKED' | 'UNLINKED';
   imageData?: string;
+  privateFileId?: string;
+  hasAttachment?: boolean;
   notes?: string;
   createdAt: string;
   updatedAt: string;
@@ -178,7 +180,15 @@ export interface UserProfile {
     dataSharingConsent: boolean;
     analyticsPermission: boolean;
     blockchainAuditConsent: boolean;
+    aiPersonalization?: boolean;
+    aiProcessing?: boolean;
+    analytics?: boolean;
+    dataSharing?: boolean;
+    ocrProcessing?: boolean;
+    voiceProcessing?: boolean;
   };
+  retentionDays?: number;
+  consentUpdatedAt?: string;
   onboardingCompleted: boolean;
 }
 
@@ -690,7 +700,14 @@ export interface UserSession {
 }
 
 export type KycStatus = 'NOT_STARTED' | 'PENDING' | 'UNDER_REVIEW' | 'VERIFIED' | 'REJECTED';
-export type KycDocumentType = 'PASSPORT' | 'DRIVING_LICENSE' | 'NATIONAL_ID' | 'VOTER_ID' | 'PAN' | 'AADHAAR';
+export type KycDocumentType =
+  | 'DEMO_ID'
+  | 'PASSPORT'
+  | 'DRIVING_LICENSE'
+  | 'NATIONAL_ID'
+  | 'VOTER_ID'
+  | 'PAN'
+  | 'AADHAAR';
 
 export interface KycRecord {
   id: string;
@@ -704,6 +721,10 @@ export interface KycRecord {
   maskedDocumentNumber: string;
   status: KycStatus;
   documentImageUri?: string;
+  privateFileId?: string;
+  hasDocumentFile?: boolean;
+  isSimulatedDemo?: boolean;
+  simulationNotice?: string;
   ocrExtractedData?: {
     name?: string;
     dob?: string;

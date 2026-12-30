@@ -45,6 +45,8 @@ export const SecurityPrivacyView: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const [sessionTimeout, setSessionTimeout] = useState<number>(30);
+  const [retentionDays, setRetentionDays] = useState<number>(365);
+  const [isPurgingRetention, setIsPurgingRetention] = useState<boolean>(false);
 
   const [privacySettings, setPrivacySettings] = useState({
     aiPersonalization: true,
@@ -141,16 +143,31 @@ export const SecurityPrivacyView: React.FC = () => {
   const loadSecurityData = async () => {
     try {
       setIsLoading(true);
-      const [overview, sessionList, auditLogs] = await Promise.all([
+      const [overview, sessionList, auditLogs, privacyRes] = await Promise.all([
         api.getSecurityOverview(),
         api.getSessions(),
         api.getSecurityLogs(),
+        api.getPrivacy().catch(() => null),
       ]);
       setSecurityData(overview);
       setSessions(sessionList.sessions || []);
       setLogs(auditLogs.logs || []);
       if (overview.sessionTimeoutMinutes) {
         setSessionTimeout(overview.sessionTimeoutMinutes);
+      }
+      if (privacyRes?.privacySettings) {
+        const ps = privacyRes.privacySettings;
+        setPrivacySettings({
+          aiPersonalization: ps.aiPersonalizationConsent ?? ps.aiPersonalization ?? true,
+          aiProcessing: ps.aiProcessing ?? true,
+          analytics: ps.analyticsPermission ?? ps.analytics ?? true,
+          dataSharing: ps.dataSharingConsent ?? ps.dataSharing ?? false,
+          ocrProcessing: ps.ocrProcessing ?? true,
+          voiceProcessing: ps.voiceProcessing ?? true,
+        });
+      }
+      if (privacyRes?.retentionPolicy?.retentionDays) {
+        setRetentionDays(privacyRes.retentionPolicy.retentionDays);
       }
     } catch (err) {
       console.error('Failed to load security overview:', err);
@@ -265,6 +282,46 @@ export const SecurityPrivacyView: React.FC = () => {
       notify('Privacy preferences updated and anchored to audit ledger.');
     } catch (err: any) {
       notify(err.message, 'error');
+    }
+  };
+
+  const handleWithdrawAllConsents = async () => {
+    try {
+      const res = await api.withdrawConsent(['all']);
+      const ps = res.privacySettings || {};
+      setPrivacySettings({
+        aiPersonalization: ps.aiPersonalizationConsent ?? false,
+        aiProcessing: ps.aiProcessing ?? true,
+        analytics: ps.analyticsPermission ?? false,
+        dataSharing: ps.dataSharingConsent ?? false,
+        ocrProcessing: ps.ocrProcessing ?? false,
+        voiceProcessing: ps.voiceProcessing ?? false,
+      });
+      notify(res.message || 'Optional processing consents withdrawn immediately.');
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const handleUpdateRetentionDays = async (days: number) => {
+    try {
+      setRetentionDays(days);
+      const res = await api.updateRetentionPolicy(days);
+      notify(res.message || `Data retention window updated to ${days} days.`);
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const handleRunRetentionCleanup = async () => {
+    try {
+      setIsPurgingRetention(true);
+      const res = await api.runRetentionPurge();
+      notify(res.message || 'Retention cleanup completed.');
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setIsPurgingRetention(false);
     }
   };
 
@@ -431,10 +488,10 @@ export const SecurityPrivacyView: React.FC = () => {
       <div>
         <div className="flex items-center gap-2">
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-            Security, Privacy & Compliance Center
+            Security &amp; Privacy Controls
           </h1>
           <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            DESIGNED WITH SOC-2 & GDPR PRINCIPLES
+            ENCRYPTED VAULT &amp; CONSENT CONTROLS
           </span>
         </div>
         <p className="text-xs text-slate-500 mt-0.5">
@@ -507,7 +564,7 @@ export const SecurityPrivacyView: React.FC = () => {
             <div className="flex items-center gap-4 shrink-0">
               <div className="text-center p-4 rounded-2xl bg-slate-50 border border-slate-200 min-w-[120px]">
                 <div className="text-2xl font-bold font-mono text-emerald-700">{securityScore}%</div>
-                <div className="text-[10px] text-slate-400 font-mono mt-0.5">COMPLIANCE</div>
+                <div className="text-[10px] text-slate-400 font-mono mt-0.5">SECURITY SCORE</div>
               </div>
             </div>
           </div>
@@ -588,9 +645,9 @@ export const SecurityPrivacyView: React.FC = () => {
                   </span>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Ledger Immutability</h3>
+                  <h3 className="text-sm font-bold text-slate-900">Local Audit Integrity Chain</h3>
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    All transaction fingerprints sealed into Fabric Channel blocks with Raft consensus.
+                    Transaction integrity fingerprints are chained locally using SHA-256 Merkle roots for tamper detection.
                   </p>
                 </div>
               </div>
@@ -708,65 +765,116 @@ export const SecurityPrivacyView: React.FC = () => {
       )}
 
       {activeTab === 'privacy' && (
-        <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-6 animate-in fade-in">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-              Privacy Settings & Granular AI Consent Gates
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Control exactly how your data is processed. Every toggle update is anchored to the immutable audit ledger.
-            </p>
+        <div className="space-y-6 animate-in fade-in">
+          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+                  Privacy Settings &amp; Purpose-Specific Consent Gates
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Control how your data is processed. Disabling AI, OCR, or voice consent immediately stops those server endpoints.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleWithdrawAllConsents}
+                className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition-colors shrink-0"
+              >
+                Withdraw All Optional Consents
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              {[
+                {
+                  key: 'aiPersonalization',
+                  title: 'AI Personalization & External Assistant',
+                  desc: 'Permits AI assistant queries, budget/goal recommendations, and what-if simulations. PII is redacted server-side before external AI requests.',
+                },
+                {
+                  key: 'aiProcessing',
+                  title: 'Local Statistical Inference',
+                  desc: 'Runs local categorization and statistical anomaly checks without transmitting raw transaction text to third-party services.',
+                },
+                {
+                  key: 'analytics',
+                  title: 'Anonymized Model Metrics',
+                  desc: 'Uses aggregated, de-identified feedback counts to compute local model evaluation accuracy.',
+                },
+                {
+                  key: 'dataSharing',
+                  title: 'Third-Party Financial Aggregator Sharing',
+                  desc: 'Disabled by default to preserve strict account isolation.',
+                },
+                {
+                  key: 'ocrProcessing',
+                  title: 'Receipt Optical Character Recognition (OCR)',
+                  desc: 'Enables encrypted receipt attachment parsing and item extraction.',
+                },
+                {
+                  key: 'voiceProcessing',
+                  title: 'Voice Expense Transcript Parsing',
+                  desc: 'Permits parsing spoken expense transcripts into structured draft transactions.',
+                },
+              ].map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between p-4 rounded-2xl bg-slate-50 border border-slate-200 gap-4"
+                >
+                  <div className="space-y-0.5">
+                    <h4 className="text-xs font-bold text-slate-800">{item.title}</h4>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">{item.desc}</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={(privacySettings as any)[item.key] || false}
+                    onChange={(e) => handlePrivacyToggle(item.key, e.target.checked)}
+                    className="w-5 h-5 accent-emerald-700 rounded cursor-pointer shrink-0"
+                  />
+                </div>
+              ))}
+            </div>
           </div>
 
-          <div className="space-y-4">
-            {[
-              {
-                key: 'aiPersonalization',
-                title: 'AI Personalization & Optimization Engine',
-                desc: 'Permits machine learning algorithms to compute personalized savings advice, budget recommendations, and what-if simulation models.',
-              },
-              {
-                key: 'aiProcessing',
-                title: 'Local Machine Learning Inference',
-                desc: 'Executes category classification and anomaly detection using local statistical models without transmitting raw text to third-party endpoints.',
-              },
-              {
-                key: 'analytics',
-                title: 'Anonymized Telemetry & Metrics',
-                desc: 'Shares aggregated, de-identified model accuracy scores to improve the classification baseline.',
-              },
-              {
-                key: 'dataSharing',
-                title: 'Third-Party Financial Aggregator Sharing',
-                desc: 'Allows linking your account with external open-banking aggregators. (Default: Disabled for privacy isolation).',
-              },
-              {
-                key: 'ocrProcessing',
-                title: 'Receipt Optical Character Recognition (OCR)',
-                desc: 'Processes receipt images using client-side pre-processing to extract merchant and total amounts.',
-              },
-              {
-                key: 'voiceProcessing',
-                title: 'Voice Audio Transaction Parsing',
-                desc: 'Permits natural language speech recognition to parse voice commands into structured financial transactions.',
-              },
-            ].map((item) => (
-              <div
-                key={item.key}
-                className="flex items-center justify-between p-4 rounded-2xl bg-slate-50 border border-slate-200 gap-4"
-              >
-                <div className="space-y-0.5">
-                  <h4 className="text-xs font-bold text-slate-800">{item.title}</h4>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">{item.desc}</p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={(privacySettings as any)[item.key] || false}
-                  onChange={(e) => handlePrivacyToggle(item.key, e.target.checked)}
-                  className="w-5 h-5 accent-emerald-700 rounded cursor-pointer shrink-0"
-                />
+          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Data Retention &amp; Ephemeral Cleanup</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure how long read notifications and ephemeral telemetry are retained (30 to 3,650 days). Expired sessions, tokens, and idempotency keys are purged automatically on cleanup.
+                </p>
               </div>
-            ))}
+              <div className="flex items-center gap-2 flex-wrap">
+                {[30, 90, 180, 365, 730].map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => handleUpdateRetentionDays(days)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-mono font-semibold transition-colors ${
+                      retentionDays === days
+                        ? 'bg-emerald-700 text-white shadow-xs'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {days}d
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+              <span className="text-[11px] text-slate-500">
+                Active retention window: <strong className="font-mono text-slate-800">{retentionDays} days</strong>
+              </span>
+              <button
+                type="button"
+                disabled={isPurgingRetention}
+                onClick={handleRunRetentionCleanup}
+                className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+              >
+                {isPurgingRetention ? 'Running Cleanup...' : 'Run Retention Cleanup Now'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -775,9 +883,9 @@ export const SecurityPrivacyView: React.FC = () => {
         <div className="space-y-6 animate-in fade-in">
           <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">GDPR Article 20 Data Portability</h3>
+              <h3 className="text-sm font-bold text-slate-900">Personal Data Export &amp; Portability</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Download your complete tenant data in standard open formats.
+                Download your account records in open formats (credentials and raw identity numbers excluded).
               </p>
             </div>
 
@@ -794,7 +902,7 @@ export const SecurityPrivacyView: React.FC = () => {
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);
-                    notify('GDPR JSON data exported.');
+                    notify('Personal data JSON exported.');
                   } catch (err: any) {
                     notify(err.message, 'error');
                   }

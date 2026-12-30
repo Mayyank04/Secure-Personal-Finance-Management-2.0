@@ -491,7 +491,7 @@ class ApiClient {
   }
 
   async getPrivacy() {
-    return this.request<{ privacySettings: any }>('/api/privacy');
+    return this.request<{ privacySettings: any; retentionPolicy?: any }>('/api/privacy');
   }
 
   async updatePrivacy(data: any) {
@@ -499,6 +499,42 @@ class ApiClient {
       method: 'PATCH',
       body: JSON.stringify(data),
     });
+  }
+
+  async withdrawConsent(scopes: string[] = ['all']) {
+    return this.request<{ message: string; privacySettings: any }>('/api/privacy/consent/withdraw', {
+      method: 'POST',
+      body: JSON.stringify({ scopes }),
+    });
+  }
+
+  async getRetentionPolicy() {
+    return this.request<{ retentionPolicy: { retentionDays: number; minDays: number; maxDays: number } }>(
+      '/api/privacy/retention'
+    );
+  }
+
+  async updateRetentionPolicy(retentionDays: number) {
+    return this.request<{ message: string; retentionPolicy: { retentionDays: number } }>(
+      '/api/privacy/retention',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ retentionDays }),
+      }
+    );
+  }
+
+  async runRetentionPurge() {
+    return this.request<{ message: string; report: any }>('/api/privacy/retention/purge', {
+      method: 'POST',
+    });
+  }
+
+  async requestExportTicket() {
+    return this.request<{ ticket: string; expiresAt: string; expiresInSeconds: number; downloadUrl: string }>(
+      '/api/privacy/export-ticket',
+      { method: 'POST' }
+    );
   }
 
   async getSecurity() {

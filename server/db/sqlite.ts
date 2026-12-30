@@ -8,7 +8,12 @@ import {
   roundMoney,
   computeTransactionBalanceDelta,
 } from '../core/money.js';
-import { hashOpaqueToken, verifyAndConsumeRecoveryCode } from '../security.js';
+import {
+  hashOpaqueToken,
+  verifyAndConsumeRecoveryCode,
+  encryptSensitiveField,
+  decryptSensitiveField,
+} from '../security.js';
 import {
   User,
   UserProfile,
@@ -145,6 +150,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
         major_categories_json TEXT,
         budget_thresholds_json TEXT,
         privacy_settings_json TEXT,
+        retention_days INTEGER NOT NULL DEFAULT 365,
+        consent_updated_at TEXT,
         onboarding_completed INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
@@ -327,6 +334,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         raw_text TEXT,
         line_items_json TEXT,
         image_url TEXT,
+        private_file_id TEXT,
         processing_status TEXT NOT NULL DEFAULT 'UNLINKED',
         linked_transaction_id TEXT,
         created_at TEXT NOT NULL,
@@ -422,6 +430,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         masked_document_number TEXT NOT NULL,
         status TEXT NOT NULL,
         document_image_uri TEXT,
+        private_file_id TEXT,
         ocr_extracted_json TEXT,
         reviewer_notes TEXT,
         submitted_at TEXT,
@@ -505,9 +514,26 @@ export class SqliteAdapter implements IDatabaseAdapter {
         PRIMARY KEY (user_id, idempotency_key)
       );
       CREATE INDEX IF NOT EXISTS idx_idempotency_expires_at ON idempotency_keys(expires_at);
+
+      CREATE TABLE IF NOT EXISTS private_files (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256_checksum TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        encrypted_payload TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_private_files_user_resource ON private_files(user_id, resource_type, resource_id);
+      CREATE INDEX IF NOT EXISTS idx_private_files_expires ON private_files(expires_at);
     `);
 
-    // Ensure Phase 03 columns exist when loading an older on-disk SQLite snapshot
+    // Ensure Phase 03 & Phase 05 columns exist when loading an older on-disk SQLite snapshot
     const alterStatements = [
       `ALTER TABLE users ADD COLUMN pending_mfa_secret TEXT;`,
       `ALTER TABLE users ADD COLUMN pending_mfa_recovery_codes_json TEXT;`,
@@ -516,6 +542,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
       `ALTER TABLE users ADD COLUMN password_changed_at TEXT;`,
       `ALTER TABLE sessions ADD COLUMN revoked_at TEXT;`,
       `ALTER TABLE sessions ADD COLUMN rotated_from_session_id TEXT;`,
+      `ALTER TABLE profiles ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 365;`,
+      `ALTER TABLE profiles ADD COLUMN consent_updated_at TEXT;`,
+      `ALTER TABLE receipts ADD COLUMN private_file_id TEXT;`,
+      `ALTER TABLE kyc_records ADD COLUMN private_file_id TEXT;`,
     ];
     for (const stmt of alterStatements) {
       try {
@@ -746,6 +776,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
       items: r.line_items_json ? JSON.parse(r.line_items_json) : [],
       processingStatus: r.processing_status,
       linkedTransactionId: r.linked_transaction_id || undefined,
+      privateFileId: r.private_file_id || undefined,
+      hasAttachment: Boolean(r.private_file_id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }));
@@ -772,8 +804,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async saveReceipt(rcpt: ReceiptRecord): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, processing_status, linked_transaction_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, private_file_id, processing_status, linked_transaction_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         rcpt.id,
         rcpt.userId,
@@ -787,6 +819,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         rcpt.ocrConfidence || 0,
         rcpt.rawText || rcpt.ocrText || null,
         JSON.stringify(rcpt.items || []),
+        rcpt.privateFileId || null,
         rcpt.processingStatus || 'UNLINKED',
         rcpt.linkedTransactionId || null,
         rcpt.createdAt,
@@ -1105,6 +1138,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
       items: r.line_items_json ? JSON.parse(r.line_items_json) : [],
       processingStatus: r.processing_status,
       linkedTransactionId: r.linked_transaction_id || undefined,
+      privateFileId: r.private_file_id || undefined,
+      hasAttachment: Boolean(r.private_file_id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -1127,23 +1162,30 @@ export class SqliteAdapter implements IDatabaseAdapter {
     };
   }
 
-  public async getKycRecordForUser(userId: string): Promise<KycRecord | null> {
-    const rows = await this.query(`SELECT * FROM kyc_records WHERE user_id = ?;`, [userId]);
-    if (rows.length === 0) return null;
-    const r = rows[0];
+  private mapKycRow(r: any): KycRecord {
+    let ocrExtractedData: KycRecord['ocrExtractedData'] = undefined;
+    if (r.ocr_extracted_json) {
+      try {
+        ocrExtractedData = JSON.parse(decryptSensitiveField(String(r.ocr_extracted_json)));
+      } catch {
+        ocrExtractedData = undefined;
+      }
+    }
     return {
       id: r.id,
       userId: r.user_id,
       fullName: r.full_name,
-      dateOfBirth: r.date_of_birth || '',
-      address: r.address || '',
+      dateOfBirth: r.date_of_birth ? decryptSensitiveField(String(r.date_of_birth)) : '',
+      address: r.address ? decryptSensitiveField(String(r.address)) : '',
       country: r.country || 'India',
       documentType: r.document_type,
-      documentNumber: r.document_number,
+      documentNumber: r.document_number ? decryptSensitiveField(String(r.document_number)) : '',
       maskedDocumentNumber: r.masked_document_number,
       status: r.status,
-      documentImageUri: r.document_image_uri || undefined,
-      ocrExtractedData: r.ocr_extracted_json ? JSON.parse(r.ocr_extracted_json) : undefined,
+      privateFileId: r.private_file_id || undefined,
+      hasDocumentFile: Boolean(r.private_file_id),
+      isSimulatedDemo: true,
+      ocrExtractedData,
       reviewerNotes: r.reviewer_notes || undefined,
       submittedAt: r.submitted_at || undefined,
       verifiedAt: r.verified_at || undefined,
@@ -1151,6 +1193,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
+  }
+
+  public async getKycRecordForUser(userId: string): Promise<KycRecord | null> {
+    const rows = await this.query(`SELECT * FROM kyc_records WHERE user_id = ?;`, [userId]);
+    if (rows.length === 0) return null;
+    return this.mapKycRow(rows[0]);
   }
 
   public async saveAccount(acc: FinancialAccount): Promise<void> {
@@ -1336,22 +1384,30 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async saveKycRecord(k: KycRecord): Promise<void> {
+    const encDob = k.dateOfBirth ? encryptSensitiveField(k.dateOfBirth) : null;
+    const encAddress = k.address ? encryptSensitiveField(k.address) : null;
+    const encDocNum = k.documentNumber ? encryptSensitiveField(k.documentNumber) : encryptSensitiveField(k.maskedDocumentNumber);
+    const encOcr = k.ocrExtractedData
+      ? encryptSensitiveField(JSON.stringify(k.ocrExtractedData))
+      : null;
+
     await this.execute(
-      `INSERT OR REPLACE INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, private_file_id, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         k.id,
         k.userId,
         k.fullName,
-        k.dateOfBirth || null,
-        k.address || null,
+        encDob,
+        encAddress,
         k.country || 'India',
         k.documentType,
-        k.documentNumber,
+        encDocNum,
         k.maskedDocumentNumber,
         k.status,
-        k.documentImageUri || null,
-        k.ocrExtractedData ? JSON.stringify(k.ocrExtractedData) : null,
+        null,
+        k.privateFileId || null,
+        encOcr,
         k.reviewerNotes || null,
         k.submittedAt || null,
         k.verifiedAt || null,
@@ -2242,14 +2298,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
         ? JSON.parse(row.budget_thresholds_json)
         : { normalWarning: 70, highWarning: 90, critical: 100 },
       privacySettings: row.privacy_settings_json ? JSON.parse(row.privacy_settings_json) : undefined,
+      retentionDays: row.retention_days ? Number(row.retention_days) : 365,
+      consentUpdatedAt: row.consent_updated_at || undefined,
       onboardingCompleted: Boolean(row.onboarding_completed),
     };
   }
 
   public async createProfile(profile: UserProfile): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO profiles (user_id, preferred_currency, monthly_income_range, major_categories_json, budget_thresholds_json, privacy_settings_json, onboarding_completed)
-       VALUES (?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO profiles (user_id, preferred_currency, monthly_income_range, major_categories_json, budget_thresholds_json, privacy_settings_json, retention_days, consent_updated_at, onboarding_completed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         profile.userId,
         profile.preferredCurrency || 'INR',
@@ -2257,6 +2315,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
         JSON.stringify(profile.majorCategories || []),
         JSON.stringify(profile.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 }),
         profile.privacySettings ? JSON.stringify(profile.privacySettings) : null,
+        profile.retentionDays ?? 365,
+        profile.consentUpdatedAt || null,
         profile.onboardingCompleted ? 1 : 0,
       ]
     );
@@ -2492,7 +2552,17 @@ export class SqliteAdapter implements IDatabaseAdapter {
       deleted += await tx.execute(`DELETE FROM subscriptions WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM loans WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM receipts WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM private_files WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM notifications WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM audit_events WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_category_feedback WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_anomaly_feedback WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM ai_recommendation_history WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM email_verification_tokens WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM password_reset_tokens WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM revoked_tokens WHERE user_id = ?;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM idempotency_keys WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM sessions WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM profiles WHERE user_id = ?;`, [userId]);
       deleted += await tx.execute(`DELETE FROM kyc_records WHERE user_id = ?;`, [userId]);
@@ -2790,21 +2860,22 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
       for (const [, kyc] of dbInstance.kycRecords || []) {
         sqliteDb.run(
-          `INSERT OR REPLACE INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          `INSERT OR REPLACE INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, private_file_id, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
             kyc.id,
             kyc.userId,
             kyc.fullName,
-            kyc.dateOfBirth || null,
-            kyc.address || null,
+            kyc.dateOfBirth ? encryptSensitiveField(kyc.dateOfBirth) : null,
+            kyc.address ? encryptSensitiveField(kyc.address) : null,
             kyc.country || 'India',
             kyc.documentType,
-            kyc.documentNumber,
+            encryptSensitiveField(kyc.documentNumber || kyc.maskedDocumentNumber),
             kyc.maskedDocumentNumber,
             kyc.status,
-            kyc.documentImageUri || null,
-            kyc.ocrExtractedData ? JSON.stringify(kyc.ocrExtractedData) : null,
+            null,
+            kyc.privateFileId || null,
+            kyc.ocrExtractedData ? encryptSensitiveField(JSON.stringify(kyc.ocrExtractedData)) : null,
             kyc.reviewerNotes || null,
             kyc.submittedAt || null,
             kyc.verifiedAt || null,
@@ -3033,27 +3104,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
       const kycRows = await this.query(`SELECT * FROM kyc_records WHERE user_id = ?;`, [userId]);
       if (kycRows.length > 0) {
-        const row = kycRows[0];
-        dbInstance.kycRecords.set(row.user_id, {
-          id: row.id,
-          userId: row.user_id,
-          fullName: row.full_name,
-          dateOfBirth: row.date_of_birth,
-          address: row.address,
-          country: row.country,
-          documentType: row.document_type,
-          documentNumber: row.document_number,
-          maskedDocumentNumber: row.masked_document_number,
-          status: row.status,
-          documentImageUri: row.document_image_uri || undefined,
-          ocrExtractedData: row.ocr_extracted_json ? JSON.parse(row.ocr_extracted_json) : undefined,
-          reviewerNotes: row.reviewer_notes || undefined,
-          submittedAt: row.submitted_at || undefined,
-          verifiedAt: row.verified_at || undefined,
-          rejectionReason: row.rejection_reason || undefined,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.kycRecords.set(kycRows[0].user_id, this.mapKycRow(kycRows[0]));
       }
     } catch (err) {
       console.error(`[SqliteAdapter] Error hydrating tenant data for user ${userId}:`, err);
@@ -3354,26 +3405,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       const kycStmt = this.db.prepare('SELECT * FROM kyc_records');
       while (kycStmt.step()) {
         const row = kycStmt.getAsObject() as any;
-        dbInstance.kycRecords.set(row.user_id, {
-          id: row.id,
-          userId: row.user_id,
-          fullName: row.full_name,
-          dateOfBirth: row.date_of_birth || '',
-          address: row.address || '',
-          country: row.country || 'India',
-          documentType: row.document_type,
-          documentNumber: row.document_number,
-          maskedDocumentNumber: row.masked_document_number,
-          status: row.status,
-          documentImageUri: row.document_image_uri || undefined,
-          ocrExtractedData: row.ocr_extracted_json ? JSON.parse(row.ocr_extracted_json) : undefined,
-          reviewerNotes: row.reviewer_notes || undefined,
-          submittedAt: row.submitted_at || undefined,
-          verifiedAt: row.verified_at || undefined,
-          rejectionReason: row.rejection_reason || undefined,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        });
+        dbInstance.kycRecords.set(row.user_id, this.mapKycRow(row));
       }
       kycStmt.free();
 

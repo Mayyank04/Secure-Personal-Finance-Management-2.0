@@ -12,12 +12,27 @@ import {
   signEd25519,
   verifyEd25519,
 } from '../security.js';
-import { authenticate } from '../middleware/authenticate.js';
+import { authenticate, extractSessionToken } from '../middleware/authenticate.js';
 import { clearAuthCookies } from '../middleware/cookiesAndCsrf.js';
 import { authRepository } from '../repositories/authRepository.js';
 import { validateBody } from '../middleware/validate.js';
 import { sessionTimeoutSchema } from '../validation/authSchemas.js';
-import { privacySettingsSchema, blockchainVerifySchema } from '../validation/apiSchemas.js';
+import {
+  privacySettingsSchema,
+  blockchainVerifySchema,
+  retentionPolicySchema,
+  consentWithdrawSchema,
+} from '../validation/apiSchemas.js';
+import {
+  createExpiringDownloadToken,
+  deleteAllPrivateFilesForUser,
+  verifyExpiringDownloadToken,
+} from '../services/privateFileService.js';
+import {
+  getRetentionPolicyForUser,
+  runRetentionCleanup,
+  updateRetentionPolicyForUser,
+} from '../services/retentionService.js';
 import type { BlockchainRecord } from '../types.js';
 
 interface AuthenticatedRequest extends Request {
@@ -376,7 +391,11 @@ blockchainSecurityController.get(
   async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const profile = await authRepository.findProfileByUserId(userId);
-    return res.json({ privacySettings: profile?.privacySettings });
+    const retentionPolicy = await getRetentionPolicyForUser(userId);
+    return res.json({
+      privacySettings: profile?.privacySettings,
+      retentionPolicy,
+    });
   }
 );
 
@@ -390,30 +409,210 @@ blockchainSecurityController.patch(
     if (!profile) return res.status(404).json({ error: 'Profile not found' });
 
     const validated = req.body as Record<string, boolean | undefined>;
-    profile.privacySettings = { ...profile.privacySettings, ...validated };
-    await authRepository.updateProfile({ userId, privacySettings: profile.privacySettings });
+    const normalized: Record<string, boolean | undefined> = { ...validated };
 
-    if (validated.aiPersonalizationConsent !== undefined) {
+    // Keep canonical and legacy UI preference flags synchronized
+    if (
+      validated.aiPersonalization !== undefined &&
+      validated.aiPersonalizationConsent === undefined
+    ) {
+      normalized.aiPersonalizationConsent = validated.aiPersonalization;
+    } else if (
+      validated.aiPersonalizationConsent !== undefined &&
+      validated.aiPersonalization === undefined
+    ) {
+      normalized.aiPersonalization = validated.aiPersonalizationConsent;
+    }
+
+    if (validated.dataSharing !== undefined && validated.dataSharingConsent === undefined) {
+      normalized.dataSharingConsent = validated.dataSharing;
+    } else if (validated.dataSharingConsent !== undefined && validated.dataSharing === undefined) {
+      normalized.dataSharing = validated.dataSharingConsent;
+    }
+
+    if (validated.analytics !== undefined && validated.analyticsPermission === undefined) {
+      normalized.analyticsPermission = validated.analytics;
+    } else if (validated.analyticsPermission !== undefined && validated.analytics === undefined) {
+      normalized.analytics = validated.analyticsPermission;
+    }
+
+    const nowIso = new Date().toISOString();
+    profile.privacySettings = { ...profile.privacySettings, ...normalized };
+    profile.consentUpdatedAt = nowIso;
+    await authRepository.updateProfile({
+      userId,
+      privacySettings: profile.privacySettings,
+      consentUpdatedAt: nowIso,
+    });
+    db.profiles.set(userId, profile);
+
+    if (normalized.aiPersonalizationConsent !== undefined) {
       blockchainAdapter.recordConsentChange(
         userId,
         'AI_PERSONALIZATION',
-        validated.aiPersonalizationConsent
+        normalized.aiPersonalizationConsent
       );
     }
-    if (validated.dataSharingConsent !== undefined) {
-      blockchainAdapter.recordConsentChange(userId, 'DATA_SHARING', validated.dataSharingConsent);
+    if (normalized.dataSharingConsent !== undefined) {
+      blockchainAdapter.recordConsentChange(userId, 'DATA_SHARING', normalized.dataSharingConsent);
     }
 
     db.recordAuditEvent({
       userId,
       eventType: 'PRIVACY_SETTINGS_UPDATED',
-      description: 'Updated granular AI, data sharing, and telemetry consent preferences.',
+      description: 'Updated granular purpose-specific privacy and AI consent preferences.',
       ipAddress: req.ip,
     });
 
     return res.json({
       message: 'Privacy preferences updated and anchored to audit ledger.',
       privacySettings: profile.privacySettings,
+      consentUpdatedAt: nowIso,
+    });
+  }
+);
+
+blockchainSecurityController.post(
+  '/api/privacy/consent/withdraw',
+  authenticate,
+  validateBody(consentWithdrawSchema),
+  async (req: AuthenticatedRequest, res) => {
+    const userId = req.userId!;
+    const profile = await authRepository.findProfileByUserId(userId);
+    if (!profile) return res.status(404).json({ error: 'Profile not found' });
+
+    const scopes: string[] = Array.isArray(req.body?.scopes) ? req.body.scopes : ['all'];
+    const withdrawAll = scopes.includes('all');
+    const nextSettings = { ...profile.privacySettings };
+
+    if (withdrawAll || scopes.includes('aiPersonalizationConsent')) {
+      nextSettings.aiPersonalizationConsent = false;
+      nextSettings.aiPersonalization = false;
+      blockchainAdapter.recordConsentChange(userId, 'AI_PERSONALIZATION', false);
+    }
+    if (withdrawAll || scopes.includes('dataSharingConsent')) {
+      nextSettings.dataSharingConsent = false;
+      nextSettings.dataSharing = false;
+      blockchainAdapter.recordConsentChange(userId, 'DATA_SHARING', false);
+    }
+    if (withdrawAll || scopes.includes('analyticsPermission')) {
+      nextSettings.analyticsPermission = false;
+      nextSettings.analytics = false;
+    }
+    if (withdrawAll || scopes.includes('ocrProcessing')) {
+      nextSettings.ocrProcessing = false;
+    }
+    if (withdrawAll || scopes.includes('voiceProcessing')) {
+      nextSettings.voiceProcessing = false;
+    }
+
+    const nowIso = new Date().toISOString();
+    profile.privacySettings = nextSettings;
+    profile.consentUpdatedAt = nowIso;
+    await authRepository.updateProfile({
+      userId,
+      privacySettings: nextSettings,
+      consentUpdatedAt: nowIso,
+    });
+    db.profiles.set(userId, profile);
+
+    db.recordAuditEvent({
+      userId,
+      eventType: 'CONSENT_WITHDRAWN',
+      description: `Withdrew optional processing consent (${scopes.join(', ')}).`,
+      ipAddress: req.ip,
+    });
+
+    return res.json({
+      message: 'Selected processing consents have been withdrawn immediately.',
+      privacySettings: nextSettings,
+      consentUpdatedAt: nowIso,
+    });
+  }
+);
+
+blockchainSecurityController.get(
+  '/api/privacy/retention',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    const policy = await getRetentionPolicyForUser(req.userId!);
+    return res.json({ retentionPolicy: policy });
+  }
+);
+
+blockchainSecurityController.patch(
+  '/api/privacy/retention',
+  authenticate,
+  validateBody(retentionPolicySchema),
+  async (req: AuthenticatedRequest, res) => {
+    const userId = req.userId!;
+    const { retentionDays } = req.body as { retentionDays: number };
+    const policy = await updateRetentionPolicyForUser(userId, retentionDays);
+    const cached = db.profiles.get(userId);
+    if (cached) {
+      cached.retentionDays = policy.retentionDays;
+      cached.consentUpdatedAt = policy.consentUpdatedAt;
+    }
+
+    db.recordAuditEvent({
+      userId,
+      eventType: 'RETENTION_POLICY_UPDATED',
+      description: `Configured data retention window to ${policy.retentionDays} days.`,
+      ipAddress: req.ip,
+    });
+
+    return res.json({
+      message: `Data retention policy updated to ${policy.retentionDays} days.`,
+      retentionPolicy: policy,
+    });
+  }
+);
+
+blockchainSecurityController.post(
+  '/api/privacy/retention/purge',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    const userId = req.userId!;
+    const report = await runRetentionCleanup(getDatabaseAdapter(), userId);
+
+    db.recordAuditEvent({
+      userId,
+      eventType: 'RETENTION_CLEANUP_EXECUTED',
+      description: `Executed retention cleanup (${report.retentionDays}d window).`,
+      ipAddress: req.ip,
+    });
+
+    return res.json({
+      message: 'Retention cleanup completed.',
+      report,
+    });
+  }
+);
+
+blockchainSecurityController.post(
+  '/api/privacy/export-ticket',
+  authenticate,
+  (req: AuthenticatedRequest, res) => {
+    const userId = req.userId!;
+    const issued = createExpiringDownloadToken({
+      userId,
+      resourceId: 'personal-data-export',
+      purpose: 'DATA_EXPORT',
+      ttlSeconds: 300,
+    });
+
+    db.recordAuditEvent({
+      userId,
+      eventType: 'DATA_EXPORT_TICKET_ISSUED',
+      description: 'Issued short-lived (5 minute) personal data export authorization ticket.',
+      ipAddress: req.ip,
+    });
+
+    return res.json({
+      ticket: issued.token,
+      expiresAt: issued.expiresAt,
+      expiresInSeconds: issued.expiresInSeconds,
+      downloadUrl: `/api/export/data?ticket=${encodeURIComponent(issued.token)}`,
     });
   }
 );
@@ -445,9 +644,11 @@ blockchainSecurityController.get(
         lastLoginAt: user?.lastLoginAt,
       },
       dataSecurity: {
-        encryptionAtRest: 'Argon2id Password Hashing + AES-256-GCM Encrypted MFA Secrets',
+        encryptionAtRest:
+          'Argon2id Password Hashing + AES-256-GCM Encrypted MFA Secrets, KYC Fields & Private Files',
         transitEncryption: 'TLS 1.3 / HttpOnly SameSite Cookies + CSRF Protection',
         privateDataIsolation: 'PostgreSQL Row-Level Security (RLS) + Composite Tenant Ownership',
+        aiPrivacyGuard: 'Server-side PII Redaction + Purpose-Specific Consent Enforcement',
         lastBackupAt: new Date().toISOString(),
       },
       blockchainSecurity: blockchainAdapter.getLedgerStatus(),
@@ -737,42 +938,125 @@ blockchainSecurityController.post(
   }
 );
 
-blockchainSecurityController.get(
-  '/api/export/data',
-  authenticate,
-  (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const user = db.users.get(userId);
-    const profile = db.profiles.get(userId);
-    const transactions = db.getUserTransactions(userId);
+blockchainSecurityController.get('/api/export/data', async (req: AuthenticatedRequest, res) => {
+  try {
+    const adapter = getDatabaseAdapter();
+    let authorizedUserId: string | null = null;
+
+    const rawTicket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+    const sessionToken = extractSessionToken(req);
+
+    if (rawTicket) {
+      const verified = verifyExpiringDownloadToken(
+        rawTicket,
+        'personal-data-export',
+        'DATA_EXPORT'
+      );
+      if (!verified.valid) {
+        return res.status(401).json({
+          error:
+            verified.reason === 'EXPIRED'
+              ? 'Personal data export ticket has expired. Request a new export link.'
+              : 'Invalid personal data export ticket.',
+          code: verified.reason === 'EXPIRED' ? 'EXPORT_TICKET_EXPIRED' : 'EXPORT_TICKET_INVALID',
+        });
+      }
+      // If caller also has an active session, ensure it belongs to the same user
+      if (sessionToken) {
+        const sess = await authRepository.findSessionByToken(sessionToken);
+        if (sess && sess.userId !== verified.userId) {
+          return res.status(403).json({
+            error: 'Access Denied: Export ticket belongs to another user account.',
+            code: 'EXPORT_FORBIDDEN',
+          });
+        }
+      }
+      authorizedUserId = verified.userId;
+    } else if (sessionToken) {
+      const revoked = await adapter.isTokenRevoked(sessionToken);
+      if (revoked) {
+        return res.status(401).json({ error: 'Session has been revoked.' });
+      }
+      const sess = await authRepository.findSessionByToken(sessionToken);
+      if (!sess || (sess.expiresAt && Date.now() > sess.expiresAt)) {
+        return res.status(401).json({ error: 'Authentication required to export personal data.' });
+      }
+      authorizedUserId = sess.userId;
+    }
+
+    if (!authorizedUserId) {
+      return res
+        .status(401)
+        .json({ error: 'Authentication or valid expiring export ticket required.' });
+    }
+
+    const userId = authorizedUserId;
+    const user = (await authRepository.findUserById(userId)) || db.users.get(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+
+    const profile = (await authRepository.findProfileByUserId(userId)) || db.profiles.get(userId);
+    const retentionPolicy = await getRetentionPolicyForUser(userId);
+    const accounts = await adapter.getAccountsForUser(userId);
+    const txResult = await adapter.queryTransactionsPaginated(userId, { page: 1, limit: 10000 });
+    const receipts = (await adapter.getReceiptsForUser(userId)).map(
+      ({ imageData: _img, ...safe }) => safe
+    );
+    const kyc = await adapter.getKycRecordForUser(userId);
     const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
     const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
-    const accounts = db.getUserAccounts(userId);
+    const bills = db.getUserBills(userId);
+    const subscriptions = db.getUserSubscriptions(userId);
+    const loans = db.getUserLoans(userId);
 
     const exportPayload = {
       exportMetadata: {
-        system: 'Secure Personal Finance Management System',
+        system: 'CipherLedger AI — Secure Personal Finance Management System',
         generatedAt: new Date().toISOString(),
-        formatVersion: '3.2.0',
-        privacyStandard: 'Designed with privacy and data portability principles',
+        formatVersion: '3.0.0-phase05',
+        retentionDays: retentionPolicy.retentionDays,
+        notes:
+          'Sensitive authentication credentials (password hashes, MFA secrets, session tokens) and raw identity document numbers are excluded from plaintext exports.',
       },
       user: {
-        id: user?.id,
-        name: user?.name,
-        email: user?.email,
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        mfaEnabled: user.mfaEnabled,
+        createdAt: user.createdAt,
       },
       profile,
-      accounts,
-      transactions,
+      accounts: accounts.length > 0 ? accounts : db.getUserAccounts(userId),
+      transactions:
+        txResult.transactions.length > 0 ? txResult.transactions : db.getUserTransactions(userId),
       budgets,
       goals,
+      bills,
+      subscriptions,
+      loans,
+      receipts,
+      kycSummary: kyc
+        ? {
+            id: kyc.id,
+            status: kyc.status,
+            documentType: kyc.documentType,
+            maskedDocumentNumber: kyc.maskedDocumentNumber,
+            isSimulatedDemo: true,
+            submittedAt: kyc.submittedAt,
+            verifiedAt: kyc.verifiedAt,
+          }
+        : null,
     };
 
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Content-Disposition', 'attachment; filename=financial-records-export.json');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     return res.json(exportPayload);
+  } catch {
+    return res.status(500).json({ error: 'Failed to generate personal data export.' });
   }
-);
+});
 
 blockchainSecurityController.delete(
   '/api/account/delete',
@@ -822,6 +1106,7 @@ blockchainSecurityController.delete(
       }
 
       await authRepository.revokeAllSessions(userId, undefined, 'ACCOUNT_DELETED');
+      await deleteAllPrivateFilesForUser(userId);
       await adapter.deleteUserAccountPermanently(userId);
       try {
         persistentSqlite.deleteUserAccountPermanently(userId);
@@ -841,16 +1126,35 @@ blockchainSecurityController.delete(
       for (const [id, g] of db.goals) {
         if (g.userId === userId) db.goals.delete(id);
       }
+      for (const [id, bill] of db.bills) {
+        if (bill.userId === userId) db.bills.delete(id);
+      }
+      for (const [id, sub] of db.subscriptions) {
+        if (sub.userId === userId) db.subscriptions.delete(id);
+      }
+      for (const [id, loan] of db.loans) {
+        if (loan.userId === userId) db.loans.delete(id);
+      }
+      for (const [id, rcpt] of db.receipts) {
+        if (rcpt.userId === userId) db.receipts.delete(id);
+      }
+      for (const [id, notif] of db.notifications) {
+        if (notif.userId === userId) db.notifications.delete(id);
+      }
+      for (const [id, aud] of db.auditEvents) {
+        if (aud.userId === userId) db.auditEvents.delete(id);
+      }
       for (const [id, s] of db.sessions) {
         if (s.userId === userId) db.sessions.delete(id);
       }
+      db.kycRecords.delete(userId);
       db.profiles.delete(userId);
       db.users.delete(userId);
       clearAuthCookies(req, res);
 
       return res.json({
         message:
-          'Off-chain personal data permanently purged. Immutable cryptographic ledger records preserved with revoked status in compliance with blockchain audit principles.',
+          'Personal data, financial records, encrypted private files, and sessions have been permanently purged.',
       });
     } catch {
       return res.status(500).json({ error: 'Failed to delete account.' });

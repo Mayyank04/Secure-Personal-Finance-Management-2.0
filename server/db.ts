@@ -1365,24 +1365,7 @@ class Database {
     try {
       const adapter = getDatabaseAdapter();
       if (adapter && adapter.isInitialized()) {
-        adapter.execute(
-          `INSERT INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-           ON CONFLICT (user_id) DO UPDATE SET
-             full_name = EXCLUDED.full_name, date_of_birth = EXCLUDED.date_of_birth, address = EXCLUDED.address,
-             country = EXCLUDED.country, document_type = EXCLUDED.document_type, document_number = EXCLUDED.document_number,
-             masked_document_number = EXCLUDED.masked_document_number, status = EXCLUDED.status,
-             document_image_uri = EXCLUDED.document_image_uri, ocr_extracted_json = EXCLUDED.ocr_extracted_json,
-             reviewer_notes = EXCLUDED.reviewer_notes, submitted_at = EXCLUDED.submitted_at,
-             verified_at = EXCLUDED.verified_at, rejection_reason = EXCLUDED.rejection_reason, updated_at = EXCLUDED.updated_at;`,
-          [
-            kyc.id, kyc.userId, kyc.fullName, kyc.dateOfBirth || null, kyc.address || null,
-            kyc.country || 'India', kyc.documentType, kyc.documentNumber, kyc.maskedDocumentNumber,
-            kyc.status, kyc.documentImageUri || null, kyc.ocrExtractedData ? JSON.stringify(kyc.ocrExtractedData) : null,
-            kyc.reviewerNotes || null, kyc.submittedAt || null, kyc.verifiedAt || null,
-            kyc.rejectionReason || null, kyc.createdAt, kyc.updatedAt
-          ]
-        ).catch(() => {});
+        adapter.saveKycRecord(kyc).catch(() => {});
       }
     } catch {}
   }
@@ -1395,7 +1378,11 @@ class Database {
       try {
         const adapter = getDatabaseAdapter();
         if (adapter && adapter.isInitialized()) {
-          adapter.execute(`DELETE FROM kyc_records WHERE user_id = $1;`, [userId]).catch(() => {});
+          const sql =
+            adapter.provider === 'postgresql'
+              ? `DELETE FROM kyc_records WHERE user_id = $1;`
+              : `DELETE FROM kyc_records WHERE user_id = ?;`;
+          adapter.execute(sql, [userId]).catch(() => {});
         }
       } catch {}
       return true;

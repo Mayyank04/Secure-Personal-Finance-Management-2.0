@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { redactPiiFromText, sanitizeAiFinancialContext } from './services/piiRedaction.js';
 import {
   Transaction,
   TransactionCategory,
@@ -818,7 +819,8 @@ export function generateGoalRecommendations(
 }
 
 export async function parseReceiptData(
-  rawInput: { text?: string; imageBase64?: string; mimeType?: string }
+  rawInput: { text?: string; imageBase64?: string; mimeType?: string },
+  options: { allowExternalAi?: boolean } = {}
 ): Promise<{
   merchant: string;
   date: string;
@@ -833,8 +835,9 @@ export async function parseReceiptData(
   rawText: string;
 }> {
   const apiKey = process.env.GEMINI_API_KEY;
+  const allowExternalAi = options.allowExternalAi !== false;
 
-  if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
+  if (allowExternalAi && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
     try {
       const ai = new GoogleGenAI({
         apiKey,
@@ -870,7 +873,8 @@ Return ONLY valid JSON with no markdown wrapping.`;
           prompt,
         ];
       } else {
-        contents = [prompt, `\n\nRECEIPT TEXT:\n${rawInput.text || ''}`];
+        const redactedReceiptText = redactPiiFromText(rawInput.text || '');
+        contents = [prompt, `\n\nRECEIPT TEXT (PII REDACTED):\n${redactedReceiptText}`];
       }
 
       const response = await ai.models.generateContent({
@@ -974,7 +978,8 @@ Return ONLY valid JSON with no markdown wrapping.`;
 }
 
 export async function parseVoiceExpense(
-  transcript: string
+  transcript: string,
+  options: { allowExternalAi?: boolean } = {}
 ): Promise<{
   amount: number;
   category: TransactionCategory;
@@ -989,15 +994,17 @@ export async function parseVoiceExpense(
   reasons: string[];
 }> {
   const apiKey = process.env.GEMINI_API_KEY;
+  const allowExternalAi = options.allowExternalAi !== false;
 
-  if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
+  if (allowExternalAi && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
     try {
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const prompt = `Parse this spoken financial expense or income voice transcript: "${transcript}"
+      const sanitizedTranscript = redactPiiFromText(transcript);
+      const prompt = `Parse this spoken financial expense or income voice transcript (PII redacted): "${sanitizedTranscript}"
 Extract the structured data in strictly valid JSON format:
 {
   "amount": 0.00 (positive number),
@@ -1098,40 +1105,45 @@ export async function queryFinancialAssistant(
     anomalies: Anomaly[];
     topCategories: { category: string; amount: number }[];
     savingsGoals: { title: string; current: number; target: number }[];
-  }
+  },
+  options: { allowExternalAi?: boolean } = {}
 ): Promise<{ reply: string; citations: string[]; source: 'GEMINI_SERVER_AI' | 'LOCAL_GROUNDED_ENGINE' }> {
   const apiKey = process.env.GEMINI_API_KEY;
+  const allowExternalAi = options.allowExternalAi !== false;
 
-  if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
+  if (allowExternalAi && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
     try {
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const systemPrompt = `You are a secure, privacy-first personal financial assistant for ${contextData.userName}.
+      const safeContext = sanitizeAiFinancialContext(contextData);
+      const safeQuery = redactPiiFromText(userQuery);
+
+      const systemPrompt = `You are a secure, privacy-first personal financial assistant for an anonymous account holder.
 STRICT RULES:
-1. Ground your answers ONLY on the provided financial dataset below.
+1. Ground your answers ONLY on the provided PII-redacted financial dataset below.
 2. If the user asks a question that cannot be answered with the provided data, politely say: "I don't have enough recorded information in your ledger to answer that reliably."
 3. NEVER provide regulated investment advice, stock tips, or guaranteed financial predictions.
-4. Keep replies concise, helpful, professional, and clear with exact currency symbols (${contextData.currency}).
+4. Keep replies concise, helpful, professional, and clear with exact currency symbols (${safeContext.currency}).
 5. Always cite specific figures from the context data. Include a standard safety disclaimer: "Based on your recorded transaction history. This is a data-derived insight and not certified financial advice."
 
-CURRENT USER FINANCIAL DATA:
-- Currency: ${contextData.currency}
-- Total Balance: ${contextData.totalBalance}
-- Monthly Income: ${contextData.monthlyIncome}
-- Monthly Expenses: ${contextData.monthlyExpenses}
-- Total Budget: ${contextData.budgetTotal}
-- Top Categories: ${JSON.stringify(contextData.topCategories)}
-- Anomalies Detected: ${JSON.stringify(contextData.anomalies.map(a => ({ desc: a.transactionDescription, amount: a.transactionAmount, category: a.category, mult: a.deviationMultiplier })))}
-- Savings Goals: ${JSON.stringify(contextData.savingsGoals)}
-- Recent Transactions: ${JSON.stringify(contextData.recentTransactions.slice(0, 15).map(t => ({ date: t.date, desc: t.description, amount: t.amount, type: t.type, cat: t.category })))}
+CURRENT USER FINANCIAL DATA (PII REDACTED):
+- Currency: ${safeContext.currency}
+- Total Balance: ${safeContext.totalBalance}
+- Monthly Income: ${safeContext.monthlyIncome}
+- Monthly Expenses: ${safeContext.monthlyExpenses}
+- Total Budget: ${safeContext.budgetTotal}
+- Top Categories: ${JSON.stringify(safeContext.topCategories)}
+- Anomalies Detected: ${JSON.stringify(safeContext.anomalies.map(a => ({ desc: a.transactionDescription, amount: a.transactionAmount, category: a.category, mult: a.deviationMultiplier })))}
+- Savings Goals: ${JSON.stringify(safeContext.savingsGoals)}
+- Recent Transactions: ${JSON.stringify(safeContext.recentTransactions.slice(0, 15).map(t => ({ date: t.date, desc: t.description, amount: t.amount, type: t.type, cat: t.category })))}
 `;
 
       const response = await ai.models.generateContent({
         model: 'gemini-3.7-flash',
-        contents: userQuery,
+        contents: safeQuery,
         config: {
           systemInstruction: systemPrompt,
           temperature: 0.2,

@@ -30,6 +30,7 @@ import { healthController } from './server/controllers/healthController.js';
 import { authController } from './server/controllers/authController.js';
 import { dashboardAiController } from './server/controllers/dashboardAiController.js';
 import { blockchainSecurityController } from './server/controllers/blockchainSecurityController.js';
+import { privateFileController } from './server/controllers/privateFileController.js';
 import { demoController } from './server/controllers/demoController.js';
 
 import { accountsRouter } from './server/routes/accountsRoutes.js';
@@ -135,6 +136,9 @@ app.use(dashboardAiController);
 
 // Security, sessions, privacy, encrypted backup & ledger audit controller
 app.use(blockchainSecurityController);
+
+// Private encrypted file vault & expiring download authorization controller
+app.use(privateFileController);
 
 // Isolated demo tamper/reset routes — completely omitted from production routing unless DEMO_MODE=true
 if (!envConfig.isProduction || envConfig.demoMode) {

@@ -33,6 +33,7 @@ export const BACKUP_TABLES_IN_ORDER = [
   'mfa_challenge_tickets',
   'rate_limits',
   'idempotency_keys',
+  'private_files',
 ] as const;
 
 export interface MonetaryTableSummary {
@@ -100,6 +101,7 @@ const EXPECTED_RLS_TABLES = [
   'ai_recommendation_history',
   'kyc_records',
   'idempotency_keys',
+  'private_files',
 ];
 
 function createPool(connectionString: string): pg.Pool {

@@ -23,7 +23,7 @@ export class HealthService {
       service: 'cipherledger-api',
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
-      version: '3.0.0-phase04',
+      version: '3.0.0-phase05',
     };
   }
 
@@ -46,7 +46,7 @@ export class HealthService {
           error:
             'Missing DATABASE_URL configuration in production environment. A managed PostgreSQL database is required for durable persistence.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase04',
+          version: '3.0.0-phase05',
         },
       };
     }
@@ -65,7 +65,7 @@ export class HealthService {
             emailDelivery,
             error: 'Persistent database connectivity check failed.',
             timestamp: new Date().toISOString(),
-            version: '3.0.0-phase04',
+            version: '3.0.0-phase05',
           },
         };
       }
@@ -81,7 +81,7 @@ export class HealthService {
           migrationVersion: health.migrationVersion || LATEST_MIGRATION_VERSION,
           emailDelivery,
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase04',
+          version: '3.0.0-phase05',
         },
       };
     } catch {
@@ -96,7 +96,7 @@ export class HealthService {
           emailDelivery,
           error: 'Persistent database health verification failed.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase04',
+          version: '3.0.0-phase05',
         },
       };
     }

@@ -89,3 +89,27 @@ export const aiAnomalyFeedbackSchema = z.object({
   decision: z.string().trim().min(1).max(64),
   notes: z.string().trim().max(500).optional(),
 });
+
+export const retentionPolicySchema = z
+  .object({
+    retentionDays: z.coerce.number().int().min(30).max(3650),
+  })
+  .strict();
+
+export const consentWithdrawSchema = z
+  .object({
+    scopes: z
+      .array(
+        z.enum([
+          'aiPersonalizationConsent',
+          'dataSharingConsent',
+          'analyticsPermission',
+          'ocrProcessing',
+          'voiceProcessing',
+          'all',
+        ])
+      )
+      .min(1)
+      .optional(),
+  })
+  .strict();
