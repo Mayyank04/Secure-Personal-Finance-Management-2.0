@@ -1091,20 +1091,32 @@ export class BlockchainAdapter {
     this.blocks.push(newBlock);
     this.recordHistory.set(payload.recordId, [...priorHistory, newRecord]);
 
-    // Serialize DB block + record persistence inside a single DB transaction so Genesis #0
-    // is always present and FK ordering never races across cold starts.
+    // Persist authoritatively via database-serialized appendLedgerBlockAtomic so serverless
+    // cold starts or unsynced in-memory caches NEVER create block gaps or broken parent hashes.
     const genesisBlock = this.getGenesisBlock();
+    const recordSnapshot = {
+      id: newRecord.id,
+      channelId: newRecord.channelId,
+      eventType: newRecord.eventType,
+      recordId: newRecord.recordId,
+      sha256Hash: newRecord.sha256Hash,
+      mspId: newRecord.mspId,
+      timestamp: newRecord.timestamp,
+      verificationStatus: newRecord.verificationStatus,
+      txId: newRecord.txId,
+      userId: newRecord.userId,
+      correctionReason: newRecord.correctionReason,
+    };
     this.persistQueue = this.persistQueue
       .then(async () => {
         const adapter = getDatabaseAdapter();
         if (adapter && adapter.isInitialized()) {
-          await adapter.withTransaction(async (tx) => {
-            await tx.saveBlockchainBlock(genesisBlock);
-            for (const gRec of genesisBlock.records || []) {
-              await tx.saveBlockchainRecord(gRec);
-            }
-            await tx.saveBlockchainBlock(newBlock);
-            await tx.saveBlockchainRecord(newRecord);
+          await adapter.appendLedgerBlockAtomic({
+            genesisBlock,
+            channelId: this.channelId,
+            mspId: this.orgMspId,
+            endorsements: ['local-sha256-chain-anchor'],
+            record: recordSnapshot,
           });
         }
       })

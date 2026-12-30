@@ -149,6 +149,7 @@ jobs:
             test:reports
             test:pentest
             test:dr
+            test:release-journey
             db:test
             test:pg
             test:vercel

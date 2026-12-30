@@ -6,7 +6,7 @@ export const openApiSpec = {
   openapi: '3.1.0',
   info: {
     title: 'CipherLedger AI — Secure Personal Finance Management API',
-    version: '3.0.0-phase23',
+    version: '3.0.0',
     description: `
 **Secure Personal Finance Management System**
 

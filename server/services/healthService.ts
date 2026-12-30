@@ -4,7 +4,7 @@ import { LATEST_MIGRATION_VERSION } from '../db/migrations/index.js';
 import { getServerAuthorityKeys } from '../security.js';
 import { getEmailDeliveryStatus } from './emailService.js';
 
-export const APP_HEALTH_VERSION = '3.0.0-phase24';
+export const APP_HEALTH_VERSION = '3.0.0';
 
 export interface LivenessPayload {
   status: 'ok';
