@@ -40,19 +40,23 @@ export class SQLiteDatabase {
   }
 
   constructor(storageDir?: string) {
-    const defaultDir = process.env.VERCEL ? '/tmp/data' : path.join(process.cwd(), 'data');
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    const defaultDir = process.env.SQLITE_STORAGE_DIR || (process.env.VERCEL ? '/tmp/data' : path.join(process.cwd(), 'data'));
     const dir = storageDir || defaultDir;
-    try {
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+    if (!isProd) {
+      try {
+        if (!fs.existsSync(dir)) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
     this.dbPath = path.join(dir, 'aegis_finance.sqlite');
   }
 
   public async init(): Promise<void> {
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
     const provider = resolveDatabaseProvider();
     if (provider === 'postgresql') {
       try {
@@ -63,6 +67,13 @@ export class SQLiteDatabase {
       } catch (err) {
         console.error('[SQLiteDatabase] PostgreSQL init error in persistentSqlite:', err);
       }
+      if (isProd) {
+        return;
+      }
+    } else if (isProd) {
+      throw new Error(
+        '[PRODUCTION DATABASE ERROR] SQLite persistence cannot be initialized in production environments.'
+      );
     }
 
     if (this.initialized && this.db) return;
@@ -75,7 +86,7 @@ export class SQLiteDatabase {
       } catch {
         // ignore
       }
-    } else {
+    } else if (!process.env.SQLITE_STORAGE_DIR) {
       const bundlePath = path.join(process.cwd(), 'data', 'aegis_finance.sqlite');
       if (fs.existsSync(bundlePath)) {
         try {

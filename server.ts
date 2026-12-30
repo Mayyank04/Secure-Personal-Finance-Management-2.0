@@ -144,17 +144,22 @@ export async function initDb(): Promise<void> {
       }
     }
 
-    try {
-      await persistentSqlite.init();
-      if (!pgHasData && persistentSqlite.hasExistingData() && (cfg.demoMode || !cfg.isProduction)) {
-        await adapter.syncFromMemoryDb(db);
+    // Never initialize or fall back to SQLite in production or Vercel environments
+    if (!cfg.isProduction && !cfg.isVercel) {
+      try {
+        await persistentSqlite.init();
+      } catch {
+        // optional local non-production mirror
       }
-    } catch {
-      // optional local sqlite mirror
     }
 
     await blockchainAdapter.loadFromDatabase();
   } else {
+    if (cfg.isProduction || cfg.isVercel) {
+      throw new Error(
+        '[PRODUCTION DATABASE ERROR] Refusing to start with SQLite in production environment.'
+      );
+    }
     await persistentSqlite.init();
     if (persistentSqlite.hasExistingData()) {
       persistentSqlite.hydrateMemoryDb(db);

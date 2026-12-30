@@ -1,7 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
-import { IDatabaseAdapter } from './types.js';
+import { IDatabaseAdapter, IdempotencyClaimResult, TransactionQueryFilters } from './types.js';
+import {
+  addMoney,
+  subtractMoney,
+  roundMoney,
+  computeTransactionBalanceDelta,
+} from '../core/money.js';
 import {
   User,
   UserProfile,
@@ -30,7 +36,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
   private transactionDepth: number = 0;
 
   constructor(storageDir?: string) {
-    const defaultDir = process.env.VERCEL ? '/tmp/data' : path.join(process.cwd(), 'data');
+    const defaultDir =
+      process.env.SQLITE_STORAGE_DIR ||
+      (process.env.VERCEL ? '/tmp/data' : path.join(process.cwd(), 'data'));
     const dir = storageDir || defaultDir;
     try {
       if (!fs.existsSync(dir)) {
@@ -57,7 +65,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       } catch {
         // ignore
       }
-    } else {
+    } else if (!process.env.SQLITE_STORAGE_DIR) {
       const bundlePath = path.join(process.cwd(), 'data', 'aegis_finance.sqlite');
       if (fs.existsSync(bundlePath)) {
         try {
@@ -474,6 +482,21 @@ export class SqliteAdapter implements IDatabaseAdapter {
         count INTEGER NOT NULL DEFAULT 1,
         reset_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS idempotency_keys (
+        user_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        method TEXT NOT NULL,
+        path TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+        status_code INTEGER,
+        response_body TEXT,
+        created_at TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, idempotency_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_idempotency_expires_at ON idempotency_keys(expires_at);
     `);
     this.scheduleSave();
   }
@@ -541,6 +564,349 @@ export class SqliteAdapter implements IDatabaseAdapter {
     } finally {
       this.transactionDepth--;
     }
+  }
+
+  public async withTenantContext<T>(
+    _userId: string,
+    callback: (client: IDatabaseAdapter) => Promise<T>
+  ): Promise<T> {
+    return this.withTransaction(callback);
+  }
+
+  public async getAccountsForUser(userId: string): Promise<FinancialAccount[]> {
+    const rows = await this.query(
+      `SELECT * FROM accounts WHERE user_id = ? ORDER BY created_at ASC;`,
+      [userId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      name: r.name,
+      institution: r.institution,
+      accountType: r.account_type,
+      maskedIdentifier: r.masked_identifier,
+      currency: r.currency || 'INR',
+      openingBalance: Number(r.opening_balance),
+      currentBalance: Number(r.current_balance),
+      availableBalance: Number(r.available_balance),
+      creditLimit: r.credit_limit !== null && r.credit_limit !== undefined ? Number(r.credit_limit) : undefined,
+      status: r.status,
+      isDemo: Boolean(r.is_demo),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public async queryTransactionsPaginated(
+    userId: string,
+    filters: TransactionQueryFilters
+  ): Promise<{ transactions: Transaction[]; totalCount: number }> {
+    const whereClauses: string[] = ['user_id = ?'];
+    const params: unknown[] = [userId];
+
+    if (filters.search && filters.search.trim() !== '') {
+      const pattern = `%${filters.search.trim().toLowerCase()}%`;
+      whereClauses.push(
+        `(LOWER(description) LIKE ? OR LOWER(merchant) LIKE ? OR LOWER(category) LIKE ?)`
+      );
+      params.push(pattern, pattern, pattern);
+    }
+    if (filters.accountId && filters.accountId !== 'ALL') {
+      whereClauses.push(`account_id = ?`);
+      params.push(filters.accountId);
+    }
+    if (filters.category && filters.category !== 'ALL') {
+      whereClauses.push(`LOWER(category) = LOWER(?)`);
+      params.push(filters.category);
+    }
+    if (filters.type && filters.type !== 'ALL') {
+      whereClauses.push(`UPPER(type) = UPPER(?)`);
+      params.push(filters.type);
+    }
+    if (filters.paymentMethod && filters.paymentMethod !== 'ALL') {
+      whereClauses.push(`payment_method = ?`);
+      params.push(filters.paymentMethod);
+    }
+    if (filters.startDate) {
+      whereClauses.push(`date >= ?`);
+      params.push(filters.startDate);
+    }
+    if (filters.endDate) {
+      whereClauses.push(`date <= ?`);
+      params.push(filters.endDate);
+    }
+    if (filters.minAmount !== undefined && Number.isFinite(filters.minAmount)) {
+      whereClauses.push(`amount >= ?`);
+      params.push(roundMoney(filters.minAmount));
+    }
+    if (filters.maxAmount !== undefined && Number.isFinite(filters.maxAmount)) {
+      whereClauses.push(`amount <= ?`);
+      params.push(roundMoney(filters.maxAmount));
+    }
+
+    const whereSql = whereClauses.join(' AND ');
+    const countRows = await this.query<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM transactions WHERE ${whereSql};`,
+      params
+    );
+    const totalCount = Number(countRows[0]?.count || 0);
+
+    const allowedSorts: Record<string, string> = {
+      date: 'date',
+      amount: 'amount',
+      category: 'category',
+      merchant: 'merchant',
+      createdAt: 'created_at',
+      created_at: 'created_at',
+    };
+    const sortColumn = allowedSorts[filters.sortBy || 'date'] || 'date';
+    const sortDirection = filters.sortOrder === 'asc' ? 'ASC' : 'DESC';
+
+    const rows = await this.query(
+      `SELECT * FROM transactions WHERE ${whereSql} ORDER BY ${sortColumn} ${sortDirection}, created_at DESC LIMIT ? OFFSET ?;`,
+      [...params, filters.limit, (filters.page - 1) * filters.limit]
+    );
+
+    const transactions: Transaction[] = rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      accountId: r.account_id || undefined,
+      receiptId: r.receipt_id || undefined,
+      billId: r.bill_id || undefined,
+      source: r.source || 'MANUAL',
+      date: r.date,
+      description: r.description,
+      cleanDescription: r.clean_description || r.description,
+      amount: Number(r.amount),
+      type: r.type,
+      category: r.category,
+      paymentMethod: r.payment_method,
+      merchant: r.merchant,
+      notes: r.notes || undefined,
+      isRecurring: Boolean(r.is_recurring),
+      recurringFrequency: r.recurring_frequency || undefined,
+      aiConfidence:
+        r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
+      aiPredictedCategory: r.ai_predicted_category || r.category,
+      userCorrected: Boolean(r.user_corrected),
+      blockchainHash: r.blockchain_hash,
+      blockNumber: Number(r.block_number),
+      blockchainVerified: Boolean(r.blockchain_verified),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+
+    return { transactions, totalCount };
+  }
+
+  public async getReceiptsForUser(userId: string): Promise<ReceiptRecord[]> {
+    const rows = await this.query(
+      `SELECT * FROM receipts WHERE user_id = ? ORDER BY date DESC, created_at DESC;`,
+      [userId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      merchant: r.merchant,
+      date: r.date,
+      amount: Number(r.amount),
+      tax: Number(r.tax_amount || 0),
+      currency: r.currency || 'INR',
+      category: r.category,
+      paymentMethod: r.payment_method || undefined,
+      ocrConfidence: Number(r.ocr_confidence || 0),
+      rawText: r.raw_text || undefined,
+      ocrText: r.raw_text || undefined,
+      items: r.line_items_json ? JSON.parse(r.line_items_json) : [],
+      processingStatus: r.processing_status,
+      linkedTransactionId: r.linked_transaction_id || undefined,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public async getNotificationsForUser(userId: string): Promise<NotificationItem[]> {
+    const rows = await this.query(
+      `SELECT * FROM notifications WHERE user_id = ? ORDER BY timestamp DESC;`,
+      [userId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      type: r.type,
+      title: r.title,
+      message: r.message,
+      severity: r.severity || 'INFO',
+      isRead: Boolean(r.is_read),
+      relatedRecordId: r.related_record_id || undefined,
+      actionUrl: r.action_url || undefined,
+      timestamp: r.timestamp,
+    }));
+  }
+
+  public async saveReceipt(rcpt: ReceiptRecord): Promise<void> {
+    await this.execute(
+      `INSERT OR REPLACE INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, processing_status, linked_transaction_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      [
+        rcpt.id,
+        rcpt.userId,
+        rcpt.merchant,
+        rcpt.date,
+        roundMoney(rcpt.amount),
+        roundMoney(rcpt.tax || 0),
+        (rcpt.currency || 'INR').toUpperCase(),
+        rcpt.category,
+        rcpt.paymentMethod || null,
+        rcpt.ocrConfidence || 0,
+        rcpt.rawText || rcpt.ocrText || null,
+        JSON.stringify(rcpt.items || []),
+        rcpt.processingStatus || 'UNLINKED',
+        rcpt.linkedTransactionId || null,
+        rcpt.createdAt,
+        rcpt.updatedAt,
+      ]
+    );
+  }
+
+  public async saveNotification(notif: NotificationItem): Promise<void> {
+    await this.execute(
+      `INSERT OR REPLACE INTO notifications (id, user_id, type, title, message, severity, is_read, related_record_id, action_url, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      [
+        notif.id,
+        notif.userId,
+        notif.type,
+        notif.title,
+        notif.message,
+        notif.severity || 'INFO',
+        notif.isRead ? 1 : 0,
+        notif.relatedRecordId || null,
+        notif.actionUrl || null,
+        notif.timestamp,
+      ]
+    );
+  }
+
+  public async markNotificationRead(id: string, userId: string): Promise<boolean> {
+    const existing = await this.query(
+      `SELECT id FROM notifications WHERE id = ? AND user_id = ? LIMIT 1;`,
+      [id, userId]
+    );
+    if (existing.length === 0) return false;
+    await this.execute(`UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?;`, [
+      id,
+      userId,
+    ]);
+    return true;
+  }
+
+  public async markAllNotificationsRead(userId: string): Promise<number> {
+    const rows = await this.query<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0;`,
+      [userId]
+    );
+    const count = Number(rows[0]?.count || 0);
+    await this.execute(`UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0;`, [
+      userId,
+    ]);
+    return count;
+  }
+
+  public async deleteAccountAtomic(
+    accountId: string,
+    userId: string,
+    force: boolean
+  ): Promise<{ success: boolean; deletedTransactionsCount: number }> {
+    return this.withTransaction(async (tx) => {
+      const acc = await tx.getAccountForUser(accountId, userId);
+      if (!acc) throw new Error('ACCOUNT_NOT_FOUND');
+      const txCount = await tx.getAccountTransactionsCount(accountId, userId);
+      if (txCount > 0 && !force) throw new Error('ACCOUNT_HAS_DEPENDENT_RECORDS');
+      await tx.execute(`UPDATE bills SET account_id = NULL WHERE account_id = ? AND user_id = ?;`, [
+        accountId,
+        userId,
+      ]);
+      await tx.execute(
+        `UPDATE subscriptions SET account_id = NULL WHERE account_id = ? AND user_id = ?;`,
+        [accountId, userId]
+      );
+      if (force && txCount > 0) {
+        await tx.execute(`DELETE FROM transactions WHERE account_id = ? AND user_id = ?;`, [
+          accountId,
+          userId,
+        ]);
+      }
+      await tx.execute(`DELETE FROM accounts WHERE id = ? AND user_id = ?;`, [accountId, userId]);
+      return { success: true, deletedTransactionsCount: force ? txCount : 0 };
+    });
+  }
+
+  public async claimIdempotencyKey(params: {
+    userId: string;
+    key: string;
+    method: string;
+    path: string;
+    requestHash: string;
+    ttlMs?: number;
+  }): Promise<IdempotencyClaimResult> {
+    const now = Date.now();
+    const expiresAt = now + (params.ttlMs ?? 24 * 60 * 60 * 1000);
+    await this.execute(
+      `DELETE FROM idempotency_keys WHERE user_id = ? AND idempotency_key = ? AND expires_at <= ?;`,
+      [params.userId, params.key, now]
+    );
+    const existing = await this.query(
+      `SELECT request_hash, state, status_code, response_body FROM idempotency_keys WHERE user_id = ? AND idempotency_key = ? LIMIT 1;`,
+      [params.userId, params.key]
+    );
+    if (existing.length > 0) {
+      const row = existing[0];
+      if (row.request_hash !== params.requestHash) {
+        return { status: 'CONFLICT_MISMATCH' };
+      }
+      if (row.state === 'COMPLETED' && row.status_code !== null) {
+        return {
+          status: 'REPLAY',
+          statusCode: Number(row.status_code),
+          responseBody: String(row.response_body || '{}'),
+        };
+      }
+      return { status: 'IN_PROGRESS' };
+    }
+    await this.execute(
+      `INSERT INTO idempotency_keys (user_id, idempotency_key, method, path, request_hash, state, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', ?, ?);`,
+      [
+        params.userId,
+        params.key,
+        params.method,
+        params.path,
+        params.requestHash,
+        new Date(now).toISOString(),
+        expiresAt,
+      ]
+    );
+    return { status: 'CLAIMED' };
+  }
+
+  public async completeIdempotencyKey(params: {
+    userId: string;
+    key: string;
+    statusCode: number;
+    responseBody: string;
+  }): Promise<void> {
+    await this.execute(
+      `UPDATE idempotency_keys SET state = 'COMPLETED', status_code = ?, response_body = ? WHERE user_id = ? AND idempotency_key = ?;`,
+      [params.statusCode, params.responseBody, params.userId, params.key]
+    );
+  }
+
+  public async releaseIdempotencyKey(userId: string, key: string): Promise<void> {
+    await this.execute(
+      `DELETE FROM idempotency_keys WHERE user_id = ? AND idempotency_key = ? AND state = 'IN_PROGRESS';`,
+      [userId, key]
+    );
   }
 
   public async getAccountForUser(accountId: string, userId: string): Promise<FinancialAccount | null> {
@@ -979,27 +1345,53 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async createTransactionAtomic(data: {
     transaction: Transaction;
-    account: FinancialAccount;
-    newBalance: number;
+    account?: FinancialAccount;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean; transaction: Transaction }> {
-    return this.withTransaction(async tx => {
+  }): Promise<{
+    success: boolean;
+    transaction: Transaction;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
       const t = data.transaction;
+      const exactAmount = roundMoney(t.amount);
+      t.amount = exactAmount;
+      const targetAccountId = t.accountId || data.account?.id || null;
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+
+      if (targetAccountId) {
+        const acc = await tx.getAccountForUser(targetAccountId, t.userId);
+        if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        const delta = computeTransactionBalanceDelta(t.type, exactAmount);
+        updatedBalance = addMoney(acc.currentBalance, delta);
+        updatedAvailableBalance =
+          acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+            ? Math.max(0, addMoney(acc.creditLimit, updatedBalance))
+            : updatedBalance;
+        await tx.execute(
+          `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [updatedBalance, updatedAvailableBalance, new Date().toISOString(), targetAccountId, t.userId]
+        );
+      }
+
       await tx.execute(
         `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           t.id,
           t.userId,
-          t.accountId || null,
+          targetAccountId,
           t.receiptId || null,
           t.billId || null,
           t.source || 'MANUAL',
           t.date,
           t.description,
           t.cleanDescription || t.description,
-          t.amount,
+          exactAmount,
           t.type,
           t.category,
           t.paymentMethod,
@@ -1018,11 +1410,6 @@ export class SqliteAdapter implements IDatabaseAdapter {
         ]
       );
 
-      await tx.execute(
-        `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-        [data.newBalance, data.newBalance, new Date().toISOString(), data.account.id, data.account.userId]
-      );
-
       if (data.auditEvent) {
         const a = data.auditEvent;
         await tx.execute(
@@ -1036,27 +1423,93 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.saveBlockchainRecord(data.ledgerRecord);
       }
 
-      return { success: true, transaction: data.transaction };
+      return { success: true, transaction: t, updatedBalance, updatedAvailableBalance };
     });
   }
 
   public async updateTransactionAtomic(data: {
     transaction: Transaction;
-    account: FinancialAccount;
-    newBalance: number;
+    account?: FinancialAccount;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean; transaction: Transaction }> {
-    return this.withTransaction(async tx => {
+  }): Promise<{
+    success: boolean;
+    transaction: Transaction;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+    updatedOldBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
       const t = data.transaction;
+      const exactAmount = roundMoney(t.amount);
+      t.amount = exactAmount;
+      const prevTx = await tx.getTransactionForUser(t.id, t.userId);
+      if (!prevTx) throw new Error('TRANSACTION_NOT_FOUND');
+
+      const oldAccountId = prevTx.accountId || null;
+      const newAccountId = t.accountId || data.account?.id || null;
+      const oldDelta = computeTransactionBalanceDelta(prevTx.type, prevTx.amount);
+      const newDelta = computeTransactionBalanceDelta(t.type, exactAmount);
+      const nowIso = new Date().toISOString();
+
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+      let updatedOldBalance: number | undefined;
+
+      if (oldAccountId && oldAccountId === newAccountId) {
+        const acc = await tx.getAccountForUser(oldAccountId, t.userId);
+        if (acc) {
+          updatedBalance = addMoney(acc.currentBalance, subtractMoney(newDelta, oldDelta));
+          updatedAvailableBalance =
+            acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+              ? Math.max(0, addMoney(acc.creditLimit, updatedBalance))
+              : updatedBalance;
+          await tx.execute(
+            `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+            [updatedBalance, updatedAvailableBalance, nowIso, oldAccountId, t.userId]
+          );
+        }
+      } else {
+        if (oldAccountId) {
+          const oldAcc = await tx.getAccountForUser(oldAccountId, t.userId);
+          if (oldAcc) {
+            updatedOldBalance = subtractMoney(oldAcc.currentBalance, oldDelta);
+            const oldAvail =
+              oldAcc.accountType === 'CREDIT_CARD' && oldAcc.creditLimit !== undefined
+                ? Math.max(0, addMoney(oldAcc.creditLimit, updatedOldBalance))
+                : updatedOldBalance;
+            await tx.execute(
+              `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+              [updatedOldBalance, oldAvail, nowIso, oldAccountId, t.userId]
+            );
+          }
+        }
+        if (newAccountId) {
+          const newAcc = await tx.getAccountForUser(newAccountId, t.userId);
+          if (newAcc) {
+            updatedBalance = addMoney(newAcc.currentBalance, newDelta);
+            updatedAvailableBalance =
+              newAcc.accountType === 'CREDIT_CARD' && newAcc.creditLimit !== undefined
+                ? Math.max(0, addMoney(newAcc.creditLimit, updatedBalance))
+                : updatedBalance;
+            await tx.execute(
+              `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+              [updatedBalance, updatedAvailableBalance, nowIso, newAccountId, t.userId]
+            );
+          }
+        }
+      }
+
       await tx.execute(
-        `UPDATE transactions SET date = ?, description = ?, clean_description = ?, amount = ?, type = ?, category = ?, payment_method = ?, merchant = ?, notes = ?, is_recurring = ?, recurring_frequency = ?, ai_confidence = ?, ai_predicted_category = ?, user_corrected = ?, blockchain_hash = ?, block_number = ?, blockchain_verified = ?, updated_at = ?
+        `UPDATE transactions SET account_id = ?, date = ?, description = ?, clean_description = ?, amount = ?, type = ?, category = ?, payment_method = ?, merchant = ?, notes = ?, is_recurring = ?, recurring_frequency = ?, ai_confidence = ?, ai_predicted_category = ?, user_corrected = ?, blockchain_hash = ?, block_number = ?, blockchain_verified = ?, updated_at = ?
          WHERE id = ? AND user_id = ?;`,
         [
+          newAccountId,
           t.date,
           t.description,
           t.cleanDescription || t.description,
-          t.amount,
+          exactAmount,
           t.type,
           t.category,
           t.paymentMethod,
@@ -1076,11 +1529,6 @@ export class SqliteAdapter implements IDatabaseAdapter {
         ]
       );
 
-      await tx.execute(
-        `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-        [data.newBalance, data.newBalance, new Date().toISOString(), data.account.id, data.account.userId]
-      );
-
       if (data.auditEvent) {
         const a = data.auditEvent;
         await tx.execute(
@@ -1094,7 +1542,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.saveBlockchainRecord(data.ledgerRecord);
       }
 
-      return { success: true, transaction: data.transaction };
+      return { success: true, transaction: t, updatedBalance, updatedAvailableBalance, updatedOldBalance };
     });
   }
 
@@ -1104,16 +1552,33 @@ export class SqliteAdapter implements IDatabaseAdapter {
     account?: FinancialAccount;
     revertedBalance?: number;
     auditEvent?: AuditEvent;
-  }): Promise<{ success: boolean }> {
-    return this.withTransaction(async tx => {
-      await tx.execute(`DELETE FROM transactions WHERE id = ? AND user_id = ?;`, [data.transactionId, data.userId]);
+  }): Promise<{ success: boolean; revertedBalance?: number; revertedAvailableBalance?: number }> {
+    return this.withTransaction(async (tx) => {
+      const existingTx = await tx.getTransactionForUser(data.transactionId, data.userId);
+      let revertedBalance: number | undefined;
+      let revertedAvailableBalance: number | undefined;
 
-      if (data.account && data.revertedBalance !== undefined) {
-        await tx.execute(
-          `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-          [data.revertedBalance, data.revertedBalance, new Date().toISOString(), data.account.id, data.account.userId]
-        );
+      const accountId = existingTx?.accountId || data.account?.id;
+      if (existingTx && accountId) {
+        const acc = await tx.getAccountForUser(accountId, data.userId);
+        if (acc) {
+          const delta = computeTransactionBalanceDelta(existingTx.type, existingTx.amount);
+          revertedBalance = subtractMoney(acc.currentBalance, delta);
+          revertedAvailableBalance =
+            acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+              ? Math.max(0, addMoney(acc.creditLimit, revertedBalance))
+              : revertedBalance;
+          await tx.execute(
+            `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+            [revertedBalance, revertedAvailableBalance, new Date().toISOString(), accountId, data.userId]
+          );
+        }
       }
+
+      await tx.execute(`DELETE FROM transactions WHERE id = ? AND user_id = ?;`, [
+        data.transactionId,
+        data.userId,
+      ]);
 
       if (data.auditEvent) {
         const a = data.auditEvent;
@@ -1124,7 +1589,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         );
       }
 
-      return { success: true };
+      return { success: true, revertedBalance, revertedAvailableBalance };
     });
   }
 
@@ -1132,26 +1597,42 @@ export class SqliteAdapter implements IDatabaseAdapter {
     bill: Bill;
     transaction: Transaction;
     account: FinancialAccount;
-    newBalance: number;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean }> {
-    return this.withTransaction(async tx => {
+  }): Promise<{ success: boolean; updatedBalance?: number; updatedAvailableBalance?: number }> {
+    return this.withTransaction(async (tx) => {
+      const existingBill = await tx.getBillForUser(data.bill.id, data.bill.userId);
+      if (!existingBill) throw new Error('BILL_NOT_FOUND');
+      if (existingBill.status === 'PAID') throw new Error('BILL_ALREADY_PAID');
+
+      const acc = await tx.getAccountForUser(data.account.id, data.bill.userId);
+      if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+
       const t = data.transaction;
+      const exactAmount = roundMoney(t.amount);
+      t.amount = exactAmount;
+      const updatedBalance = subtractMoney(acc.currentBalance, exactAmount);
+      const updatedAvailableBalance =
+        acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+          ? Math.max(0, addMoney(acc.creditLimit, updatedBalance))
+          : updatedBalance;
+      const nowIso = new Date().toISOString();
+
       await tx.execute(
         `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           t.id,
           t.userId,
-          t.accountId || null,
+          data.account.id,
           t.receiptId || null,
           data.bill.id,
           t.source || 'BILL_PAYMENT',
           t.date,
           t.description,
           t.cleanDescription || t.description,
-          t.amount,
+          exactAmount,
           t.type,
           t.category,
           t.paymentMethod,
@@ -1172,12 +1653,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
       await tx.execute(
         `UPDATE bills SET status = 'PAID', linked_transaction_id = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-        [t.id, new Date().toISOString(), data.bill.id, data.bill.userId]
+        [t.id, nowIso, data.bill.id, data.bill.userId]
       );
 
       await tx.execute(
         `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-        [data.newBalance, data.newBalance, new Date().toISOString(), data.account.id, data.account.userId]
+        [updatedBalance, updatedAvailableBalance, nowIso, data.account.id, data.bill.userId]
       );
 
       if (data.auditEvent) {
@@ -1193,34 +1674,60 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.saveBlockchainRecord(data.ledgerRecord);
       }
 
-      return { success: true };
+      return { success: true, updatedBalance, updatedAvailableBalance };
     });
   }
 
   public async payLoanEmiAtomic(data: {
     loan: Loan;
+    paymentAmount?: number;
     transaction: Transaction;
     account: FinancialAccount;
-    newBalance: number;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean }> {
-    return this.withTransaction(async tx => {
+  }): Promise<{
+    success: boolean;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+    updatedOutstandingBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      const existingLoan = await tx.getLoanForUser(data.loan.id, data.loan.userId);
+      if (!existingLoan) throw new Error('LOAN_NOT_FOUND');
+      const acc = await tx.getAccountForUser(data.account.id, data.loan.userId);
+      if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+
       const t = data.transaction;
+      const payment = roundMoney(data.paymentAmount ?? t.amount);
+      t.amount = payment;
+      const updatedOutstandingBalance = Math.max(
+        0,
+        subtractMoney(existingLoan.outstandingBalance, payment)
+      );
+      const nextStatus = updatedOutstandingBalance === 0 ? 'CLOSED' : existingLoan.status;
+      const nextRemaining = Math.max(0, (existingLoan.remainingMonths || 1) - 1);
+      const updatedBalance = subtractMoney(acc.currentBalance, payment);
+      const updatedAvailableBalance =
+        acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+          ? Math.max(0, addMoney(acc.creditLimit, updatedBalance))
+          : updatedBalance;
+      const nowIso = new Date().toISOString();
+
       await tx.execute(
         `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           t.id,
           t.userId,
-          t.accountId || null,
+          data.account.id,
           null,
           null,
           'LOAN_PAYMENT',
           t.date,
           t.description,
           t.cleanDescription || t.description,
-          t.amount,
+          payment,
           t.type,
           t.category,
           t.paymentMethod,
@@ -1240,13 +1747,13 @@ export class SqliteAdapter implements IDatabaseAdapter {
       );
 
       await tx.execute(
-        `UPDATE loans SET outstanding_balance = ?, remaining_tenure_months = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-        [data.loan.outstandingBalance, data.loan.remainingMonths, new Date().toISOString(), data.loan.id, data.loan.userId]
+        `UPDATE loans SET outstanding_balance = ?, remaining_tenure_months = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+        [updatedOutstandingBalance, nextRemaining, nextStatus, nowIso, data.loan.id, data.loan.userId]
       );
 
       await tx.execute(
         `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
-        [data.newBalance, data.newBalance, new Date().toISOString(), data.account.id, data.account.userId]
+        [updatedBalance, updatedAvailableBalance, nowIso, data.account.id, data.loan.userId]
       );
 
       if (data.auditEvent) {
@@ -1262,7 +1769,119 @@ export class SqliteAdapter implements IDatabaseAdapter {
         await tx.saveBlockchainRecord(data.ledgerRecord);
       }
 
-      return { success: true };
+      return { success: true, updatedBalance, updatedAvailableBalance, updatedOutstandingBalance };
+    });
+  }
+
+  public async contributeGoalAtomic(data: {
+    goalId: string;
+    userId: string;
+    amount: number;
+    contributionId: string;
+    date: string;
+    notes?: string;
+    transaction?: Transaction;
+    account?: FinancialAccount;
+    auditEvent?: AuditEvent;
+    ledgerRecord?: BlockchainRecord;
+  }): Promise<{
+    success: boolean;
+    updatedGoalAmount: number;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      const existingGoal = await tx.getGoalForUser(data.goalId, data.userId);
+      if (!existingGoal) throw new Error('GOAL_NOT_FOUND');
+
+      const contribution = roundMoney(data.amount);
+      const updatedGoalAmount = addMoney(existingGoal.currentAmount, contribution);
+      const nowIso = new Date().toISOString();
+
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+
+      if (data.account && data.transaction) {
+        const acc = await tx.getAccountForUser(data.account.id, data.userId);
+        if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        updatedBalance = subtractMoney(acc.currentBalance, contribution);
+        updatedAvailableBalance =
+          acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+            ? Math.max(0, addMoney(acc.creditLimit, updatedBalance))
+            : updatedBalance;
+
+        const t = data.transaction;
+        await tx.execute(
+          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            t.id,
+            t.userId,
+            data.account.id,
+            null,
+            null,
+            t.source || 'MANUAL',
+            t.date,
+            t.description,
+            t.cleanDescription || t.description,
+            contribution,
+            t.type,
+            t.category,
+            t.paymentMethod,
+            t.merchant,
+            t.notes || null,
+            0,
+            null,
+            100,
+            t.category,
+            0,
+            t.blockchainHash,
+            t.blockNumber || 0,
+            1,
+            t.createdAt,
+            t.updatedAt,
+          ]
+        );
+        await tx.execute(
+          `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [updatedBalance, updatedAvailableBalance, nowIso, data.account.id, data.userId]
+        );
+      }
+
+      await tx.execute(
+        `UPDATE goals SET current_amount = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+        [updatedGoalAmount, nowIso, data.goalId, data.userId]
+      );
+
+      await tx.execute(
+        `INSERT INTO goal_contributions (id, goal_id, user_id, transaction_id, amount, date, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+        [
+          data.contributionId,
+          data.goalId,
+          data.userId,
+          data.transaction?.id || null,
+          contribution,
+          data.date,
+          data.notes || null,
+          nowIso,
+        ]
+      );
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+          [a.id, a.userId, a.eventType, a.description, a.ipAddress, a.blockchainTxId || null, null, a.timestamp]
+        );
+      }
+
+      if (data.ledgerRecord) {
+        await tx.saveBlockchainRecord(data.ledgerRecord);
+      }
+
+      return { success: true, updatedGoalAmount, updatedBalance, updatedAvailableBalance };
     });
   }
 

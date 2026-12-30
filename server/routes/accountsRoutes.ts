@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { db } from '../db.js';
 import { getDatabaseAdapter } from '../db/index.js';
 import { sendSuccess, sendError, parseNonNegativeAmount, parsePositiveAmount } from '../apiResponse.js';
+import { normalizeCurrency } from '../core/money.js';
 import { FinancialAccount, AccountType, AccountStatus } from '../types.js';
 
 export const accountsRouter = Router();
@@ -102,6 +103,13 @@ accountsRouter.post('/', async (req: Request, res: Response) => {
       available = numCreditLimit + balance;
     }
 
+    let safeCurrency: string;
+    try {
+      safeCurrency = normalizeCurrency(currency, 'INR');
+    } catch (currErr: any) {
+      return sendError(res, 400, 'VALIDATION_ERROR', currErr.message);
+    }
+
     const now = new Date().toISOString();
     const newAccount: FinancialAccount = {
       id: accountId,
@@ -110,7 +118,7 @@ accountsRouter.post('/', async (req: Request, res: Response) => {
       institution: institution.trim(),
       accountType: finalType as AccountType,
       maskedIdentifier: maskedIdentifier || `•••• ${Math.floor(1000 + Math.random() * 9000)}`,
-      currency,
+      currency: safeCurrency as FinancialAccount['currency'],
       openingBalance: balance,
       currentBalance: balance,
       availableBalance: available,
@@ -310,20 +318,26 @@ accountsRouter.delete('/:id', async (req: Request, res: Response) => {
       return sendError(res, 404, 'ACCOUNT_NOT_FOUND', 'Financial account not found or inaccessible.');
     }
 
-    const txCount = await adapter.getAccountTransactionsCount(accountId, userId);
     const force = req.query.force === 'true' || req.body?.force === true;
 
-    if (txCount > 0 && !force) {
-      return sendError(
-        res,
-        409,
-        'ACCOUNT_HAS_DEPENDENT_RECORDS',
-        `Cannot delete account "${acc.name}". It is associated with ${txCount} transaction(s). Please reassign or delete dependent transactions first, or pass ?force=true to proceed with deletion.`
-      );
+    let deletedTransactionsCount = 0;
+    try {
+      const delRes = await adapter.deleteAccountAtomic(accountId, userId, force);
+      deletedTransactionsCount = delRes.deletedTransactionsCount;
+    } catch (delErr: any) {
+      if (delErr?.message === 'ACCOUNT_HAS_DEPENDENT_RECORDS') {
+        const txCount = await adapter.getAccountTransactionsCount(accountId, userId);
+        return sendError(
+          res,
+          409,
+          'ACCOUNT_HAS_DEPENDENT_RECORDS',
+          `Cannot delete account "${acc.name}". It is associated with ${txCount} transaction(s). Please reassign or delete dependent transactions first, or pass ?force=true to proceed with deletion.`
+        );
+      }
+      throw delErr;
     }
 
-    if (force && txCount > 0) {
-      await adapter.execute(`DELETE FROM transactions WHERE account_id = $1 AND user_id = $2;`, [accountId, userId]);
+    if (force && deletedTransactionsCount > 0) {
       for (const [id, tx] of db.transactions.entries()) {
         if (tx.accountId === accountId && tx.userId === userId) {
           db.transactions.delete(id);
@@ -331,13 +345,12 @@ accountsRouter.delete('/:id', async (req: Request, res: Response) => {
       }
     }
 
-    await adapter.deleteAccount(accountId);
     db.accounts.delete(accountId);
 
     db.recordAuditEvent({
       userId,
       eventType: 'ACCOUNT_DELETED',
-      description: `Deleted financial account "${acc.name}" (Associated transactions: ${txCount}, Forced: ${force}).`,
+      description: `Deleted financial account "${acc.name}" (Associated transactions: ${deletedTransactionsCount}, Forced: ${force}).`,
     });
 
     return sendSuccess(res, 200, { id: accountId }, 'Financial account removed successfully.');

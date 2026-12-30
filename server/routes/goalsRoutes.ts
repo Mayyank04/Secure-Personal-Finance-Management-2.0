@@ -4,6 +4,7 @@ import { db } from '../db.js';
 import { getDatabaseAdapter } from '../db/index.js';
 import { blockchainAdapter } from '../blockchain.js';
 import { sendSuccess, sendError, parsePositiveAmount, parseNonNegativeAmount, isValidIsoDate } from '../apiResponse.js';
+import { idempotencyMiddleware } from '../middleware/idempotency.js';
 import { SavingsGoal, GoalPriority, Transaction } from '../types.js';
 
 export const goalsRouter = Router();
@@ -285,7 +286,7 @@ goalsRouter.delete('/:id', async (req: Request, res: Response) => {
   }
 });
 
-goalsRouter.post('/:id/contribute', async (req: Request, res: Response) => {
+goalsRouter.post('/:id/contribute', idempotencyMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
     const goalId = req.params.id;
@@ -303,89 +304,101 @@ goalsRouter.post('/:id/contribute', async (req: Request, res: Response) => {
       return sendError(res, 404, 'GOAL_NOT_FOUND', 'Savings goal not found or inaccessible.');
     }
 
-    const { amount, accountId } = req.body;
+    const { amount, accountId, notes } = req.body;
     const parsedAmount = parsePositiveAmount(amount, 'Contribution amount');
     if (parsedAmount.error) {
       return sendError(res, 400, 'VALIDATION_ERROR', parsedAmount.error);
     }
 
-    goal.currentAmount += parsedAmount.value;
-    goal.updatedAt = new Date().toISOString();
+    const today = new Date().toISOString().split('T')[0];
+    const nowIso = new Date().toISOString();
+    const contributionId = 'gcnt-' + crypto.randomBytes(6).toString('hex');
+
+    let targetAccount = undefined;
+    let newTx: Transaction | undefined;
+    let onChainRecord = undefined;
 
     if (accountId) {
       const acc = await adapter.getAccountForUser(accountId, userId);
-      if (acc) {
-        const txId = 'tx-' + crypto.randomBytes(8).toString('hex');
-        const canonicalData = {
-          id: txId,
-          userId,
-          date: new Date().toISOString().split('T')[0],
-          amount: parsedAmount.value,
-          type: 'EXPENSE' as const,
-          category: 'Savings' as const,
-          merchant: `Goal: ${goal.title}`,
-        };
-        const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-        const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
-
-        const newTx: Transaction = {
-          id: txId,
-          userId,
-          accountId: acc.id,
-          accountName: acc.name,
-          date: new Date().toISOString().split('T')[0],
-          description: `Savings Contribution: ${goal.title}`,
-          cleanDescription: `Goal Contribution - ${goal.title}`,
-          amount: parsedAmount.value,
-          type: 'EXPENSE',
-          category: 'Investment',
-          paymentMethod: 'Bank Transfer',
-          merchant: goal.title,
-          source: 'MANUAL',
-          aiConfidence: 100,
-          aiPredictedCategory: 'Investment',
-          userCorrected: false,
-          blockchainHash,
-          blockNumber: onChainRecord.blockNumber,
-          blockchainVerified: true,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-
-        await adapter.createTransactionAtomic({
-          transaction: newTx,
-          account: acc,
-          newBalance: acc.currentBalance - parsedAmount.value,
-          auditEvent: {
-            id: 'aud-' + crypto.randomBytes(6).toString('hex'),
-            userId,
-            eventType: 'GOAL_CONTRIBUTION',
-            description: `Deposited ₹${parsedAmount.value} into goal "${goal.title}".`,
-            timestamp: new Date().toISOString(),
-            ipAddress: req.ip || '127.0.0.1',
-            userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
-          },
-          ledgerRecord: onChainRecord,
-        }).catch(err => {
-          console.error('[Goal Contribution] Atomic persistence error:', err);
-        });
-
-        db.transactions.set(txId, newTx);
-        db.updateAccountBalance(acc.id, parsedAmount.value, false);
+      if (!acc) {
+        return sendError(res, 404, 'ACCOUNT_NOT_FOUND', 'Source account not found or inaccessible.');
       }
+      targetAccount = acc;
+      const txId = 'tx-' + crypto.randomBytes(8).toString('hex');
+      const canonicalData = {
+        id: txId,
+        userId,
+        date: today,
+        amount: parsedAmount.value,
+        type: 'EXPENSE' as const,
+        category: 'Savings' as const,
+        merchant: `Goal: ${goal.title}`,
+      };
+      const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
+      onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+
+      newTx = {
+        id: txId,
+        userId,
+        accountId: acc.id,
+        accountName: acc.name,
+        date: today,
+        description: `Savings Contribution: ${goal.title}`,
+        cleanDescription: `Goal Contribution - ${goal.title}`,
+        amount: parsedAmount.value,
+        type: 'EXPENSE',
+        category: 'Investment',
+        paymentMethod: 'Bank Transfer',
+        merchant: goal.title,
+        source: 'MANUAL',
+        aiConfidence: 100,
+        aiPredictedCategory: 'Investment',
+        userCorrected: false,
+        blockchainHash,
+        blockNumber: onChainRecord.blockNumber,
+        blockchainVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
     }
 
-    await adapter.saveGoal(goal);
-    db.goals.set(goalId, goal);
-
-    db.recordAuditEvent({
+    const contribResult = await adapter.contributeGoalAtomic({
+      goalId: goal.id,
       userId,
-      eventType: 'GOAL_CONTRIBUTION',
-      description: `Contributed ₹${parsedAmount.value} to savings goal "${goal.title}". Current: ₹${goal.currentAmount}.`,
+      amount: parsedAmount.value,
+      contributionId,
+      date: today,
+      notes: notes || undefined,
+      transaction: newTx,
+      account: targetAccount,
+      auditEvent: {
+        id: 'aud-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        eventType: 'GOAL_CONTRIBUTION',
+        description: `Deposited ₹${parsedAmount.value} into goal "${goal.title}".`,
+        timestamp: nowIso,
+        ipAddress: req.ip || '127.0.0.1',
+        userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
+      },
+      ledgerRecord: onChainRecord,
     });
 
+    goal.currentAmount = contribResult.updatedGoalAmount;
+    goal.updatedAt = nowIso;
+    db.goals.set(goalId, goal);
+
+    if (newTx) {
+      db.transactions.set(newTx.id, newTx);
+    }
+    if (targetAccount && contribResult.updatedBalance !== undefined) {
+      targetAccount.currentBalance = contribResult.updatedBalance;
+      targetAccount.availableBalance =
+        contribResult.updatedAvailableBalance ?? contribResult.updatedBalance;
+      db.accounts.set(targetAccount.id, targetAccount);
+    }
+
     const goalWithMetrics = computeGoalMetrics(goal);
-    return sendSuccess(res, 200, { goal: goalWithMetrics }, `Successfully contributed ₹${parsedAmount.value}.`);
+    return sendSuccess(res, 200, { goal: goalWithMetrics, contributionId }, `Successfully contributed ₹${parsedAmount.value}.`);
   } catch (err: any) {
     return sendError(res, 500, 'GOAL_CONTRIBUTE_ERROR', 'Failed to record contribution: ' + err.message);
   }

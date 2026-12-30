@@ -370,6 +370,8 @@ export interface NotificationItem {
   type: NotificationType;
   title: string;
   message: string;
+  severity?: string;
+  relatedRecordId?: string;
   timestamp: string;
   isRead: boolean;
   actionUrl?: string;

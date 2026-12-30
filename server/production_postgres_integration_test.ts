@@ -21,7 +21,7 @@ import {
   generateRecoveryCodes,
 } from './security.js';
 import { PostgresAdapter } from './db/postgres.js';
-import { runPostgresMigrations } from './db/migrations/index.js';
+import { runPostgresMigrations, LATEST_MIGRATION_VERSION } from './db/migrations/index.js';
 
 process.env.NODE_ENV = 'production';
 process.env.IS_INTEGRATION_TEST = 'true';
@@ -60,7 +60,10 @@ async function runProductionPostgresVerification() {
   const health = await adapter.healthCheck();
   assert(health.status === 'ok' && health.connected, 'Database health check reports connected');
   assert(health.provider === 'postgresql', 'Health check reports provider as postgresql');
-  assert(health.migrationVersion === '005', `Migration version is up-to-date (${health.migrationVersion})`);
+  assert(
+    health.migrationVersion === LATEST_MIGRATION_VERSION,
+    `Migration version is up-to-date (${health.migrationVersion})`
+  );
 
   // --------------------------------------------------------------------------
   // Phase 8: Authentication & Session Lifecycle

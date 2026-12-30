@@ -1,3 +1,9 @@
+/**
+ * @deprecated Legacy v1 JSON-file storage engine retained strictly for historical
+ * reference. Not imported or executed by the application runtime.
+ * Authoritative persistence is managed by server/db/postgres.ts (PostgreSQL)
+ * with isolated local SQLite support in server/db/sqlite.ts.
+ */
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { db } from '../db.js';
+import { getDatabaseAdapter } from '../db/index.js';
 import { persistentSqlite } from '../database.js';
 import { parseReceiptData } from '../ai_ml.js';
 import { blockchainAdapter } from '../blockchain.js';
@@ -8,10 +9,14 @@ import { ReceiptRecord, Transaction, TransactionCategory } from '../types.js';
 
 export const receiptsRouter = Router();
 
-receiptsRouter.get('/', (req: Request, res: Response) => {
+receiptsRouter.get('/', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
-    const receipts = db.getUserReceipts(userId);
+    const adapter = getDatabaseAdapter();
+    let receipts = await adapter.getReceiptsForUser(userId);
+    if (receipts.length === 0) {
+      receipts = db.getUserReceipts(userId);
+    }
 
     const enhanced = receipts.map(r => {
       const linkedTx = r.linkedTransactionId ? db.transactions.get(r.linkedTransactionId) : undefined;
@@ -93,6 +98,8 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
       updatedAt: new Date().toISOString(),
     };
 
+    const adapter = getDatabaseAdapter();
+    await adapter.saveReceipt(newReceipt);
     db.receipts.set(receiptId, newReceipt);
 
     db.recordAuditEvent({
@@ -101,7 +108,9 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
       description: `Stored receipt for "${newReceipt.merchant}" (₹${newReceipt.amount}) in Receipt Vault.`,
     });
 
-    persistentSqlite.syncFromMemoryDb(db);
+    if (adapter.provider === 'sqlite') {
+      persistentSqlite.syncFromMemoryDb(db);
+    }
 
     return res.status(201).json({
       message: 'Receipt processed and added to Vault.',
@@ -125,10 +134,11 @@ receiptsRouter.get('/:id', (req: Request, res: Response) => {
   return res.json({ receipt: rcpt, linkedTransaction: linkedTx });
 });
 
-receiptsRouter.put('/:id', (req: Request, res: Response) => {
+receiptsRouter.put('/:id', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
-    const rcpt = db.receipts.get(req.params.id);
+    const adapter = getDatabaseAdapter();
+    const rcpt = (await adapter.getReceiptForUser(req.params.id, userId)) || db.receipts.get(req.params.id);
 
     if (!rcpt || rcpt.userId !== userId) {
       return res.status(404).json({ error: 'Receipt not found in vault.' });
@@ -146,7 +156,11 @@ receiptsRouter.put('/:id', (req: Request, res: Response) => {
     if (processingStatus) rcpt.processingStatus = processingStatus;
 
     rcpt.updatedAt = new Date().toISOString();
-    persistentSqlite.syncFromMemoryDb(db);
+    await adapter.saveReceipt(rcpt);
+    db.receipts.set(rcpt.id, rcpt);
+    if (adapter.provider === 'sqlite') {
+      persistentSqlite.syncFromMemoryDb(db);
+    }
 
     return res.json({ message: 'Receipt updated successfully.', receipt: rcpt });
   } catch {
@@ -298,9 +312,10 @@ receiptsRouter.post('/:id/reprocess', async (req: Request, res: Response) => {
   }
 });
 
-receiptsRouter.delete('/:id', (req: Request, res: Response) => {
+receiptsRouter.delete('/:id', async (req: Request, res: Response) => {
   const userId = (req as any).userId;
-  const rcpt = db.receipts.get(req.params.id);
+  const adapter = getDatabaseAdapter();
+  const rcpt = (await adapter.getReceiptForUser(req.params.id, userId)) || db.receipts.get(req.params.id);
 
   if (!rcpt || rcpt.userId !== userId) {
     return res.status(404).json({ error: 'Receipt not found.' });
@@ -311,8 +326,11 @@ receiptsRouter.delete('/:id', (req: Request, res: Response) => {
     if (tx) tx.receiptId = undefined;
   }
 
+  await adapter.deleteReceipt(req.params.id);
   db.receipts.delete(req.params.id);
-  persistentSqlite.deleteReceipt(req.params.id);
-  persistentSqlite.syncFromMemoryDb(db);
+  if (adapter.provider === 'sqlite') {
+    persistentSqlite.deleteReceipt(req.params.id);
+    persistentSqlite.syncFromMemoryDb(db);
+  }
   return res.json({ message: 'Receipt deleted from Vault.' });
 });

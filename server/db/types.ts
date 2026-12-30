@@ -17,6 +17,28 @@ import {
   BlockchainRecord,
 } from '../types.js';
 
+export interface TransactionQueryFilters {
+  search?: string;
+  category?: string;
+  type?: string;
+  paymentMethod?: string;
+  accountId?: string;
+  startDate?: string;
+  endDate?: string;
+  minAmount?: number;
+  maxAmount?: number;
+  sortBy?: string;
+  sortOrder?: 'asc' | 'desc';
+  page: number;
+  limit: number;
+}
+
+export type IdempotencyClaimResult =
+  | { status: 'CLAIMED' }
+  | { status: 'REPLAY'; statusCode: number; responseBody: string }
+  | { status: 'CONFLICT_MISMATCH' }
+  | { status: 'IN_PROGRESS' };
+
 export interface IDatabaseAdapter {
   readonly provider: 'postgresql' | 'sqlite';
   init(): Promise<void>;
@@ -34,20 +56,33 @@ export interface IDatabaseAdapter {
   execute(sql: string, params?: any[]): Promise<number>;
 
   withTransaction<T>(callback: (client: IDatabaseAdapter) => Promise<T>): Promise<T>;
+  withTenantContext<T>(userId: string, callback: (client: IDatabaseAdapter) => Promise<T>): Promise<T>;
 
   getAccountForUser(accountId: string, userId: string): Promise<FinancialAccount | null>;
+  getAccountsForUser(userId: string): Promise<FinancialAccount[]>;
   getTransactionForUser(transactionId: string, userId: string): Promise<Transaction | null>;
+  queryTransactionsPaginated(
+    userId: string,
+    filters: TransactionQueryFilters
+  ): Promise<{ transactions: Transaction[]; totalCount: number }>;
   getBudgetForUser(budgetId: string, userId: string): Promise<Budget | null>;
   getBillForUser(billId: string, userId: string): Promise<Bill | null>;
   getGoalForUser(goalId: string, userId: string): Promise<SavingsGoal | null>;
   getLoanForUser(loanId: string, userId: string): Promise<Loan | null>;
   getSubscriptionForUser(subscriptionId: string, userId: string): Promise<Subscription | null>;
   getReceiptForUser(receiptId: string, userId: string): Promise<ReceiptRecord | null>;
+  getReceiptsForUser(userId: string): Promise<ReceiptRecord[]>;
+  getNotificationsForUser(userId: string): Promise<NotificationItem[]>;
   getKycRecordForUser(userId: string): Promise<KycRecord | null>;
 
   saveAccount(account: FinancialAccount): Promise<void>;
   updateAccount(account: Partial<FinancialAccount> & { id: string; userId: string }): Promise<void>;
   getAccountTransactionsCount(accountId: string, userId: string): Promise<number>;
+  deleteAccountAtomic(
+    accountId: string,
+    userId: string,
+    force: boolean
+  ): Promise<{ success: boolean; deletedTransactionsCount: number }>;
 
   saveBudget(budget: Budget): Promise<void>;
   updateBudget(budget: Partial<Budget> & { id: string; userId: string }): Promise<void>;
@@ -59,29 +94,47 @@ export interface IDatabaseAdapter {
   updateBill(bill: Partial<Bill> & { id: string; userId: string }): Promise<void>;
 
   saveSubscription(subscription: Subscription): Promise<void>;
-  updateSubscription(subscription: Partial<Subscription> & { id: string; userId: string }): Promise<void>;
+  updateSubscription(
+    subscription: Partial<Subscription> & { id: string; userId: string }
+  ): Promise<void>;
 
   saveLoan(loan: Loan): Promise<void>;
   updateLoan(loan: Partial<Loan> & { id: string; userId: string }): Promise<void>;
+
+  saveReceipt(receipt: ReceiptRecord): Promise<void>;
+  saveNotification(notification: NotificationItem): Promise<void>;
+  markNotificationRead(id: string, userId: string): Promise<boolean>;
+  markAllNotificationsRead(userId: string): Promise<number>;
 
   saveKycRecord(kyc: KycRecord): Promise<void>;
   updateKycRecord(kyc: Partial<KycRecord> & { id: string; userId: string }): Promise<void>;
 
   createTransactionAtomic(data: {
     transaction: Transaction;
-    account: FinancialAccount;
-    newBalance: number;
+    account?: FinancialAccount;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean; transaction: Transaction }>;
+  }): Promise<{
+    success: boolean;
+    transaction: Transaction;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }>;
 
   updateTransactionAtomic(data: {
     transaction: Transaction;
-    account: FinancialAccount;
-    newBalance: number;
+    account?: FinancialAccount;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean; transaction: Transaction }>;
+  }): Promise<{
+    success: boolean;
+    transaction: Transaction;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+    updatedOldBalance?: number;
+  }>;
 
   deleteTransactionAtomic(data: {
     transactionId: string;
@@ -89,25 +142,65 @@ export interface IDatabaseAdapter {
     account?: FinancialAccount;
     revertedBalance?: number;
     auditEvent?: AuditEvent;
-  }): Promise<{ success: boolean }>;
+  }): Promise<{ success: boolean; revertedBalance?: number; revertedAvailableBalance?: number }>;
 
   payBillAtomic(data: {
     bill: Bill;
     transaction: Transaction;
     account: FinancialAccount;
-    newBalance: number;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean }>;
+  }): Promise<{ success: boolean; updatedBalance?: number; updatedAvailableBalance?: number }>;
 
   payLoanEmiAtomic(data: {
     loan: Loan;
+    paymentAmount?: number;
     transaction: Transaction;
     account: FinancialAccount;
-    newBalance: number;
+    newBalance?: number;
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
-  }): Promise<{ success: boolean }>;
+  }): Promise<{
+    success: boolean;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+    updatedOutstandingBalance?: number;
+  }>;
+
+  contributeGoalAtomic(data: {
+    goalId: string;
+    userId: string;
+    amount: number;
+    contributionId: string;
+    date: string;
+    notes?: string;
+    transaction?: Transaction;
+    account?: FinancialAccount;
+    auditEvent?: AuditEvent;
+    ledgerRecord?: BlockchainRecord;
+  }): Promise<{
+    success: boolean;
+    updatedGoalAmount: number;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }>;
+
+  claimIdempotencyKey(params: {
+    userId: string;
+    key: string;
+    method: string;
+    path: string;
+    requestHash: string;
+    ttlMs?: number;
+  }): Promise<IdempotencyClaimResult>;
+  completeIdempotencyKey(params: {
+    userId: string;
+    key: string;
+    statusCode: number;
+    responseBody: string;
+  }): Promise<void>;
+  releaseIdempotencyKey(userId: string, key: string): Promise<void>;
 
   deleteTransaction(id: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
@@ -120,7 +213,9 @@ export interface IDatabaseAdapter {
   deleteBudget(id: string): Promise<void>;
   deleteReceipt(id: string): Promise<void>;
   deleteNotification(id: string): Promise<void>;
-  deleteUserAccountPermanently(userId: string): Promise<{ success: boolean; deletedEntitiesCount: number }>;
+  deleteUserAccountPermanently(
+    userId: string
+  ): Promise<{ success: boolean; deletedEntitiesCount: number }>;
 
   getUserById(userId: string): Promise<User | null>;
   getUserByEmail(email: string): Promise<User | null>;
@@ -136,18 +231,28 @@ export interface IDatabaseAdapter {
   revokeToken(token: string, userId?: string, reason?: string): Promise<void>;
 
   saveEmailVerificationToken(token: string, userId: string, expiresAt: number): Promise<void>;
-  getEmailVerificationToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null>;
+  getEmailVerificationToken(
+    token: string
+  ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null>;
   consumeEmailVerificationToken(token: string): Promise<void>;
 
   savePasswordResetToken(token: string, userId: string, expiresAt: number): Promise<void>;
-  getPasswordResetToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null>;
+  getPasswordResetToken(
+    token: string
+  ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null>;
   consumePasswordResetToken(token: string): Promise<void>;
 
   saveMfaChallengeTicket(ticket: string, userId: string, expiresAt: number): Promise<void>;
-  getMfaChallengeTicket(ticket: string): Promise<{ ticket: string; userId: string; expiresAt: number } | null>;
+  getMfaChallengeTicket(
+    ticket: string
+  ): Promise<{ ticket: string; userId: string; expiresAt: number } | null>;
   consumeMfaChallengeTicket(ticket: string): Promise<void>;
 
-  checkRateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
+  checkRateLimit(
+    key: string,
+    limit: number,
+    windowMs: number
+  ): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
 
   hydrateUserTenantData(userId: string, dbInstance: any): Promise<void>;
   syncFromMemoryDb(dbInstance: any): Promise<void>;

@@ -1,5 +1,6 @@
 import { getEnvConfig } from '../config/env.js';
 import { getDatabaseAdapter } from '../database.js';
+import { LATEST_MIGRATION_VERSION } from '../db/migrations/index.js';
 
 export interface LivenessPayload {
   status: 'ok';
@@ -21,7 +22,7 @@ export class HealthService {
       service: 'cipherledger-api',
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
-      version: '3.0.0-phase01',
+      version: '3.0.0-phase02',
     };
   }
 
@@ -42,7 +43,7 @@ export class HealthService {
           error:
             'Missing DATABASE_URL configuration in production environment. A managed PostgreSQL database is required for durable persistence.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase01',
+          version: '3.0.0-phase02',
         },
       };
     }
@@ -60,7 +61,7 @@ export class HealthService {
             provider,
             error: 'Persistent database connectivity check failed.',
             timestamp: new Date().toISOString(),
-            version: '3.0.0-phase01',
+            version: '3.0.0-phase02',
           },
         };
       }
@@ -73,9 +74,9 @@ export class HealthService {
           environment: cfg.isProduction ? 'production' : cfg.nodeEnv,
           database: 'connected',
           provider,
-          migrationVersion: health.migrationVersion || '005',
+          migrationVersion: health.migrationVersion || LATEST_MIGRATION_VERSION,
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase01',
+          version: '3.0.0-phase02',
         },
       };
     } catch {
@@ -89,7 +90,7 @@ export class HealthService {
           provider,
           error: 'Persistent database health verification failed.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase01',
+          version: '3.0.0-phase02',
         },
       };
     }

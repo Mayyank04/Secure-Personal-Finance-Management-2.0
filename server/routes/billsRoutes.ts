@@ -4,6 +4,7 @@ import { db } from '../db.js';
 import { getDatabaseAdapter } from '../db/index.js';
 import { blockchainAdapter } from '../blockchain.js';
 import { sendSuccess, sendError, parsePositiveAmount, isValidIsoDate } from '../apiResponse.js';
+import { idempotencyMiddleware } from '../middleware/idempotency.js';
 import { Bill, BillStatus, BillFrequency, TransactionCategory, Transaction } from '../types.js';
 
 export const billsRouter = Router();
@@ -255,7 +256,7 @@ async function handleUpdateBill(req: Request, res: Response) {
 billsRouter.put('/:id', handleUpdateBill);
 billsRouter.patch('/:id', handleUpdateBill);
 
-billsRouter.post('/:id/pay', async (req: Request, res: Response) => {
+billsRouter.post('/:id/pay', idempotencyMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
     const billId = req.params.id;
@@ -273,13 +274,16 @@ billsRouter.post('/:id/pay', async (req: Request, res: Response) => {
       return sendError(res, 404, 'BILL_NOT_FOUND', 'Bill not found or inaccessible.');
     }
 
+    if (bill.status === 'PAID') {
+      return sendError(res, 409, 'BILL_ALREADY_PAID', `Bill "${bill.name}" has already been paid.`);
+    }
+
     const { recordTransaction = true, accountId, paymentMethod = 'Bank Transfer' } = req.body;
     const targetAccountId = accountId || bill.accountId;
     let targetAccount = targetAccountId ? await adapter.getAccountForUser(targetAccountId, userId) : null;
     if (!targetAccount) {
-      const accounts = await adapter.query(`SELECT * FROM accounts WHERE user_id = $1 LIMIT 1;`, [userId]);
-      if (accounts.length > 0) targetAccount = accounts[0];
-      else targetAccount = db.getUserAccounts(userId)[0] || null;
+      const accounts = await adapter.getAccountsForUser(userId);
+      targetAccount = accounts[0] || db.getUserAccounts(userId)[0] || null;
     }
 
     bill.status = 'PAID';
@@ -327,11 +331,10 @@ billsRouter.post('/:id/pay', async (req: Request, res: Response) => {
         updatedAt: new Date().toISOString(),
       };
 
-      await adapter.payBillAtomic({
+      const payRes = await adapter.payBillAtomic({
         bill,
         transaction: createdTx,
         account: targetAccount,
-        newBalance: targetAccount.currentBalance - bill.amount,
         auditEvent: {
           id: 'aud-' + crypto.randomBytes(6).toString('hex'),
           userId,
@@ -343,13 +346,16 @@ billsRouter.post('/:id/pay', async (req: Request, res: Response) => {
           blockchainTxId: blockchainHash,
         },
         ledgerRecord: onChainRecord,
-      }).catch(err => {
-        console.error('[Bill Pay] Atomic persistence warning:', err);
       });
 
       bill.linkedTransactionId = txId;
       db.transactions.set(txId, createdTx);
-      db.updateAccountBalance(targetAccount.id, bill.amount, false);
+      if (payRes.updatedBalance !== undefined) {
+        targetAccount.currentBalance = payRes.updatedBalance;
+        targetAccount.availableBalance =
+          payRes.updatedAvailableBalance ?? payRes.updatedBalance;
+        db.accounts.set(targetAccount.id, targetAccount);
+      }
     } else {
       await adapter.saveBill(bill);
     }
@@ -363,6 +369,9 @@ billsRouter.post('/:id/pay', async (req: Request, res: Response) => {
       `Bill "${bill.name}" marked as paid.`
     );
   } catch (err: any) {
+    if (err?.message === 'BILL_ALREADY_PAID') {
+      return sendError(res, 409, 'BILL_ALREADY_PAID', 'This bill has already been paid.');
+    }
     return sendError(res, 500, 'BILL_PAY_ERROR', 'Failed to settle bill: ' + err.message);
   }
 });

@@ -4,6 +4,7 @@ import { db } from '../db.js';
 import { getDatabaseAdapter } from '../db/index.js';
 import { blockchainAdapter } from '../blockchain.js';
 import { sendSuccess, sendError, parsePositiveAmount, parseNonNegativeAmount, isValidIsoDate } from '../apiResponse.js';
+import { idempotencyMiddleware } from '../middleware/idempotency.js';
 import { Loan, LoanType, LoanStatus, Transaction } from '../types.js';
 
 export const loansRouter = Router();
@@ -274,7 +275,7 @@ async function handleUpdateLoan(req: Request, res: Response) {
 loansRouter.put('/:id', handleUpdateLoan);
 loansRouter.patch('/:id', handleUpdateLoan);
 
-loansRouter.post('/:id/payment', async (req: Request, res: Response) => {
+loansRouter.post('/:id/payment', idempotencyMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
     const loanId = req.params.id;
@@ -302,17 +303,12 @@ loansRouter.post('/:id/payment', async (req: Request, res: Response) => {
     }
 
     const amount = parsedAmount.value;
-    loan.outstandingBalance = Math.max(0, loan.outstandingBalance - amount);
-    if (loan.outstandingBalance === 0) {
-      loan.status = 'CLOSED';
-    }
     loan.updatedAt = new Date().toISOString();
 
     let targetAccount = accountId ? await adapter.getAccountForUser(accountId, userId) : null;
     if (!targetAccount) {
-      const accounts = await adapter.query(`SELECT * FROM accounts WHERE user_id = $1 LIMIT 1;`, [userId]);
-      if (accounts.length > 0) targetAccount = accounts[0];
-      else targetAccount = db.getUserAccounts(userId)[0] || null;
+      const accounts = await adapter.getAccountsForUser(userId);
+      targetAccount = accounts[0] || db.getUserAccounts(userId)[0] || null;
     }
 
     const txId = 'tx-' + crypto.randomBytes(8).toString('hex');
@@ -355,29 +351,38 @@ loansRouter.post('/:id/payment', async (req: Request, res: Response) => {
     };
 
     if (targetAccount) {
-      await adapter.payLoanEmiAtomic({
+      const payRes = await adapter.payLoanEmiAtomic({
         loan,
+        paymentAmount: amount,
         transaction: newTx,
         account: targetAccount,
-        newBalance: targetAccount.currentBalance - amount,
         auditEvent: {
           id: 'aud-' + crypto.randomBytes(6).toString('hex'),
           userId,
           eventType: 'LOAN_PAYMENT_RECORDED',
-          description: `Recorded EMI payment of ₹${amount} for "${loan.loanName}". Remaining balance: ₹${loan.outstandingBalance}.`,
+          description: `Recorded EMI payment of ₹${amount} for "${loan.loanName}".`,
           timestamp: new Date().toISOString(),
           ipAddress: req.ip || '127.0.0.1',
           userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
           blockchainTxId: blockchainHash,
         },
         ledgerRecord: onChainRecord,
-      }).catch(err => {
-        console.error('[Loan Payment] Atomic persistence warning:', err);
       });
 
+      if (payRes.updatedOutstandingBalance !== undefined) {
+        loan.outstandingBalance = payRes.updatedOutstandingBalance;
+        if (loan.outstandingBalance === 0) loan.status = 'CLOSED';
+      }
       db.transactions.set(txId, newTx);
-      db.updateAccountBalance(targetAccount.id, amount, false);
+      if (payRes.updatedBalance !== undefined) {
+        targetAccount.currentBalance = payRes.updatedBalance;
+        targetAccount.availableBalance =
+          payRes.updatedAvailableBalance ?? payRes.updatedBalance;
+        db.accounts.set(targetAccount.id, targetAccount);
+      }
     } else {
+      loan.outstandingBalance = Math.max(0, loan.outstandingBalance - amount);
+      if (loan.outstandingBalance === 0) loan.status = 'CLOSED';
       await adapter.saveLoan(loan);
     }
 

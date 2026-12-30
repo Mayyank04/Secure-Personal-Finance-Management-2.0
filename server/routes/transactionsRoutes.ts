@@ -6,6 +6,8 @@ import { blockchainAdapter } from '../blockchain.js';
 import { cleanTransactionDescription, predictTransactionCategory, recordCategoryFeedback } from '../ai_ml.js';
 import { uploadRateLimiter } from '../security.js';
 import { sendSuccess, sendError, parsePositiveAmount, isValidIsoDate, parsePaginationParams } from '../apiResponse.js';
+import { idempotencyMiddleware } from '../middleware/idempotency.js';
+import { roundMoney } from '../core/money.js';
 import { Transaction, TransactionCategory, FinancialAccount } from '../types.js';
 
 export const transactionsRouter = Router();
@@ -48,108 +50,37 @@ transactionsRouter.get('/', async (req: Request, res: Response) => {
 
     const { page, limit } = parsePaginationParams(req.query, 15, 100);
 
-    let list: Transaction[] = [];
-    try {
-      const rows = await adapter.query(
-        `SELECT * FROM transactions WHERE user_id = $1 ORDER BY date DESC, created_at DESC;`,
-        [userId]
-      );
-      list = rows.map((r: any) => ({
-        id: r.id,
-        userId: r.user_id,
-        accountId: r.account_id || undefined,
-        receiptId: r.receipt_id || undefined,
-        billId: r.bill_id || undefined,
-        source: r.source || 'MANUAL',
-        date: r.date,
-        description: r.description,
-        cleanDescription: r.clean_description || r.description,
-        amount: Number(r.amount),
-        type: r.type,
-        category: r.category,
-        paymentMethod: r.payment_method,
-        merchant: r.merchant,
-        notes: r.notes || undefined,
-        isRecurring: Boolean(r.is_recurring),
-        recurringFrequency: r.recurring_frequency || undefined,
-        aiConfidence: r.ai_confidence !== null ? Number(r.ai_confidence) : 95,
-        aiPredictedCategory: r.ai_predicted_category || r.category,
-        userCorrected: Boolean(r.user_corrected),
-        blockchainHash: r.blockchain_hash,
-        blockNumber: Number(r.block_number),
-        blockchainVerified: Boolean(r.blockchain_verified),
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      }));
-    } catch {
-      list = db.getUserTransactions(userId);
-    }
+    const parsedMin = minAmount !== undefined && minAmount !== '' ? Number(minAmount) : undefined;
+    const parsedMax = maxAmount !== undefined && maxAmount !== '' ? Number(maxAmount) : undefined;
 
-    if (list.length === 0) {
-      list = db.getUserTransactions(userId);
-    }
+    const { transactions: paginatedItems, totalCount } = await adapter.queryTransactionsPaginated(
+      userId,
+      {
+        search,
+        category,
+        type,
+        paymentMethod,
+        accountId,
+        startDate,
+        endDate,
+        minAmount: parsedMin !== undefined && Number.isFinite(parsedMin) ? parsedMin : undefined,
+        maxAmount: parsedMax !== undefined && Number.isFinite(parsedMax) ? parsedMax : undefined,
+        sortBy,
+        sortOrder: sortOrder === 'asc' ? 'asc' : 'desc',
+        page,
+        limit,
+      }
+    );
 
-    for (const tx of list) {
+    const userAccounts = await adapter.getAccountsForUser(userId);
+    const accountNameById = new Map(userAccounts.map((a) => [a.id, a.name]));
+    for (const tx of paginatedItems) {
       if (tx.accountId && !tx.accountName) {
-        const acc = db.accounts.get(tx.accountId);
-        if (acc) tx.accountName = acc.name;
+        tx.accountName = accountNameById.get(tx.accountId) || db.accounts.get(tx.accountId)?.name;
       }
     }
 
-    if (search) {
-      const q = search.toLowerCase();
-      list = list.filter(
-        t =>
-          t.description.toLowerCase().includes(q) ||
-          t.merchant.toLowerCase().includes(q) ||
-          t.category.toLowerCase().includes(q)
-      );
-    }
-
-    if (accountId && accountId !== 'ALL') {
-      list = list.filter(t => t.accountId === accountId);
-    }
-
-    if (category && category !== 'ALL') {
-      list = list.filter(t => t.category.toLowerCase() === category.toLowerCase());
-    }
-
-    if (type && type !== 'ALL') {
-      list = list.filter(t => t.type === type.toUpperCase());
-    }
-
-    if (paymentMethod && paymentMethod !== 'ALL') {
-      list = list.filter(t => t.paymentMethod === paymentMethod);
-    }
-
-    if (startDate) {
-      list = list.filter(t => t.date >= startDate);
-    }
-
-    if (endDate) {
-      list = list.filter(t => t.date <= endDate);
-    }
-
-    if (minAmount) {
-      list = list.filter(t => t.amount >= Number(minAmount));
-    }
-
-    if (maxAmount) {
-      list = list.filter(t => t.amount <= Number(maxAmount));
-    }
-
-    list.sort((a: any, b: any) => {
-      const valA = a[sortBy];
-      const valB = b[sortBy];
-      if (typeof valA === 'string') {
-        return sortOrder === 'asc' ? valA.localeCompare(valB) : valB.localeCompare(valA);
-      }
-      return sortOrder === 'asc' ? valA - valB : valB - valA;
-    });
-
-    const totalCount = list.length;
     const totalPages = Math.ceil(totalCount / limit) || 1;
-    const paginatedItems = list.slice((page - 1) * limit, page * limit);
 
     return sendSuccess(res, 200, {
       transactions: paginatedItems,
@@ -194,7 +125,7 @@ transactionsRouter.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
-transactionsRouter.post('/', async (req: Request, res: Response) => {
+transactionsRouter.post('/', idempotencyMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
     const {
@@ -254,7 +185,12 @@ transactionsRouter.post('/', async (req: Request, res: Response) => {
     if (accountId) {
       targetAccount = await adapter.getAccountForUser(accountId, userId);
       if (!targetAccount) {
-        targetAccount = db.accounts.get(accountId) || null;
+        return sendError(
+          res,
+          404,
+          'ACCOUNT_NOT_FOUND',
+          'Target account not found or does not belong to the authenticated user.'
+        );
       }
     }
 
@@ -288,47 +224,28 @@ transactionsRouter.post('/', async (req: Request, res: Response) => {
       updatedAt: now,
     };
 
-    if (targetAccount) {
-      const isIncome = newTx.type === 'INCOME';
-      const balanceDelta = isIncome ? newTx.amount : -newTx.amount;
-      const updatedBalance = targetAccount.currentBalance + balanceDelta;
+    const atomicResult = await adapter.createTransactionAtomic({
+      transaction: newTx,
+      account: targetAccount || undefined,
+      auditEvent: {
+        id: 'aud-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        eventType: 'TRANSACTION_CREATED',
+        description: `Recorded ${newTx.type} of ₹${newTx.amount} for "${newTx.description}".`,
+        timestamp: now,
+        ipAddress: req.ip || '127.0.0.1',
+        userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
+        blockchainTxId: blockchainHash,
+      },
+      ledgerRecord: onChainRecord,
+    });
 
-      await adapter.createTransactionAtomic({
-        transaction: newTx,
-        account: targetAccount,
-        newBalance: updatedBalance,
-        auditEvent: {
-          id: 'aud-' + crypto.randomBytes(6).toString('hex'),
-          userId,
-          eventType: 'TRANSACTION_CREATED',
-          description: `Recorded ${newTx.type} of ₹${newTx.amount} for "${newTx.description}".`,
-          timestamp: now,
-          ipAddress: req.ip || '127.0.0.1',
-          userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
-          blockchainTxId: blockchainHash,
-        },
-        ledgerRecord: onChainRecord,
-      });
-
-      targetAccount.currentBalance = updatedBalance;
-      targetAccount.availableBalance = targetAccount.accountType === 'CREDIT_CARD' && targetAccount.creditLimit
-        ? Math.max(0, targetAccount.creditLimit + updatedBalance)
-        : updatedBalance;
+    if (targetAccount && atomicResult.updatedBalance !== undefined) {
+      targetAccount.currentBalance = atomicResult.updatedBalance;
+      targetAccount.availableBalance =
+        atomicResult.updatedAvailableBalance ?? atomicResult.updatedBalance;
       targetAccount.updatedAt = now;
       db.accounts.set(targetAccount.id, targetAccount);
-    } else {
-      await adapter.execute(
-        `INSERT INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25);`,
-        [
-          newTx.id, newTx.userId, newTx.accountId || null, newTx.receiptId || null, newTx.billId || null,
-          newTx.source || 'MANUAL', newTx.date, newTx.description, newTx.cleanDescription, newTx.amount,
-          newTx.type, newTx.category, newTx.paymentMethod, newTx.merchant, newTx.notes || null,
-          newTx.isRecurring ? 1 : 0, newTx.recurringFrequency || null, newTx.aiConfidence || 95,
-          newTx.aiPredictedCategory || newTx.category, newTx.userCorrected ? 1 : 0, newTx.blockchainHash,
-          newTx.blockNumber || 0, newTx.blockchainVerified ? 1 : 0, newTx.createdAt, newTx.updatedAt,
-        ]
-      );
     }
 
     db.transactions.set(txId, newTx);
@@ -386,21 +303,7 @@ async function handleUpdateTransaction(req: Request, res: Response) {
     }
 
     const { description, amount, type, category, paymentMethod, merchant, date, notes, isRecurring, accountId } = req.body;
-
-    const oldAmount = tx.amount;
-    const oldType = tx.type;
     const oldAccountId = tx.accountId;
-
-    if (oldAccountId && (amount !== undefined || type !== undefined || accountId !== undefined)) {
-      const oldAccount = await adapter.getAccountForUser(oldAccountId, userId);
-      if (oldAccount) {
-        const revertDelta = oldType === 'EXPENSE' ? oldAmount : -oldAmount;
-        oldAccount.currentBalance += revertDelta;
-        oldAccount.availableBalance += revertDelta;
-        await adapter.saveAccount(oldAccount);
-        db.accounts.set(oldAccount.id, oldAccount);
-      }
-    }
 
     if (description !== undefined) {
       if (typeof description !== 'string' || description.trim() === '') {
@@ -415,7 +318,7 @@ async function handleUpdateTransaction(req: Request, res: Response) {
     if (amount !== undefined) {
       const parsedAmount = parsePositiveAmount(amount, 'Transaction amount');
       if (parsedAmount.error) return sendError(res, 400, 'VALIDATION_ERROR', parsedAmount.error);
-      tx.amount = parsedAmount.value;
+      tx.amount = roundMoney(parsedAmount.value);
     }
 
     if (type !== undefined) {
@@ -439,22 +342,21 @@ async function handleUpdateTransaction(req: Request, res: Response) {
     if (notes !== undefined) tx.notes = notes;
     if (isRecurring !== undefined) tx.isRecurring = Boolean(isRecurring);
 
+    let targetAccount: FinancialAccount | null = null;
     if (accountId !== undefined) {
-      tx.accountId = accountId || undefined;
-      const acc = accountId ? await adapter.getAccountForUser(accountId, userId) : null;
-      tx.accountName = acc?.name;
-    }
-
-    const targetAccountId = tx.accountId;
-    if (targetAccountId && (amount !== undefined || type !== undefined || accountId !== undefined)) {
-      const newAccount = await adapter.getAccountForUser(targetAccountId, userId);
-      if (newAccount) {
-        const applyDelta = tx.type === 'INCOME' ? tx.amount : -tx.amount;
-        newAccount.currentBalance += applyDelta;
-        newAccount.availableBalance += applyDelta;
-        await adapter.saveAccount(newAccount);
-        db.accounts.set(newAccount.id, newAccount);
+      if (accountId) {
+        targetAccount = await adapter.getAccountForUser(accountId, userId);
+        if (!targetAccount) {
+          return sendError(res, 404, 'ACCOUNT_NOT_FOUND', 'Target account not found or inaccessible.');
+        }
+        tx.accountId = targetAccount.id;
+        tx.accountName = targetAccount.name;
+      } else {
+        tx.accountId = undefined;
+        tx.accountName = undefined;
       }
+    } else if (tx.accountId) {
+      targetAccount = await adapter.getAccountForUser(tx.accountId, userId);
     }
 
     if (category && category !== tx.category) {
@@ -481,19 +383,26 @@ async function handleUpdateTransaction(req: Request, res: Response) {
     tx.blockNumber = onChainRecord.blockNumber;
     tx.blockchainVerified = true;
 
-    await adapter.execute(
-      `UPDATE transactions SET
-         description = $1, clean_description = $2, amount = $3, type = $4, category = $5,
-         payment_method = $6, merchant = $7, date = $8, notes = $9, is_recurring = $10,
-         account_id = $11, blockchain_hash = $12, block_number = $13, updated_at = $14
-       WHERE id = $15 AND user_id = $16;`,
-      [
-        tx.description, tx.cleanDescription || tx.description, tx.amount, tx.type, tx.category,
-        tx.paymentMethod, tx.merchant, tx.date, tx.notes || null, tx.isRecurring ? 1 : 0,
-        tx.accountId || null, tx.blockchainHash, tx.blockNumber, tx.updatedAt,
-        tx.id, tx.userId
-      ]
-    );
+    const updateRes = await adapter.updateTransactionAtomic({
+      transaction: tx,
+      account: targetAccount || undefined,
+      ledgerRecord: onChainRecord,
+    });
+
+    if (oldAccountId && oldAccountId !== tx.accountId && updateRes.updatedOldBalance !== undefined) {
+      const oldMem = db.accounts.get(oldAccountId);
+      if (oldMem) {
+        oldMem.currentBalance = updateRes.updatedOldBalance;
+        oldMem.availableBalance = updateRes.updatedOldBalance;
+        db.accounts.set(oldAccountId, oldMem);
+      }
+    }
+    if (targetAccount && updateRes.updatedBalance !== undefined) {
+      targetAccount.currentBalance = updateRes.updatedBalance;
+      targetAccount.availableBalance =
+        updateRes.updatedAvailableBalance ?? updateRes.updatedBalance;
+      db.accounts.set(targetAccount.id, targetAccount);
+    }
 
     db.transactions.set(tx.id, tx);
 
@@ -532,26 +441,32 @@ transactionsRouter.delete('/:id', async (req: Request, res: Response) => {
       }
     }
 
-    if (tx.accountId) {
-      const targetAccount = await adapter.getAccountForUser(tx.accountId, userId);
-      if (targetAccount) {
-        const revertDelta = tx.type === 'EXPENSE' ? tx.amount : -tx.amount;
-        targetAccount.currentBalance += revertDelta;
-        targetAccount.availableBalance += revertDelta;
-        targetAccount.updatedAt = new Date().toISOString();
-        await adapter.saveAccount(targetAccount);
-        db.accounts.set(targetAccount.id, targetAccount);
+    const delResult = await adapter.deleteTransactionAtomic({
+      transactionId: txId,
+      userId,
+      auditEvent: {
+        id: 'aud-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        eventType: 'TRANSACTION_DELETED',
+        description: `Removed ${tx.type} transaction of ₹${tx.amount} for "${tx.description}".`,
+        timestamp: new Date().toISOString(),
+        ipAddress: req.ip || '127.0.0.1',
+        userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
+      },
+    });
+
+    if (tx.accountId && delResult.revertedBalance !== undefined) {
+      const memAcc = db.accounts.get(tx.accountId);
+      if (memAcc) {
+        memAcc.currentBalance = delResult.revertedBalance;
+        memAcc.availableBalance =
+          delResult.revertedAvailableBalance ?? delResult.revertedBalance;
+        memAcc.updatedAt = new Date().toISOString();
+        db.accounts.set(memAcc.id, memAcc);
       }
     }
 
-    await adapter.deleteTransaction(txId);
     db.transactions.delete(txId);
-
-    db.recordAuditEvent({
-      userId,
-      eventType: 'TRANSACTION_DELETED',
-      description: `Removed ${tx.type} transaction of ₹${tx.amount} for "${tx.description}".`,
-    });
 
     return sendSuccess(res, 200, { id: txId }, 'Transaction deleted.');
   } catch (err: any) {
