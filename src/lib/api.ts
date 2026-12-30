@@ -636,13 +636,38 @@ class ApiClient {
   }
 
   async getAnomalies() {
-    return this.request<{ anomalies: Anomaly[]; total: number }>('/api/anomalies');
+    return this.request<{
+      anomalies: Anomaly[];
+      total: number;
+      refundAdjustedCount?: number;
+      methodology?: string;
+    }>('/api/anomalies');
   }
 
-  async updateAnomalyAction(id: string, status: string) {
-    return this.request<{ message: string }>(`/api/anomalies/${id}/action`, {
+  async updateAnomalyAction(
+    id: string,
+    status:
+      | 'CONFIRMED_NORMAL'
+      | 'DISMISSED'
+      | 'CONFIRMED_SUSPICIOUS'
+      | 'REPORTED'
+      | 'CORRECTED_CATEGORY'
+      | string,
+    options?: { correctedCategory?: TransactionCategory; notes?: string }
+  ) {
+    return this.request<{
+      message: string;
+      status: string;
+      feedbackId: string;
+      transactionId: string;
+      updatedTransaction?: Transaction;
+    }>(`/api/anomalies/${encodeURIComponent(id)}/action`, {
       method: 'POST',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({
+        status,
+        ...(options?.correctedCategory ? { correctedCategory: options.correctedCategory } : {}),
+        ...(options?.notes ? { notes: options.notes } : {}),
+      }),
     });
   }
 
@@ -979,7 +1004,11 @@ class ApiClient {
   }
 
   async getCashFlowForecast() {
-    return this.request<any>('/api/cashflow/forecast');
+    return this.request<import('../types').AuthoritativeCashFlowResult>('/api/cashflow/forecast');
+  }
+
+  async getAnalyticsSummary() {
+    return this.request<import('../types').AuthoritativeAnalyticsSummary>('/api/analytics/summary');
   }
 
   async createRecurring(data: any) {
@@ -997,7 +1026,7 @@ class ApiClient {
   }
 
   async getModelMetrics() {
-    return this.request<any>('/api/ai/model-metrics');
+    return this.request<import('../types').HonestEvaluationReport>('/api/ai/model-metrics');
   }
 
   async getSessions() {

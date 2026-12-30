@@ -34,6 +34,8 @@ import {
   ReceiptRecord,
   ExchangeRateRecord,
   CategoryFeedbackRecord,
+  AnomalyFeedbackRecord,
+  AnomalyFeedbackDecision,
   AiActionProposal,
   AiActionProposalStatus,
   TransactionCategory,
@@ -5120,6 +5122,41 @@ export class SqliteAdapter implements IDatabaseAdapter {
       [id, userId]
     );
     return count > 0;
+  }
+
+  public async saveAnomalyFeedback(record: AnomalyFeedbackRecord): Promise<void> {
+    await this.execute(
+      `INSERT OR REPLACE INTO ai_anomaly_feedback (id, user_id, anomaly_id, transaction_id, decision, notes, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?);`,
+      [
+        record.id,
+        record.userId,
+        record.anomalyId,
+        record.transactionId,
+        record.decision,
+        record.notes || null,
+        record.timestamp,
+      ]
+    );
+  }
+
+  public async getAnomalyFeedbackForUser(userId: string): Promise<AnomalyFeedbackRecord[]> {
+    const rows = await this.query(
+      `SELECT id, user_id, anomaly_id, transaction_id, decision, notes, timestamp
+       FROM ai_anomaly_feedback
+       WHERE user_id = ?
+       ORDER BY timestamp DESC;`,
+      [userId]
+    );
+    return rows.map((r: any) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      anomalyId: String(r.anomaly_id),
+      transactionId: String(r.transaction_id),
+      decision: String(r.decision) as AnomalyFeedbackDecision,
+      notes: r.notes ? String(r.notes) : undefined,
+      timestamp: String(r.timestamp),
+    }));
   }
 
   public async saveAiActionProposal(proposal: AiActionProposal): Promise<void> {

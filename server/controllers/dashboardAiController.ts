@@ -6,19 +6,21 @@ import { blockchainAdapter } from '../blockchain.js';
 import { createRequestLogger } from '../core/logger.js';
 import { roundMoney } from '../core/money.js';
 import {
-  recordAnomalyFeedback,
   detectAnomalies,
-  generateMultiHorizonSpendingForecast,
-  simulateWhatIfScenario,
   detectRecurringTelemetry,
-  generateBudgetRecommendations,
-  generateGoalRecommendations,
   runAiTestBenchSuite,
   parseReceiptData,
   parseVoiceExpense,
-  generateCashFlowForecast,
-  calculateModelEvaluationMetrics,
 } from '../ai_ml.js';
+import {
+  buildAuthoritativeAnalyticsSummary,
+  buildAuthoritativeCashFlowProjection,
+  buildGroundedRecommendations,
+  buildValidatedSpendingForecast,
+  computeHonestAnalyticsEvaluation,
+  detectExplainableAnomalies,
+  runGroundedWhatIfSimulation,
+} from '../services/financialIntelligenceService.js';
 import {
   isServerGeminiKeyConfigured,
   runGroundedFinancialAssistant,
@@ -40,6 +42,7 @@ import {
   aiAnomalyFeedbackSchema,
 } from '../validation/apiSchemas.js';
 import type {
+  AnomalyFeedbackDecision,
   Bill,
   BillFrequency,
   BillStatus,
@@ -114,6 +117,7 @@ async function loadAuthoritativeAssistantContext(
     subRows,
     loans,
     categoryFeedback,
+    anomalyFeedback,
   ] = await Promise.all([
     adapter.getProfileForUser(userId),
     adapter.getAccountsForUser(userId),
@@ -141,6 +145,7 @@ async function loadAuthoritativeAssistantContext(
     ),
     adapter.getLoansForUser(userId),
     adapter.getCategoryFeedbackForUser(userId),
+    adapter.getAnomalyFeedbackForUser(userId),
   ]);
 
   const budgets: Budget[] = budgetRows.map((r) => ({
@@ -208,11 +213,17 @@ async function loadAuthoritativeAssistantContext(
     updatedAt: String(r.updated_at || ''),
   }));
 
-  const anomalies = detectAnomalies(txPage.transactions, userId);
+  const currency = (profile?.preferredCurrency || 'INR').toUpperCase();
+  const anomalies = detectExplainableAnomalies({
+    userId,
+    currency,
+    transactions: txPage.transactions,
+    feedback: anomalyFeedback,
+  }).anomalies;
 
   return {
     userId,
-    currency: (profile?.preferredCurrency || 'INR').toUpperCase(),
+    currency,
     accounts,
     transactions: txPage.transactions,
     budgets,
@@ -289,30 +300,179 @@ dashboardAiController.get('/api/insights', authenticate, (req: AuthenticatedRequ
   return res.json({ insights: list });
 });
 
-dashboardAiController.get('/api/anomalies', authenticate, (req: AuthenticatedRequest, res) => {
-  const userId = req.userId!;
-  const txs = db.getUserTransactions(userId);
-  const anomalies = detectAnomalies(txs, userId);
-  return res.json({ anomalies, total: anomalies.length });
-});
+dashboardAiController.get(
+  '/api/anomalies',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const adapter = getDatabaseAdapter();
+      const [profile, txPage, feedback] = await Promise.all([
+        adapter.getProfileForUser(userId),
+        adapter.queryTransactionsPaginated(userId, {
+          page: 1,
+          limit: 500,
+          sortBy: 'date',
+          sortOrder: 'desc',
+        }),
+        adapter.getAnomalyFeedbackForUser(userId),
+      ]);
+      const currency = (profile?.preferredCurrency || 'INR').toUpperCase();
+      const result = detectExplainableAnomalies({
+        userId,
+        currency,
+        transactions: txPage.transactions,
+        feedback,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        anomalies: result.anomalies,
+        total: result.anomalies.length,
+        refundAdjustedCount: result.refundAdjustedCount,
+        evaluatedExpenseCount: result.evaluatedExpenseCount,
+        currency,
+      });
+    } catch {
+      return res.status(500).json({ error: 'Failed to evaluate transaction anomalies.' });
+    }
+  }
+);
 
 dashboardAiController.post(
   '/api/anomalies/:id/action',
   authenticate,
   validateBody(anomalyActionSchema),
-  (req, res) => {
-    const { status } = req.body as { status: string };
-    return res.json({ message: `Anomaly updated to ${status}. Feedback recorded.` });
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const anomalyId = String(req.params.id || '').trim();
+      const { status, correctedCategory, notes } = req.body as {
+        status: string;
+        correctedCategory?: string;
+        notes?: string;
+      };
+      const txId = anomalyId.startsWith('anom-') ? anomalyId.slice(5) : anomalyId;
+      const adapter = getDatabaseAdapter();
+      const existingTx = await adapter.getTransactionForUser(txId, userId);
+
+      if (!existingTx) {
+        return res.status(404).json({
+          error: 'Transaction associated with this anomaly was not found for your account.',
+          code: 'ANOMALY_TRANSACTION_NOT_FOUND',
+        });
+      }
+
+      const decisionMap: Record<string, AnomalyFeedbackDecision> = {
+        CONFIRMED_NORMAL: 'CONFIRMED_NORMAL',
+        DISMISSED: 'DISMISSED',
+        CONFIRMED_FRAUD: 'CONFIRMED_SUSPICIOUS',
+        CONFIRMED_SUSPICIOUS: 'CONFIRMED_SUSPICIOUS',
+        REPORTED: 'CONFIRMED_SUSPICIOUS',
+        CORRECTED_CATEGORY: 'CORRECTED_CATEGORY',
+        UNDER_REVIEW: 'CONFIRMED_NORMAL',
+      };
+      const decision: AnomalyFeedbackDecision = decisionMap[status] || 'CONFIRMED_NORMAL';
+      const nowIso = new Date().toISOString();
+
+      let updatedTransaction: Transaction | null = null;
+      if (decision === 'CORRECTED_CATEGORY') {
+        if (!correctedCategory || !VALID_CATEGORIES.has(correctedCategory as TransactionCategory)) {
+          return res.status(400).json({
+            error: 'Please provide a valid correctedCategory when correcting an anomaly.',
+            code: 'INVALID_CATEGORY',
+          });
+        }
+        const prevCategory = existingTx.category;
+        existingTx.category = correctedCategory as TransactionCategory;
+        existingTx.userCorrected = true;
+        existingTx.updatedAt = nowIso;
+        const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash({
+          id: existingTx.id,
+          userId,
+          date: existingTx.date,
+          amount: existingTx.amount,
+          type: existingTx.type,
+          category: existingTx.category,
+          merchant: existingTx.merchant,
+        });
+        const ledgerRecord = blockchainAdapter.recordTransactionHash(existingTx.id, blockchainHash);
+        existingTx.blockchainHash = blockchainHash;
+        existingTx.blockNumber = ledgerRecord.blockNumber;
+        await adapter.updateTransactionAtomic({ transaction: existingTx, ledgerRecord });
+        db.transactions.set(existingTx.id, existingTx);
+        updatedTransaction = existingTx;
+
+        await adapter.saveCategoryFeedback({
+          id: 'fb-' + crypto.randomBytes(6).toString('hex'),
+          userId,
+          description: existingTx.description,
+          originalPrediction: prevCategory,
+          userCategory: existingTx.category,
+          timestamp: nowIso,
+        });
+      }
+
+      const feedbackRecord = {
+        id: 'afb-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        anomalyId,
+        transactionId: existingTx.id,
+        decision,
+        notes: notes?.trim() || undefined,
+        timestamp: nowIso,
+      };
+      await adapter.saveAnomalyFeedback(feedbackRecord);
+
+      return res.json({
+        success: true,
+        feedbackId: feedbackRecord.id,
+        transactionId: existingTx.id,
+        feedback: feedbackRecord,
+        transaction: updatedTransaction,
+        updatedTransaction,
+        status:
+          decision === 'CONFIRMED_SUSPICIOUS'
+            ? 'REPORTED'
+            : decision === 'DISMISSED'
+              ? 'DISMISSED'
+              : 'CONFIRMED_NORMAL',
+        message:
+          decision === 'CORRECTED_CATEGORY' && updatedTransaction
+            ? `Category updated to ${updatedTransaction.category}, personal rule saved, and anomaly review recorded.`
+            : `Anomaly decision (${decision}) persisted to your account history.`,
+      });
+    } catch {
+      return res.status(500).json({ error: 'Failed to persist anomaly review decision.' });
+    }
   }
 );
 
-dashboardAiController.get('/api/forecast', authenticate, (req: AuthenticatedRequest, res) => {
-  const userId = req.userId!;
-  const rawHorizon = String(req.query.horizon || '30D').toUpperCase();
-  const horizon = (VALID_HORIZONS.has(rawHorizon) ? rawHorizon : '30D') as '7D' | '30D' | '90D';
-  const txs = db.getUserTransactions(userId);
-  const forecast = generateMultiHorizonSpendingForecast(txs, userId, horizon);
-  return res.json(forecast);
+dashboardAiController.get('/api/forecast', authenticate, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.userId!;
+    const rawHorizon = String(req.query.horizon || '30D').toUpperCase();
+    const horizon = (VALID_HORIZONS.has(rawHorizon) ? rawHorizon : '30D') as '7D' | '30D' | '90D';
+    const ctx = await loadAuthoritativeAssistantContext(userId);
+    const liquidBalance = ctx.accounts
+      .filter(
+        (a) =>
+          a.status !== 'CLOSED' && a.accountType !== 'CREDIT_CARD' && a.accountType !== 'LIABILITY'
+      )
+      .reduce((s, a) => s + a.currentBalance, 0);
+
+    const forecast = buildValidatedSpendingForecast({
+      userId,
+      currency: ctx.currency,
+      transactions: ctx.transactions,
+      budgets: ctx.budgets,
+      currentLiquidBalance: liquidBalance,
+      horizon,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(forecast);
+  } catch {
+    return res.status(500).json({ error: 'Failed to compute validated spending forecast.' });
+  }
 });
 
 dashboardAiController.post(
@@ -336,25 +496,47 @@ dashboardAiController.post(
         category: string;
         isRecurring: boolean;
       };
-      const summary = db.getDashboardSummary(userId);
-      const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
-      const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
+      const ctx = await loadAuthoritativeAssistantContext(userId);
+      const liquidBalance = ctx.accounts
+        .filter(
+          (a) =>
+            a.status !== 'CLOSED' &&
+            a.accountType !== 'CREDIT_CARD' &&
+            a.accountType !== 'LIABILITY'
+        )
+        .reduce((s, a) => s + a.currentBalance, 0);
 
-      const result = simulateWhatIfScenario(
-        {
-          scenarioName: scenarioName || 'Financial Scenario',
-          amount,
-          category: category as TransactionCategory,
-          isRecurring,
-        },
-        {
-          currentBalance: summary.totalBalance,
-          monthlyIncome: summary.monthlyIncome,
-          monthlyExpenses: summary.monthlyExpenses,
-          budgets,
-          goals,
+      const validTxs = ctx.transactions.filter((t) => !t.isReversed && t.type !== 'TRANSFER');
+      const months = new Set(validTxs.map((t) => t.date.slice(0, 7)));
+      const monthCount = Math.max(1, months.size);
+      const monthlyIncome =
+        validTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0) / monthCount;
+      const monthlyExpenses =
+        validTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0) / monthCount;
+
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const categorySpendMap = new Map<TransactionCategory, number>();
+      for (const tx of validTxs) {
+        if (tx.type === 'EXPENSE' && tx.date.startsWith(currentMonth)) {
+          categorySpendMap.set(tx.category, (categorySpendMap.get(tx.category) || 0) + tx.amount);
         }
-      );
+      }
+
+      const result = runGroundedWhatIfSimulation({
+        currency: ctx.currency,
+        scenarioName,
+        amount,
+        category: (VALID_CATEGORIES.has(category as TransactionCategory)
+          ? category
+          : 'Other') as TransactionCategory,
+        isRecurring,
+        currentLiquidBalance: liquidBalance,
+        monthlyIncome,
+        monthlyExpenses,
+        categorySpendMap,
+        budgets: ctx.budgets,
+        goals: ctx.goals,
+      });
 
       return res.json(result);
     } catch {
@@ -367,21 +549,35 @@ dashboardAiController.get(
   '/api/ai/budget-recommendations',
   authenticate,
   async (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const consent = await getEffectivePrivacyConsent(userId);
-    if (!consent.aiPersonalization) {
-      return res.status(403).json({
-        error:
-          'AI personalization consent is withdrawn. Re-enable AI Personalization in Security & Privacy settings to generate budget recommendations.',
-        code: 'CONSENT_WITHDRAWN',
-      });
-    }
-    const txs = db.getUserTransactions(userId);
-    const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
-    const currentBudget = budgets[0] || ({ categoryBudgets: [] } as unknown as Budget);
+    try {
+      const userId = req.userId!;
+      const consent = await getEffectivePrivacyConsent(userId);
+      if (!consent.aiPersonalization) {
+        return res.status(403).json({
+          error:
+            'AI personalization consent is withdrawn. Re-enable AI Personalization in Security & Privacy settings to generate budget recommendations.',
+          code: 'CONSENT_WITHDRAWN',
+        });
+      }
+      const ctx = await loadAuthoritativeAssistantContext(userId);
+      const validTxs = ctx.transactions.filter((t) => !t.isReversed && t.type !== 'TRANSFER');
+      const months = Math.max(1, new Set(validTxs.map((t) => t.date.slice(0, 7))).size);
+      const monthlyIncome =
+        validTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0) / months;
+      const monthlyExpenses =
+        validTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0) / months;
 
-    const recommendations = generateBudgetRecommendations(txs, currentBudget);
-    return res.json({ recommendations });
+      const { budgetRecommendations } = buildGroundedRecommendations({
+        currency: ctx.currency,
+        transactions: ctx.transactions,
+        budgets: ctx.budgets,
+        goals: ctx.goals,
+        monthlyHeadroom: monthlyIncome - monthlyExpenses,
+      });
+      return res.json({ recommendations: budgetRecommendations });
+    } catch {
+      return res.status(500).json({ error: 'Failed to generate budget recommendations.' });
+    }
   }
 );
 
@@ -389,21 +585,35 @@ dashboardAiController.get(
   '/api/ai/goal-recommendations',
   authenticate,
   async (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const consent = await getEffectivePrivacyConsent(userId);
-    if (!consent.aiPersonalization) {
-      return res.status(403).json({
-        error:
-          'AI personalization consent is withdrawn. Re-enable AI Personalization in Security & Privacy settings to generate goal recommendations.',
-        code: 'CONSENT_WITHDRAWN',
-      });
-    }
-    const summary = db.getDashboardSummary(userId);
-    const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
-    const headroom = summary.monthlyIncome - summary.monthlyExpenses;
+    try {
+      const userId = req.userId!;
+      const consent = await getEffectivePrivacyConsent(userId);
+      if (!consent.aiPersonalization) {
+        return res.status(403).json({
+          error:
+            'AI personalization consent is withdrawn. Re-enable AI Personalization in Security & Privacy settings to generate goal recommendations.',
+          code: 'CONSENT_WITHDRAWN',
+        });
+      }
+      const ctx = await loadAuthoritativeAssistantContext(userId);
+      const validTxs = ctx.transactions.filter((t) => !t.isReversed && t.type !== 'TRANSFER');
+      const months = Math.max(1, new Set(validTxs.map((t) => t.date.slice(0, 7))).size);
+      const monthlyIncome =
+        validTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0) / months;
+      const monthlyExpenses =
+        validTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0) / months;
 
-    const recommendations = generateGoalRecommendations(goals, headroom);
-    return res.json({ recommendations });
+      const { goalRecommendations } = buildGroundedRecommendations({
+        currency: ctx.currency,
+        transactions: ctx.transactions,
+        budgets: ctx.budgets,
+        goals: ctx.goals,
+        monthlyHeadroom: monthlyIncome - monthlyExpenses,
+      });
+      return res.json({ recommendations: goalRecommendations });
+    } catch {
+      return res.status(500).json({ error: 'Failed to generate goal recommendations.' });
+    }
   }
 );
 
@@ -804,18 +1014,45 @@ dashboardAiController.post(
 dashboardAiController.get(
   '/api/cashflow/forecast',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     try {
       const userId = req.userId!;
-      const txs = db.getUserTransactions(userId);
-      const summary = db.getDashboardSummary(userId);
-      const budgets = Array.from(db.budgets.values()).filter((b) => b.userId === userId);
-      const recurring = Array.from(db.recurring.values()).filter((r) => r.userId === userId);
-
-      const cashFlow = generateCashFlowForecast(txs, budgets, recurring, summary.totalBalance);
+      const ctx = await loadAuthoritativeAssistantContext(userId);
+      const cashFlow = buildAuthoritativeCashFlowProjection({
+        userId,
+        currency: ctx.currency,
+        accounts: ctx.accounts,
+        transactions: ctx.transactions,
+        bills: ctx.bills,
+        subscriptions: ctx.subscriptions,
+        loans: ctx.loans,
+        horizonDays: 30,
+      });
+      res.setHeader('Cache-Control', 'no-store');
       return res.json(cashFlow);
     } catch {
-      return res.status(500).json({ error: 'Could not generate cash flow timeline.' });
+      return res.status(500).json({ error: 'Could not generate cash flow projection.' });
+    }
+  }
+);
+
+dashboardAiController.get(
+  '/api/analytics/summary',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const ctx = await loadAuthoritativeAssistantContext(userId);
+      const summary = buildAuthoritativeAnalyticsSummary({
+        userId,
+        currency: ctx.currency,
+        accounts: ctx.accounts,
+        transactions: ctx.transactions,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(summary);
+    } catch {
+      return res.status(500).json({ error: 'Could not compute financial analytics summary.' });
     }
   }
 );
@@ -888,11 +1125,35 @@ dashboardAiController.post(
 dashboardAiController.get(
   '/api/ai/model-metrics',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const txs = db.getUserTransactions(userId);
-    const metrics = calculateModelEvaluationMetrics(txs);
-    return res.json(metrics);
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const adapter = getDatabaseAdapter();
+      const [ctx, feedback] = await Promise.all([
+        loadAuthoritativeAssistantContext(userId),
+        adapter.getAnomalyFeedbackForUser(userId),
+      ]);
+      const liquidBalance = ctx.accounts
+        .filter(
+          (a) =>
+            a.status !== 'CLOSED' &&
+            a.accountType !== 'CREDIT_CARD' &&
+            a.accountType !== 'LIABILITY'
+        )
+        .reduce((s, a) => s + a.currentBalance, 0);
+      const report = computeHonestAnalyticsEvaluation({
+        userId,
+        currency: ctx.currency,
+        transactions: ctx.transactions,
+        feedback,
+        budgets: ctx.budgets,
+        currentLiquidBalance: liquidBalance,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(report);
+    } catch {
+      return res.status(500).json({ error: 'Failed to compute model evaluation metrics.' });
+    }
   }
 );
 
@@ -976,14 +1237,48 @@ dashboardAiController.post(
   '/api/ai/feedback/anomaly',
   authenticate,
   validateBody(aiAnomalyFeedbackSchema),
-  (req, res) => {
-    const { anomalyId, decision, notes } = req.body as {
-      anomalyId: string;
-      decision: string;
-      notes?: string;
-    };
-    recordAnomalyFeedback(anomalyId, decision, notes);
-    return res.json({ success: true, message: 'Anomaly feedback recorded successfully.' });
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const { anomalyId, decision, notes } = req.body as {
+        anomalyId: string;
+        decision: string;
+        notes?: string;
+      };
+      const txId = anomalyId.startsWith('anom-') ? anomalyId.slice(5) : anomalyId;
+      const adapter = getDatabaseAdapter();
+      const tx = await adapter.getTransactionForUser(txId, userId);
+      if (!tx) {
+        return res.status(404).json({ error: 'Anomaly transaction not found for this account.' });
+      }
+      const mapped: AnomalyFeedbackDecision =
+        decision === 'CONFIRMED_SUSPICIOUS' ||
+        decision === 'REPORTED' ||
+        decision === 'CONFIRMED_FRAUD'
+          ? 'CONFIRMED_SUSPICIOUS'
+          : decision === 'DISMISSED'
+            ? 'DISMISSED'
+            : decision === 'CORRECTED_CATEGORY'
+              ? 'CORRECTED_CATEGORY'
+              : 'CONFIRMED_NORMAL';
+      const record = {
+        id: 'afb-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        anomalyId,
+        transactionId: tx.id,
+        decision: mapped,
+        notes: notes?.trim() || undefined,
+        timestamp: new Date().toISOString(),
+      };
+      await adapter.saveAnomalyFeedback(record);
+      return res.status(201).json({
+        success: true,
+        feedback: record,
+        message: 'Anomaly feedback persisted successfully.',
+      });
+    } catch {
+      return res.status(500).json({ error: 'Failed to persist anomaly feedback.' });
+    }
   }
 );
 

@@ -1,31 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  BrainCircuit,
-  Sparkles,
+  Activity,
   AlertTriangle,
-  TrendingUp,
-  TrendingDown,
-  Clock,
+  BrainCircuit,
+  Calendar,
   CheckCircle2,
   HelpCircle,
-  BarChart2,
-  Calendar,
-  Activity,
-  Layers,
-  Info,
-  ShieldCheck,
-  ChevronRight,
+  Play,
   RefreshCw,
+  ShieldAlert,
   Sliders,
   Target,
-  PieChart as PieIcon,
-  Play,
-  Check,
-  XCircle,
-  ArrowUpRight,
-  ArrowDownRight,
-  Flame,
-  FileCheck,
+  TrendingDown,
+  TrendingUp,
 } from 'lucide-react';
 import {
   AreaChart,
@@ -35,219 +22,409 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  BarChart,
-  Bar,
-  Legend,
+  ReferenceLine,
 } from 'recharts';
-import {
-  AIInsight,
+import type {
   Anomaly,
-  MultiHorizonSpendingForecast,
+  AuthoritativeCashFlowResult,
   BudgetRecommendation,
   GoalRecommendation,
-  RecurringTelemetry,
+  HonestEvaluationReport,
+  MultiHorizonSpendingForecast,
+  TransactionCategory,
   WhatIfSimulationResult,
-  AiTestCaseItem,
 } from '../../types';
 import { api } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/utils';
 import { useAuth } from '../../context/AuthContext';
 import { MetricCardsGridSkeleton, ChartCardSkeleton } from '../common/Skeleton';
+import {
+  Button,
+  ChartContainer,
+  CurrencyValue,
+  EmptyState,
+  ErrorState,
+  FinancialCard,
+  FormField,
+  MetricStatCard,
+  SelectInput,
+  StatusBadge,
+  TextInput,
+} from '../ui';
+
+const ALL_CATEGORIES: TransactionCategory[] = [
+  'Food',
+  'Groceries',
+  'Transport',
+  'Shopping',
+  'Entertainment',
+  'Bills',
+  'Utilities',
+  'Healthcare',
+  'Education',
+  'Travel',
+  'Subscriptions',
+  'Rent',
+  'Insurance',
+  'Investment',
+  'Salary',
+  'Freelance',
+  'Other',
+];
+
+type InsightsTab = 'anomalies' | 'forecast' | 'cashflow' | 'whatif' | 'evaluation';
+type AnomalyFilter = 'ALL' | 'PENDING_REVIEW' | 'RESOLVED' | 'REPORTED';
+
+function formatCompactAxis(value: number, currency: string): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}k`;
+  return formatCurrency(value, currency);
+}
 
 export const InsightsView: React.FC = () => {
-  const { currency, openExplainModal, openVerifyModal } = useAuth();
-  const [activeTab, setActiveTab] = useState<
-    'anomalies' | 'forecast' | 'whatif' | 'recommendations' | 'recurring' | 'cashflow' | 'behavior' | 'coach' | 'testbench'
-  >('anomalies');
+  const { currency, openExplainModal } = useAuth();
+  const [activeTab, setActiveTab] = useState<InsightsTab>('anomalies');
+  const [anomalyFilter, setAnomalyFilter] = useState<AnomalyFilter>('ALL');
 
-  const [insights, setInsights] = useState<AIInsight[]>([]);
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
+  const [refundAdjustedCount, setRefundAdjustedCount] = useState<number>(0);
   const [forecastHorizon, setForecastHorizon] = useState<'7D' | '30D' | '90D'>('30D');
   const [forecast, setForecast] = useState<MultiHorizonSpendingForecast | null>(null);
-  const [cashFlow, setCashFlow] = useState<any>(null);
-  const [modelMetrics, setModelMetrics] = useState<any>(null);
-  const [recurringTelemetry, setRecurringTelemetry] = useState<RecurringTelemetry | null>(null);
+  const [cashFlow, setCashFlow] = useState<AuthoritativeCashFlowResult | null>(null);
+  const [modelMetrics, setModelMetrics] = useState<HonestEvaluationReport | null>(null);
   const [budgetRecs, setBudgetRecs] = useState<BudgetRecommendation[]>([]);
   const [goalRecs, setGoalRecs] = useState<GoalRecommendation[]>([]);
-  const [testBench, setTestBench] = useState<{ tests: AiTestCaseItem[]; summary: any } | null>(null);
-  const [isRunningTestBench, setIsRunningTestBench] = useState<boolean>(false);
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [isForecastLoading, setIsForecastLoading] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ tone: 'positive' | 'negative'; text: string } | null>(null);
+  const [busyAnomalyId, setBusyAnomalyId] = useState<string | null>(null);
+  const [categoryDrafts, setCategoryDrafts] = useState<Record<string, TransactionCategory>>({});
 
-  const [simName, setSimName] = useState<string>('New MacBook Pro / Equipment');
-  const [simAmount, setSimAmount] = useState<number>(24000);
-  const [simCategory, setSimCategory] = useState<string>('Shopping');
+  // What-If Simulator State
+  const [simName, setSimName] = useState<string>('Equipment or Planned Outlay');
+  const [simAmount, setSimAmount] = useState<string>('15000');
+  const [simCategory, setSimCategory] = useState<TransactionCategory>('Shopping');
   const [simRecurring, setSimRecurring] = useState<boolean>(false);
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
+  const [simError, setSimError] = useState<string | null>(null);
   const [simulationResult, setSimulationResult] = useState<WhatIfSimulationResult | null>(null);
 
-  const loadInsightsData = async () => {
+  const loadInsightsData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [insRes, anomRes, fcastRes, cfRes, mmRes, recRes, bRecRes, gRecRes] = await Promise.all([
-        api.getInsights(),
+      setLoadError(null);
+      const [anomRes, fcastRes, cfRes, mmRes, bRecRes, gRecRes] = await Promise.all([
         api.getAnomalies(),
         api.getForecast(forecastHorizon),
-        api.getCashFlowForecast().catch(() => null),
-        api.getModelMetrics().catch(() => null),
-        api.getRecurring().catch(() => null),
+        api.getCashFlowForecast(),
+        api.getModelMetrics(),
         api.getBudgetRecommendations().catch(() => ({ recommendations: [] })),
         api.getGoalRecommendations().catch(() => ({ recommendations: [] })),
       ]);
-      setInsights(insRes.insights);
-      setAnomalies(anomRes.anomalies);
+
+      setAnomalies(anomRes.anomalies || []);
+      setRefundAdjustedCount(anomRes.refundAdjustedCount || 0);
       setForecast(fcastRes);
-      if (cfRes) setCashFlow(cfRes);
-      if (mmRes) setModelMetrics(mmRes);
-      if (recRes) setRecurringTelemetry(recRes);
-      if (bRecRes) setBudgetRecs(bRecRes.recommendations);
-      if (gRecRes) setGoalRecs(gRecRes.recommendations);
-    } catch (err) {
-      console.error(err);
+      setCashFlow(cfRes);
+      setModelMetrics(mmRes);
+      setBudgetRecs(bRecRes.recommendations || []);
+      setGoalRecs(gRecRes.recommendations || []);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load financial intelligence data.');
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [forecastHorizon]);
 
   useEffect(() => {
     loadInsightsData();
-  }, [currency]);
+  }, [currency, loadInsightsData]);
 
-  useEffect(() => {
-    api.getForecast(forecastHorizon).then((res) => setForecast(res)).catch(console.error);
-  }, [forecastHorizon]);
-
-  const handleAnomalyAction = async (anomalyId: string, status: string) => {
+  const handleHorizonChange = async (horizon: '7D' | '30D' | '90D') => {
+    setForecastHorizon(horizon);
     try {
-      await api.updateAnomalyAction(anomalyId, status);
-      setAnomalies((prev) =>
-        prev.map((a) => (a.id === anomalyId ? { ...a, status: status as any } : a))
-      );
-      setActionSuccess(`Anomaly status updated to ${status}. Feedback loop registered.`);
-      setTimeout(() => setActionSuccess(null), 3500);
-    } catch (err) {
-      console.error(err);
+      setIsForecastLoading(true);
+      const res = await api.getForecast(horizon);
+      setForecast(res);
+    } catch (err: unknown) {
+      setActionNotice({
+        tone: 'negative',
+        text: err instanceof Error ? err.message : 'Could not update forecast horizon.',
+      });
+    } finally {
+      setIsForecastLoading(false);
+    }
+  };
+
+  const handleAnomalyAction = async (
+    anomaly: Anomaly,
+    status: 'CONFIRMED_NORMAL' | 'DISMISSED' | 'CONFIRMED_SUSPICIOUS' | 'CORRECTED_CATEGORY',
+    correctedCategory?: TransactionCategory
+  ) => {
+    try {
+      setBusyAnomalyId(anomaly.id);
+      setActionNotice(null);
+      const res = await api.updateAnomalyAction(anomaly.id, status, {
+        correctedCategory,
+      });
+
+      const [refreshedAnomalies, refreshedMetrics] = await Promise.all([
+        api.getAnomalies(),
+        api.getModelMetrics(),
+      ]);
+      setAnomalies(refreshedAnomalies.anomalies || []);
+      setRefundAdjustedCount(refreshedAnomalies.refundAdjustedCount || 0);
+      setModelMetrics(refreshedMetrics);
+      setActionNotice({ tone: 'positive', text: res.message });
+    } catch (err: unknown) {
+      setActionNotice({
+        tone: 'negative',
+        text: err instanceof Error ? err.message : 'Failed to save anomaly decision.',
+      });
+    } finally {
+      setBusyAnomalyId(null);
     }
   };
 
   const handleRunSimulation = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    const parsedAmount = Number(simAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setSimError('Enter a positive amount to simulate.');
+      return;
+    }
     try {
       setIsSimulating(true);
+      setSimError(null);
       const res = await api.simulateWhatIf({
-        scenarioName: simName,
-        amount: simAmount,
+        scenarioName: simName.trim() || `Spend on ${simCategory}`,
+        amount: parsedAmount,
         category: simCategory,
         isRecurring: simRecurring,
       });
       setSimulationResult(res);
-    } catch (err) {
-      console.error('Simulation error', err);
+    } catch (err: unknown) {
+      setSimError(err instanceof Error ? err.message : 'Simulation could not be completed.');
     } finally {
       setIsSimulating(false);
     }
   };
 
-  const handleRunTestBench = async () => {
-    try {
-      setIsRunningTestBench(true);
-      const res = await api.getAiTestSuite();
-      setTestBench(res);
-      setActionSuccess(`All ${res.summary.total} AI Test Bench cases evaluated. ${res.summary.passed} Passed.`);
-      setTimeout(() => setActionSuccess(null), 4000);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsRunningTestBench(false);
+  const displayCurrency = forecast?.currency || cashFlow?.currency || currency;
+  const pendingCount = anomalies.filter((a) => a.status === 'PENDING_REVIEW').length;
+  const filteredAnomalies = anomalies.filter((a) => {
+    if (anomalyFilter === 'ALL') return true;
+    if (anomalyFilter === 'PENDING_REVIEW') return a.status === 'PENDING_REVIEW';
+    if (anomalyFilter === 'RESOLVED') {
+      return a.status === 'CONFIRMED_NORMAL' || a.status === 'DISMISSED';
     }
-  };
+    return a.status === 'REPORTED';
+  });
 
   if (isLoading) {
     return (
-      <div className="space-y-6 pb-12 animate-in fade-in duration-200">
+      <div className="space-y-6 pb-12">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="h-6 w-72 rounded bg-slate-200 animate-pulse" />
-            <div className="h-3.5 w-96 rounded bg-slate-100 animate-pulse" />
+          <div className="space-y-2">
+            <div className="h-6 w-64 rounded bg-[var(--cl-surface-2)] animate-pulse" />
+            <div className="h-4 w-96 max-w-full rounded bg-[var(--cl-surface-2)] animate-pulse" />
           </div>
-          <div className="h-9 w-24 rounded-xl bg-slate-200 animate-pulse" />
+          <div className="h-9 w-28 rounded-[var(--cl-radius-md)] bg-[var(--cl-surface-2)] animate-pulse" />
         </div>
         <MetricCardsGridSkeleton count={4} />
-        <ChartCardSkeleton height="h-64" />
+        <ChartCardSkeleton height="h-72" />
       </div>
     );
   }
 
+  if (loadError) {
+    return (
+      <ErrorState
+        title="Unable to load financial intelligence"
+        description={loadError}
+        onRetry={loadInsightsData}
+      />
+    );
+  }
+
   return (
-    <div className="space-y-6 pb-12 animate-in fade-in duration-200">
+    <div className="space-y-6 pb-12" data-testid="insights-view">
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              AI Financial Intelligence & Explainable ML
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-[var(--cl-text)] tracking-tight">
+              Forecasting & Anomaly Intelligence
             </h1>
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-              GROUNDED XAI ENGINE
-            </span>
+            <StatusBadge tone="ai">BACKTESTED · LOO ROBUST</StatusBadge>
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Statistical anomaly detection (Z-score/MAD), multi-horizon forecasting, what-if simulations, and transparent SHAP attributions
+          <p className="text-xs text-[var(--cl-text-secondary)] mt-1">
+            Chronological spending forecasts, leave-one-out anomaly detection, cash-flow shortage diagnostics, and measured model metrics.
           </p>
         </div>
 
-        <button
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={loadInsightsData}
-          className="p-2 rounded-xl bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-900 border border-slate-200 shadow-xs transition-colors self-start"
-          title="Recalculate Model Predictions"
+          leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+          className="self-start sm:self-auto"
         >
-          <RefreshCw className="w-4 h-4" />
-        </button>
+          Recalculate
+        </Button>
       </div>
 
-      {actionSuccess && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2 animate-in fade-in">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-          <span>{actionSuccess}</span>
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricStatCard
+          label="Pending Anomalies"
+          formattedValue={String(pendingCount)}
+          accent={pendingCount > 0 ? 'warning' : 'primary'}
+          icon={<AlertTriangle className="w-4 h-4" />}
+          helperText={
+            refundAdjustedCount > 0
+              ? `${anomalies.length} total · ${refundAdjustedCount} refund-adjusted`
+              : `${anomalies.length} total flagged in ledger`
+          }
+        />
+
+        <MetricStatCard
+          label={`${forecastHorizon} Forecast Outflow`}
+          amount={forecast && !forecast.insufficientData ? forecast.expectedSpending : undefined}
+          formattedValue={
+            !forecast || forecast.insufficientData ? 'Insufficient data' : undefined
+          }
+          currency={displayCurrency}
+          accent="ai"
+          icon={<TrendingUp className="w-4 h-4" />}
+          helperText={
+            forecast?.backtest?.status === 'MEASURED' && forecast.backtest.mae !== null
+              ? `Holdout MAE: ${formatCurrency(forecast.backtest.mae, displayCurrency)}/day`
+              : forecast?.backtest
+                ? `${forecast.backtest.activeSpendDays} active spend days recorded`
+                : 'Awaiting transaction history'
+          }
+        />
+
+        <MetricStatCard
+          label="30D Projected Balance"
+          amount={cashFlow ? cashFlow.projectedEndOfHorizonBalance : 0}
+          currency={displayCurrency}
+          accent={cashFlow?.shortage.detected ? 'expense' : 'primary'}
+          icon={
+            cashFlow?.shortage.detected ? (
+              <TrendingDown className="w-4 h-4" />
+            ) : (
+              <Calendar className="w-4 h-4" />
+            )
+          }
+          deltaText={cashFlow?.shortage.detected ? 'Shortage Projected' : 'Liquid'}
+          deltaTone={cashFlow?.shortage.detected ? 'negative' : 'positive'}
+          helperText={`Liquid now: ${formatCurrency(cashFlow?.currentLiquidBalance ?? 0, displayCurrency)}`}
+        />
+
+        <MetricStatCard
+          label="Measured Precision"
+          formattedValue={
+            modelMetrics?.anomalyDetection.measuredPrecision !== null &&
+            modelMetrics?.anomalyDetection.measuredPrecision !== undefined
+              ? `${modelMetrics.anomalyDetection.measuredPrecision}%`
+              : 'Not measured'
+          }
+          accent="neutral"
+          icon={<Activity className="w-4 h-4" />}
+          helperText={
+            modelMetrics && modelMetrics.anomalyDetection.reviewedCount > 0
+              ? `From ${modelMetrics.anomalyDetection.reviewedCount} persisted user ${modelMetrics.anomalyDetection.reviewedCount === 1 ? 'label' : 'labels'}`
+              : 'Review anomalies to measure'
+          }
+        />
+      </div>
+
+      {/* Feedback Banner */}
+      {actionNotice && (
+        <div
+          role="status"
+          data-testid="insights-action-notice"
+          className={`px-4 py-3 rounded-[var(--cl-radius-md)] border text-xs flex items-center justify-between gap-3 ${
+            actionNotice.tone === 'positive'
+              ? 'bg-[var(--cl-primary-subtle)] border-[var(--cl-primary-border)] text-[var(--cl-primary)]'
+              : 'bg-[var(--cl-expense-subtle)] border-[var(--cl-expense-border)] text-[var(--cl-expense)]'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {actionNotice.tone === 'positive' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span className="font-medium">{actionNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-white border border-slate-200 shadow-xs">
-        {[
-          { id: 'anomalies', label: 'Unusual Outliers', count: anomalies.length },
-          { id: 'forecast', label: 'Multi-Horizon Forecast', badge: '7D / 30D / 90D' },
-          { id: 'whatif', label: 'What-If Simulator', badge: 'Interactive' },
-          { id: 'recommendations', label: 'Budget & Goal Recs', count: budgetRecs.length + goalRecs.length },
-          { id: 'recurring', label: 'Recurring Subscriptions', count: recurringTelemetry?.subscriptions?.length },
-          { id: 'cashflow', label: 'Cash Flow Timeline', badge: 'August 2026' },
-          { id: 'behavior', label: 'Behavioral Cadence' },
-          { id: 'coach', label: 'AI Financial Coach' },
-          { id: 'testbench', label: 'AI Validation Test Bench', badge: '11 Tests' },
-        ].map((tab) => {
+      {/* Navigation Tabs */}
+      <div
+        role="tablist"
+        aria-label="Financial Intelligence Sections"
+        className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-[var(--cl-radius-lg)] bg-[var(--cl-surface)] border border-[var(--cl-border)]"
+      >
+        {(
+          [
+            { id: 'anomalies', label: 'Anomalies', count: anomalies.length },
+            { id: 'forecast', label: 'Spending Forecast', badge: forecastHorizon },
+            {
+              id: 'cashflow',
+              label: 'Cash Flow & Shortages',
+              alert: Boolean(cashFlow?.shortage.detected),
+            },
+            { id: 'whatif', label: 'What-If Simulator' },
+            {
+              id: 'evaluation',
+              label: 'Evaluation & Advice',
+              count: budgetRecs.length + goalRecs.length,
+            },
+          ] as Array<{
+            id: InsightsTab;
+            label: string;
+            count?: number;
+            badge?: string;
+            alert?: boolean;
+          }>
+        ).map((tab) => {
           const isActive = activeTab === tab.id;
           return (
             <button
               key={tab.id}
-              onClick={() => {
-                setActiveTab(tab.id as any);
-                if (tab.id === 'whatif' && !simulationResult) {
-                  handleRunSimulation();
-                }
-                if (tab.id === 'testbench' && !testBench) {
-                  handleRunTestBench();
-                }
-              }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 ${
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`insights-tab-${tab.id}`}
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3.5 py-2 rounded-[var(--cl-radius-md)] text-xs font-semibold transition-colors cursor-pointer flex items-center gap-2 ${
                 isActive
-                  ? 'bg-emerald-700 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  ? 'bg-[var(--cl-primary)] text-[var(--cl-primary-fg)]'
+                  : 'text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)]'
               }`}
             >
               <span>{tab.label}</span>
               {tab.count !== undefined && (
                 <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                    isActive ? 'bg-emerald-800 text-white' : 'bg-slate-100 text-slate-700'
+                  className={`px-1.5 py-0.5 rounded-[var(--cl-radius-sm)] text-[10px] font-mono ${
+                    isActive
+                      ? 'bg-black/20 text-[var(--cl-primary-fg)]'
+                      : 'bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)]'
                   }`}
                 >
                   {tab.count}
@@ -255,914 +432,1109 @@ export const InsightsView: React.FC = () => {
               )}
               {tab.badge && (
                 <span
-                  className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
-                    isActive ? 'bg-emerald-900 text-emerald-100' : 'bg-slate-100 text-slate-600'
+                  className={`px-1.5 py-0.5 rounded-[var(--cl-radius-sm)] text-[10px] font-mono ${
+                    isActive
+                      ? 'bg-black/20 text-[var(--cl-primary-fg)]'
+                      : 'bg-[var(--cl-ai-subtle)] text-[var(--cl-ai)]'
                   }`}
                 >
                   {tab.badge}
                 </span>
+              )}
+              {tab.alert && (
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isActive ? 'bg-[var(--cl-primary-fg)]' : 'bg-[var(--cl-expense)]'
+                  }`}
+                  aria-label="Shortage alert"
+                />
               )}
             </button>
           );
         })}
       </div>
 
+      {/* TAB 1: ANOMALIES */}
       {activeTab === 'anomalies' && (
-        <div className="space-y-4 animate-in fade-in duration-200">
-          <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100 flex items-start gap-3">
-            <BrainCircuit className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div>
-              <h3 className="text-xs font-bold text-emerald-950 uppercase tracking-wider">
-                Statistical Anomaly Detection Pipeline
-              </h3>
-              <p className="text-xs text-emerald-800 mt-1 leading-relaxed">
-                Transactions are evaluated against your 90-day moving window using Z-Score and Median Absolute Deviation (MAD). Outliers with deviation &gt; 2.5σ or 3.0× category median are flagged for verification.
-              </p>
-            </div>
-          </div>
+        <div className="space-y-4">
+          <FinancialCard padding="sm" className="bg-[var(--cl-bg-elevated)]">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-[var(--cl-radius-md)] bg-[var(--cl-ai-subtle)] border border-[var(--cl-ai-border)] flex items-center justify-center shrink-0 text-[var(--cl-ai)]">
+                  <BrainCircuit className="w-4 h-4" />
+                </div>
+                <div className="space-y-0.5">
+                  <h2 className="text-xs font-semibold text-[var(--cl-text)] uppercase tracking-wider">
+                    Leave-One-Out Robust Outlier Detection (Median + MAD)
+                  </h2>
+                  <p className="text-xs text-[var(--cl-text-secondary)] leading-relaxed">
+                    Each expense is compared against peer transactions excluding itself so extreme charges cannot mask themselves. Reversed entries are excluded and matched refunds within 14 days are netted before scoring.
+                  </p>
+                </div>
+              </div>
 
-          <div className="space-y-3">
-            {anomalies.map((anom) => (
-              <div
-                key={anom.id}
-                className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4 hover:border-slate-300 transition-all"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="p-2.5 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 shrink-0">
-                      <AlertTriangle className="w-5 h-5" />
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {(
+                  [
+                    { id: 'ALL', label: `All (${anomalies.length})` },
+                    { id: 'PENDING_REVIEW', label: `Pending (${pendingCount})` },
+                    {
+                      id: 'RESOLVED',
+                      label: `Resolved (${anomalies.filter((a) => a.status === 'CONFIRMED_NORMAL' || a.status === 'DISMISSED').length})`,
+                    },
+                    {
+                      id: 'REPORTED',
+                      label: `Reported (${anomalies.filter((a) => a.status === 'REPORTED').length})`,
+                    },
+                  ] as Array<{ id: AnomalyFilter; label: string }>
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setAnomalyFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-[var(--cl-radius-sm)] text-[11px] font-medium border transition-colors cursor-pointer ${
+                      anomalyFilter === f.id
+                        ? 'bg-[var(--cl-surface-2)] border-[var(--cl-primary)] text-[var(--cl-text)]'
+                        : 'bg-transparent border-[var(--cl-border)] text-[var(--cl-text-muted)] hover:text-[var(--cl-text)]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </FinancialCard>
+
+          {filteredAnomalies.length === 0 ? (
+            <FinancialCard>
+              <EmptyState
+                icon={<CheckCircle2 className="w-6 h-6 text-[var(--cl-primary)]" />}
+                title={
+                  anomalies.length === 0
+                    ? 'No spending anomalies detected'
+                    : 'No anomalies match this review filter'
+                }
+                description={
+                  anomalies.length === 0
+                    ? 'All recorded expenses fall within your leave-one-out category and ledger baselines.'
+                    : 'Switch filter tabs to view pending, resolved, or reported records.'
+                }
+                actionLabel={anomalyFilter !== 'ALL' ? 'Show all anomalies' : undefined}
+                onAction={anomalyFilter !== 'ALL' ? () => setAnomalyFilter('ALL') : undefined}
+              />
+            </FinancialCard>
+          ) : (
+            <div className="space-y-3">
+              {filteredAnomalies.map((anom) => {
+                const isBusy = busyAnomalyId === anom.id;
+                const draftCat = categoryDrafts[anom.id] || anom.category;
+                const statusTone =
+                  anom.status === 'REPORTED'
+                    ? 'negative'
+                    : anom.status === 'CONFIRMED_NORMAL' || anom.status === 'DISMISSED'
+                      ? 'positive'
+                      : 'warning';
+                const statusLabel =
+                  anom.status === 'PENDING_REVIEW'
+                    ? 'Pending Review'
+                    : anom.status === 'CONFIRMED_NORMAL'
+                      ? 'Confirmed Normal'
+                      : anom.status === 'DISMISSED'
+                        ? 'Dismissed'
+                        : 'Reported Suspicious';
+
+                return (
+                  <FinancialCard
+                    key={anom.id}
+                    data-testid={`anomaly-card-${anom.transactionId}`}
+                    className="space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-[var(--cl-radius-md)] bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-[var(--cl-expense)] flex items-center justify-center shrink-0">
+                          <AlertTriangle className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold text-[var(--cl-text)] truncate">
+                              {anom.transactionDescription}
+                            </h3>
+                            <StatusBadge tone="negative">
+                              {anom.deviationMultiplier}x Baseline
+                            </StatusBadge>
+                            <StatusBadge tone={statusTone}>{statusLabel}</StatusBadge>
+                          </div>
+                          <p className="text-xs text-[var(--cl-text-muted)]">
+                            {formatDate(anom.transactionDate)} · Category:{' '}
+                            <span className="text-[var(--cl-text-secondary)] font-medium">
+                              {anom.category}
+                            </span>
+                            {anom.peerCount !== undefined && (
+                              <> · Compared against {anom.peerCount} peer expenses</>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="text-left sm:text-right shrink-0">
+                        <div className="text-lg font-bold text-[var(--cl-text)]">
+                          <CurrencyValue amount={anom.transactionAmount} currency={displayCurrency} />
+                        </div>
+                        <p className="text-[11px] font-mono text-[var(--cl-text-muted)]">
+                          LOO Median:{' '}
+                          {formatCurrency(
+                            anom.looMedian ?? anom.categoryHistoricalAverage,
+                            displayCurrency
+                          )}{' '}
+                          · Z: {anom.zScore}σ
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-bold text-slate-900">{anom.transactionDescription}</h4>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                          {anom.deviationMultiplier}× Baseline
+
+                    {/* Transparent Measured Signals */}
+                    <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[var(--cl-text-secondary)]">
+                          Measured Signal Breakdown
+                        </span>
+                        <span className="text-[11px] font-mono text-[var(--cl-text-muted)]">
+                          {anom.scope === 'GLOBAL_EXTREME_VALUE'
+                            ? 'Global Sparse-Category Baseline'
+                            : 'Category LOO Baseline'}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {formatDate(anom.transactionDate)} • Category: <strong className="text-slate-700">{anom.category}</strong>
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        {anom.shapAttributions.map((sig, idx) => (
+                          <div
+                            key={idx}
+                            className="p-2.5 rounded-[var(--cl-radius-sm)] bg-[var(--cl-surface)] border border-[var(--cl-border)]"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="font-medium text-[var(--cl-text)] truncate">
+                                {sig.feature}
+                              </span>
+                              <span className="font-mono font-semibold text-[var(--cl-ai)] shrink-0">
+                                {Math.round(sig.weight * 100)}%
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[var(--cl-text-muted)] mt-1">
+                              {sig.impact}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Actions Row */}
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-[var(--cl-border)]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openExplainModal({
+                            title: `Outlier Breakdown: ${anom.transactionDescription}`,
+                            explanation:
+                              anom.flaggedReasons[0] ||
+                              `This charge deviated significantly from your leave-one-out ${anom.category} baseline.`,
+                            signals: anom.flaggedReasons,
+                            action:
+                              'Confirm expected outlays, dismiss false positives, reclassify miscategorized charges, or report suspicious activity. Your decision is saved in your database.',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--cl-ai)] hover:underline self-start cursor-pointer"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                        <span>Explain statistical reasoning</span>
+                      </button>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <label htmlFor={`cat-${anom.id}`} className="sr-only">
+                            Correct category for {anom.transactionDescription}
+                          </label>
+                          <select
+                            id={`cat-${anom.id}`}
+                            aria-label={`Correct category for ${anom.transactionDescription}`}
+                            value={draftCat}
+                            onChange={(e) =>
+                              setCategoryDrafts((prev) => ({
+                                ...prev,
+                                [anom.id]: e.target.value as TransactionCategory,
+                              }))
+                            }
+                            className="h-8 px-2 text-xs rounded-[var(--cl-radius-sm)] bg-[var(--cl-bg-elevated)] text-[var(--cl-text)] border border-[var(--cl-border-strong)]"
+                          >
+                            {ALL_CATEGORIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={isBusy || draftCat === anom.category}
+                            isLoading={isBusy}
+                            onClick={() =>
+                              handleAnomalyAction(anom, 'CORRECTED_CATEGORY', draftCat)
+                            }
+                          >
+                            Correct Category
+                          </Button>
+                        </div>
+
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => handleAnomalyAction(anom, 'CONFIRMED_NORMAL')}
+                        >
+                          Confirm Expected
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => handleAnomalyAction(anom, 'DISMISSED')}
+                        >
+                          Dismiss
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => handleAnomalyAction(anom, 'CONFIRMED_SUSPICIOUS')}
+                        >
+                          Report Suspicious
+                        </Button>
+                      </div>
+                    </div>
+                  </FinancialCard>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: SPENDING FORECAST */}
+      {activeTab === 'forecast' && (
+        <div className="space-y-6">
+          <FinancialCard padding="sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-[var(--cl-ai)]" />
+                <span className="text-xs font-semibold text-[var(--cl-text)]">
+                  Forecast Horizon
+                </span>
+              </div>
+              <div className="flex items-center gap-1 p-1 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                {(['7D', '30D', '90D'] as const).map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    data-testid={`forecast-horizon-${h}`}
+                    onClick={() => handleHorizonChange(h)}
+                    className={`px-3 py-1 rounded-[var(--cl-radius-sm)] text-xs font-mono font-semibold transition-colors cursor-pointer ${
+                      forecastHorizon === h
+                        ? 'bg-[var(--cl-surface)] text-[var(--cl-primary)] border border-[var(--cl-border-strong)]'
+                        : 'text-[var(--cl-text-muted)] hover:text-[var(--cl-text)]'
+                    }`}
+                  >
+                    {h === '7D' ? '7 Days' : h === '30D' ? '30 Days' : '90 Days'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </FinancialCard>
+
+          {forecast?.insufficientData ? (
+            <FinancialCard data-testid="forecast-insufficient-data">
+              <EmptyState
+                icon={<TrendingUp className="w-6 h-6 text-[var(--cl-ai)]" />}
+                title="Insufficient transaction history for validated forecasting"
+                description={
+                  forecast.insufficientDataReason ||
+                  'Record expenses on at least 6 distinct days across a 14-day span to run chronological 70/30 holdout validation and generate spending projections.'
+                }
+              />
+            </FinancialCard>
+          ) : forecast ? (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <MetricStatCard
+                  label={`Projected ${forecastHorizon} Outflow`}
+                  amount={forecast.expectedSpending}
+                  currency={displayCurrency}
+                  accent="ai"
+                  helperText={`Empirical P10–P90 30D range: ${formatCurrency(forecast.forecast30DaysRange.min, displayCurrency)} – ${formatCurrency(forecast.forecast30DaysRange.max, displayCurrency)}`}
+                />
+                <MetricStatCard
+                  label="Observed 30D Spend Rate"
+                  amount={forecast.historicalMonthlyAverage}
+                  currency={displayCurrency}
+                  accent="neutral"
+                  helperText={
+                    forecast.backtest
+                      ? `${forecast.backtest.activeSpendDays} active days · ${forecast.backtest.missingZeroDays} zero-spend days`
+                      : undefined
+                  }
+                />
+                <MetricStatCard
+                  label="Budget Pace Check"
+                  formattedValue={
+                    forecast.budgetRisk.riskLevel === 'UNAVAILABLE'
+                      ? 'No budget set'
+                      : forecast.budgetRisk.riskLevel
+                  }
+                  accent={
+                    forecast.budgetRisk.riskLevel === 'HIGH'
+                      ? 'expense'
+                      : forecast.budgetRisk.riskLevel === 'MEDIUM'
+                        ? 'warning'
+                        : 'primary'
+                  }
+                  helperText={forecast.budgetRisk.message}
+                />
+              </div>
+
+              <ChartContainer
+                title={`Projected Daily Spending (${forecastHorizon})`}
+                subtitle="Expected daily outflow bounded by empirical out-of-sample P10 and P90 forecast residuals"
+                isLoading={isForecastLoading}
+                isEmpty={!forecast.dailyPoints || forecast.dailyPoints.length === 0}
+                controls={
+                  <StatusBadge tone="ai">
+                    {forecast.backtest?.selectedModel === 'EWMA_DOW_SEASONAL'
+                      ? 'EWMA + Day-of-Week Seasonal'
+                      : 'Trailing-14D Moving Mean'}
+                  </StatusBadge>
+                }
+              >
+                <div className="h-72 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={forecast.dailyPoints}
+                      margin={{ top: 10, right: 12, left: 4, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="clForecastFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="var(--cl-ai)" stopOpacity={0.28} />
+                          <stop offset="95%" stopColor="var(--cl-ai)" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke="var(--cl-border)"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="date"
+                        stroke="var(--cl-text-muted)"
+                        fontSize={11}
+                        tickLine={false}
+                        tickFormatter={(d: string) => d.slice(5)}
+                      />
+                      <YAxis
+                        stroke="var(--cl-text-muted)"
+                        fontSize={11}
+                        tickLine={false}
+                        width={64}
+                        tickFormatter={(v: number) => formatCompactAxis(v, displayCurrency)}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: 'var(--cl-surface)',
+                          borderColor: 'var(--cl-border-strong)',
+                          borderRadius: '10px',
+                          fontSize: '12px',
+                          color: 'var(--cl-text)',
+                        }}
+                        formatter={(val: unknown) => [
+                          formatCurrency(Number(val), displayCurrency),
+                          '',
+                        ]}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="upperBound"
+                        stroke="var(--cl-ai)"
+                        strokeOpacity={0.5}
+                        strokeDasharray="4 4"
+                        fill="transparent"
+                        isAnimationActive={false}
+                        name="P90 Upper Bound"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="expectedSpending"
+                        stroke="var(--cl-ai)"
+                        strokeWidth={2}
+                        fill="url(#clForecastFill)"
+                        isAnimationActive={false}
+                        name="Expected Daily Outflow"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="lowerBound"
+                        stroke="var(--cl-text-muted)"
+                        strokeDasharray="3 3"
+                        fill="transparent"
+                        isAnimationActive={false}
+                        name="P10 Lower Bound"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </ChartContainer>
+
+              {/* Chronological Backtest Verification Panel */}
+              {forecast.backtest && (
+                <FinancialCard
+                  title="Chronological 70/30 Holdout Backtest"
+                  subtitle="Out-of-sample accuracy measured strictly on future test dates unseen during model training"
+                  action={
+                    <StatusBadge
+                      tone={forecast.backtest.status === 'MEASURED' ? 'positive' : 'neutral'}
+                    >
+                      {forecast.backtest.status === 'MEASURED'
+                        ? 'CHRONOLOGICAL HOLDOUT VERIFIED'
+                        : 'INSUFFICIENT HOLDOUT'}
+                    </StatusBadge>
+                  }
+                  data-testid="forecast-backtest-panel"
+                >
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                      <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                        Selected Model
+                      </span>
+                      <p className="text-xs font-mono font-semibold text-[var(--cl-text)] mt-1">
+                        {forecast.backtest.algorithmLabel}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                      <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                        Holdout MAE / RMSE
+                      </span>
+                      <p className="text-xs font-mono font-semibold text-[var(--cl-primary)] mt-1">
+                        {forecast.backtest.mae !== null
+                          ? `${formatCurrency(forecast.backtest.mae, displayCurrency)} / ${formatCurrency(forecast.backtest.rmse ?? 0, displayCurrency)}`
+                          : 'Not available'}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                      <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                        Naive Baseline MAE
+                      </span>
+                      <p className="text-xs font-mono font-semibold text-[var(--cl-text)] mt-1">
+                        {forecast.backtest.naiveBaselineMae !== null
+                          ? formatCurrency(forecast.backtest.naiveBaselineMae, displayCurrency)
+                          : 'Not available'}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                      <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                        Skill vs. Naive / sMAPE
+                      </span>
+                      <p className="text-xs font-mono font-semibold text-[var(--cl-ai)] mt-1">
+                        {forecast.backtest.skillScoreVsNaive !== null
+                          ? `${forecast.backtest.skillScoreVsNaive >= 0 ? '+' : ''}${forecast.backtest.skillScoreVsNaive}%`
+                          : '—'}{' '}
+                        ·{' '}
+                        {forecast.backtest.smape !== null ? `${forecast.backtest.smape}%` : '—'}
                       </p>
                     </div>
                   </div>
+                  <p className="text-xs text-[var(--cl-text-muted)] mt-3 font-mono">
+                    Train: {forecast.backtest.trainStartDate || '—'} →{' '}
+                    {forecast.backtest.trainEndDate || '—'} ({forecast.backtest.trainDays}d) ·
+                    Test: {forecast.backtest.testStartDate || '—'} →{' '}
+                    {forecast.backtest.testEndDate || '—'} ({forecast.backtest.testDays}d)
+                  </p>
+                </FinancialCard>
+              )}
+            </>
+          ) : null}
+        </div>
+      )}
 
-                  <div className="text-left sm:text-right">
-                    <span className="text-lg font-bold text-slate-900 font-mono">
-                      {formatCurrency(anom.transactionAmount, currency)}
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-mono block">
-                      Normal Avg: {formatCurrency(anom.categoryHistoricalAverage, currency)}
-                    </span>
+      {/* TAB 3: CASH FLOW & SHORTAGES */}
+      {activeTab === 'cashflow' && cashFlow && (
+        <div className="space-y-6">
+          {/* Shortage Alert Banner */}
+          {cashFlow.shortage.detected && (
+            <div
+              role="alert"
+              data-testid="cashflow-shortage-banner"
+              className="p-5 rounded-[var(--cl-radius-lg)] bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] space-y-3"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-[var(--cl-expense)] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-bold text-[var(--cl-text)]">
+                        Projected Cash Shortage Detected
+                      </h2>
+                      <StatusBadge tone="negative">
+                        First Dip: {cashFlow.shortage.firstShortageDate}
+                      </StatusBadge>
+                    </div>
+                    <p className="text-xs text-[var(--cl-text-secondary)] mt-1 leading-relaxed">
+                      {cashFlow.shortage.explanation}
+                    </p>
                   </div>
                 </div>
+                <div className="text-left sm:text-right shrink-0">
+                  <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                    Peak Shortfall
+                  </span>
+                  <span className="text-lg font-mono font-bold text-[var(--cl-expense)]">
+                    -{formatCurrency(cashFlow.shortage.shortfallAmount, displayCurrency)}
+                  </span>
+                </div>
+              </div>
 
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                    <span className="flex items-center gap-1.5 text-emerald-800">
-                      <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-                      Statistical Signals & Feature Attribution (SHAP)
-                    </span>
-                    <span className="font-mono text-slate-500">Z-Score: {anom.zScore}σ</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {anom.shapAttributions.map((shap, idx) => (
-                      <div key={idx} className="p-2.5 rounded-xl bg-white border border-slate-200 text-[11px]">
-                        <div className="flex justify-between text-slate-600">
-                          <span className="truncate">{shap.feature}</span>
-                          <span className="font-mono text-emerald-700 font-semibold">{Math.round(shap.weight * 100)}%</span>
+              {cashFlow.shortage.drivers.length > 0 && (
+                <div className="pt-2 border-t border-[var(--cl-expense-border)]">
+                  <p className="text-[11px] font-semibold text-[var(--cl-text-secondary)] mb-2">
+                    Primary Outflow Drivers Before Lowest Balance:
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {cashFlow.shortage.drivers.map((d, i) => (
+                      <div
+                        key={i}
+                        className="px-3 py-2 rounded-[var(--cl-radius-sm)] bg-[var(--cl-surface)] border border-[var(--cl-border)] flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-[var(--cl-text)] truncate">{d.title}</p>
+                          <p className="text-[11px] text-[var(--cl-text-muted)] font-mono">
+                            {d.date} · {d.category}
+                          </p>
                         </div>
-                        <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">{shap.impact}</p>
+                        <span className="font-mono font-semibold text-[var(--cl-expense)] shrink-0">
+                          -{formatCurrency(d.amount, displayCurrency)}
+                        </span>
                       </div>
                     ))}
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
-                  <button
-                    onClick={() =>
-                      openExplainModal({
-                        title: `Explainability Breakdown: ${anom.transactionDescription}`,
-                        explanation: `This expense was flagged because its amount of ${formatCurrency(
-                          anom.transactionAmount,
-                          currency
-                        )} is ${anom.deviationMultiplier}× higher than your 90-day moving average of ${formatCurrency(
-                          anom.categoryHistoricalAverage,
-                          currency
-                        )} in the ${anom.category} category.`,
-                        signals: anom.flaggedReasons,
-                        action: 'If this was an expected major purchase (e.g. equipment or travel), confirm it to adjust the model threshold.',
-                      })
-                    }
-                    className="text-emerald-700 hover:text-emerald-800 flex items-center gap-1 font-medium"
-                  >
-                    <HelpCircle className="w-3.5 h-3.5" />
-                    <span>Why am I seeing this? (XAI)</span>
-                  </button>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleAnomalyAction(anom.id, 'CONFIRMED_NORMAL')}
-                      className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-xs border border-slate-200 transition-colors"
-                    >
-                      Confirm Expected Purchase
-                    </button>
-                    <button
-                      onClick={() => handleAnomalyAction(anom.id, 'REPORTED')}
-                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-medium text-xs border border-rose-200 transition-colors"
-                    >
-                      Report Suspicious
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'forecast' && forecast && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          <div className="flex items-center justify-between p-3 rounded-2xl bg-white border border-slate-200 shadow-xs">
-            <div className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-emerald-700" />
-              <span className="text-xs font-bold text-slate-800">Forecast Prediction Window:</span>
+              )}
             </div>
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-              {(['7D', '30D', '90D'] as const).map((h) => (
-                <button
-                  key={h}
-                  onClick={() => setForecastHorizon(h)}
-                  className={`px-3 py-1 text-xs font-mono font-bold rounded-lg transition-all ${
-                    forecastHorizon === h
-                      ? 'bg-white text-emerald-800 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  {h === '7D' ? '7 Days (Short-Term)' : h === '30D' ? '30 Days (Monthly)' : '90 Days (Quarterly)'}
-                </button>
-              ))}
-            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <MetricStatCard
+              label="Current Liquid Balance"
+              amount={cashFlow.currentLiquidBalance}
+              currency={displayCurrency}
+              accent="primary"
+              helperText="Sum of active non-liability accounts"
+            />
+            <MetricStatCard
+              label="Scheduled Obligations (30D)"
+              amount={cashFlow.upcomingObligationsTotal}
+              currency={displayCurrency}
+              accent="expense"
+              helperText={`Variable est.: ${formatCurrency(cashFlow.projectedDiscretionaryOutflow, displayCurrency)}`}
+            />
+            <MetricStatCard
+              label="Projected 30D Ending Balance"
+              amount={cashFlow.projectedEndOfHorizonBalance}
+              currency={displayCurrency}
+              accent={cashFlow.projectedEndOfHorizonBalance < 0 ? 'expense' : 'ai'}
+              helperText={`Lowest point: ${formatCurrency(cashFlow.shortage.lowestProjectedBalance, displayCurrency)}`}
+            />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs">
-              <span className="text-xs text-slate-500">
-                Projected {forecastHorizon === '7D' ? '7-Day' : forecastHorizon === '30D' ? '30-Day' : '90-Day'} Outflow
-              </span>
-              <h3 className="text-2xl font-bold text-slate-900 font-mono mt-1">
-                {formatCurrency(forecast.expectedSpending, currency)}
-              </h3>
-              <p className="text-[10px] text-slate-400 mt-1 font-mono">
-                Range: {formatCurrency(forecast.forecast30DaysRange.min, currency)} – {formatCurrency(forecast.forecast30DaysRange.max, currency)}
-              </p>
-            </div>
-
-            <div className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs">
-              <span className="text-xs text-slate-500">Historical 90-Day Monthly Mean</span>
-              <h3 className="text-2xl font-bold text-slate-900 font-mono mt-1">
-                {formatCurrency(forecast.historicalMonthlyAverage, currency)}
-              </h3>
-              <span className="text-[10px] text-emerald-600 mt-1 block font-medium">Trend: Seasonally Stable</span>
-            </div>
-
-            <div className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs">
-              <span className="text-xs text-slate-500">Forecast Confidence Band</span>
-              <h3 className="text-2xl font-bold text-emerald-700 font-mono mt-1">95.0%</h3>
-              <span className="text-[10px] text-slate-400 mt-1 block font-mono">ARIMA + Holt-Winters Hybrid</span>
-            </div>
-          </div>
-
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Forward Spending Projection ({forecastHorizon} Prediction Intervals)
-                </h3>
-                <p className="text-[11px] text-slate-500">Expected spending with calculated upper and lower variance bounds</p>
-              </div>
-              <span className="text-[10px] font-mono text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                {forecast.dailyPoints?.length || forecast.forecast7Days?.length} Daily Trajectories
-              </span>
-            </div>
-
+          <ChartContainer
+            title="30-Day Running Liquidity Trajectory"
+            subtitle="Authoritative balance path combining real accounts, scheduled bills, active subscriptions, loan EMIs, and observed variable spend"
+            isEmpty={cashFlow.timeline.length === 0}
+          >
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
-                  data={forecast.dailyPoints && forecast.dailyPoints.length > 0 ? forecast.dailyPoints : forecast.forecast7Days}
-                  margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
+                  data={cashFlow.timeline}
+                  margin={{ top: 10, right: 12, left: 4, bottom: 0 }}
                 >
                   <defs>
-                    <linearGradient id="forecastGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.0} />
+                    <linearGradient id="clCashFlowFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="var(--cl-primary)" stopOpacity={0.25} />
+                      <stop offset="95%" stopColor="var(--cl-primary)" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                  <XAxis dataKey="date" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                  <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} tickFormatter={(v) => `₹${v}`} />
-                  <Tooltip
-                    contentStyle={{ backgroundColor: '#ffffff', borderColor: '#e2e8f0', borderRadius: '12px', fontSize: '12px', color: '#0f172a', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.05)' }}
-                    formatter={(val: any) => [formatCurrency(Number(val), currency), '']}
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--cl-border)" vertical={false} />
+                  <XAxis
+                    dataKey="date"
+                    stroke="var(--cl-text-muted)"
+                    fontSize={11}
+                    tickLine={false}
+                    tickFormatter={(d: string) => d.slice(5)}
                   />
-                  <Area type="monotone" dataKey="upperBound" stroke="#818cf8" strokeDasharray="4 4" fill="transparent" name="Upper Bound (+95% CI)" />
-                  <Area type="monotone" dataKey="expectedSpending" stroke="#4f46e5" strokeWidth={2.5} fill="url(#forecastGrad)" name="Expected Outflow" />
-                  <Area type="monotone" dataKey="lowerBound" stroke="#818cf8" strokeDasharray="4 4" fill="transparent" name="Lower Bound (-95% CI)" />
+                  <YAxis
+                    stroke="var(--cl-text-muted)"
+                    fontSize={11}
+                    tickLine={false}
+                    width={64}
+                    tickFormatter={(v: number) => formatCompactAxis(v, displayCurrency)}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: 'var(--cl-surface)',
+                      borderColor: 'var(--cl-border-strong)',
+                      borderRadius: '10px',
+                      fontSize: '12px',
+                      color: 'var(--cl-text)',
+                    }}
+                    formatter={(val: unknown) => [
+                      formatCurrency(Number(val), displayCurrency),
+                      'Projected Balance',
+                    ]}
+                  />
+                  <ReferenceLine y={0} stroke="var(--cl-expense)" strokeDasharray="4 4" />
+                  <Area
+                    type="monotone"
+                    dataKey="projectedBalance"
+                    stroke={cashFlow.shortage.detected ? 'var(--cl-expense)' : 'var(--cl-primary)'}
+                    strokeWidth={2}
+                    fill="url(#clCashFlowFill)"
+                    isAnimationActive={false}
+                  />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
-          </div>
+          </ChartContainer>
 
-          <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <BrainCircuit className="w-5 h-5 text-emerald-700" />
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  ML Model Evaluation & Validation Metrics (Architect Panel)
-                </h3>
-              </div>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-50 text-emerald-800 border border-emerald-200">
-                Cross-Validated (k=5)
-              </span>
+          <FinancialCard
+            title="Scheduled & Estimated Cash Flow Events"
+            subtitle="Chronological 30-day schedule derived directly from your ledger"
+            padding="none"
+          >
+            <div className="divide-y divide-[var(--cl-border)]">
+              {cashFlow.timeline.map((evt, idx) => (
+                <div
+                  key={`${evt.date}-${idx}`}
+                  className="px-5 py-3 flex items-center justify-between gap-4 hover:bg-[var(--cl-surface-2)]/50 transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="text-xs font-mono text-[var(--cl-text-muted)] w-24 shrink-0">
+                      {evt.date}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-[var(--cl-text)] truncate">
+                        {evt.description}
+                      </p>
+                      <StatusBadge
+                        tone={
+                          evt.status === 'ACTUAL'
+                            ? 'positive'
+                            : evt.status === 'SCHEDULED'
+                              ? 'warning'
+                              : 'ai'
+                        }
+                        className="mt-1"
+                      >
+                        {evt.status}
+                      </StatusBadge>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p
+                      className={`text-xs font-mono font-semibold ${
+                        evt.amount > 0
+                          ? 'text-[var(--cl-primary)]'
+                          : evt.amount < 0
+                            ? 'text-[var(--cl-expense)]'
+                            : 'text-[var(--cl-text-secondary)]'
+                      }`}
+                    >
+                      {evt.amount > 0 ? '+' : ''}
+                      {formatCurrency(evt.amount, displayCurrency)}
+                    </p>
+                    <p
+                      className={`text-[11px] font-mono ${
+                        evt.projectedBalance < 0
+                          ? 'text-[var(--cl-expense)] font-semibold'
+                          : 'text-[var(--cl-text-muted)]'
+                      }`}
+                    >
+                      Bal: {formatCurrency(evt.projectedBalance, displayCurrency)}
+                    </p>
+                  </div>
+                </div>
+              ))}
             </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="p-3 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] text-slate-500 uppercase tracking-wider">Model Algorithm</span>
-                <p className="text-xs font-mono font-bold text-slate-900 mt-1">{forecast.modelMetrics.algorithm}</p>
-              </div>
-
-              <div className="p-3 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] text-slate-500 uppercase tracking-wider">Mean Absolute Error (MAE)</span>
-                <p className="text-xs font-mono font-bold text-emerald-600 mt-1">{formatCurrency(forecast.modelMetrics.meanAbsoluteError, currency)}</p>
-              </div>
-
-              <div className="p-3 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] text-slate-500 uppercase tracking-wider">RMSE (Std Dev Error)</span>
-                <p className="text-xs font-mono font-bold text-blue-600 mt-1">{formatCurrency(forecast.modelMetrics.rmse, currency)}</p>
-              </div>
-
-              <div className="p-3 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] text-slate-500 uppercase tracking-wider">R² Coefficient</span>
-                <p className="text-xs font-mono font-bold text-emerald-700 mt-1">{forecast.modelMetrics.rSquared} (High Fit)</p>
-              </div>
-            </div>
-
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              Trained on {forecast.modelMetrics.sampleSize} temporal transaction sequences. Backtested against 30-day historical holdout batches to confirm predictive stability.
-            </p>
-          </div>
+          </FinancialCard>
         </div>
       )}
 
+      {/* TAB 4: WHAT-IF SIMULATOR */}
       {activeTab === 'whatif' && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          <form onSubmit={handleRunSimulation} className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Interactive Financial What-If & Stress Test Simulator
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Simulate major one-off purchases, salary shocks, or new recurring commitments to inspect impact on cash flow and savings goals.
-                </p>
-              </div>
-              <button
-                type="submit"
-                disabled={isSimulating}
-                className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>{isSimulating ? 'Simulating...' : 'Run Simulation'}</span>
-              </button>
-            </div>
+        <div className="space-y-6">
+          <FinancialCard
+            title="Financial What-If & Stress Test Simulator"
+            subtitle="Evaluate how a planned purchase or recurring obligation affects your real liquid reserves, active budgets, and savings goals."
+          >
+            <form onSubmit={handleRunSimulation} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <FormField label="Scenario Name" id="sim-name">
+                  <TextInput
+                    id="sim-name"
+                    value={simName}
+                    onChange={(e) => setSimName(e.target.value)}
+                    placeholder="e.g. Laptop Upgrade, Annual Insurance"
+                  />
+                </FormField>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Scenario / Purchase Name</label>
-                <input
-                  type="text"
-                  value={simName}
-                  onChange={(e) => setSimName(e.target.value)}
-                  placeholder="e.g. MacBook Pro M3, Europe Trip"
-                  className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl"
-                />
+                <FormField label={`Amount (${displayCurrency})`} id="sim-amount">
+                  <TextInput
+                    id="sim-amount"
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={simAmount}
+                    onChange={(e) => setSimAmount(e.target.value)}
+                    className="font-mono"
+                  />
+                </FormField>
+
+                <FormField label="Category" id="sim-category">
+                  <SelectInput
+                    id="sim-category"
+                    value={simCategory}
+                    onChange={(e) => setSimCategory(e.target.value as TransactionCategory)}
+                  >
+                    {ALL_CATEGORIES.filter((c) => c !== 'Salary' && c !== 'Freelance').map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </SelectInput>
+                </FormField>
+
+                <FormField label="Frequency" id="sim-freq">
+                  <SelectInput
+                    id="sim-freq"
+                    value={simRecurring ? 'recurring' : 'oneoff'}
+                    onChange={(e) => setSimRecurring(e.target.value === 'recurring')}
+                  >
+                    <option value="oneoff">One-Time Outlay</option>
+                    <option value="recurring">Monthly Recurring</option>
+                  </SelectInput>
+                </FormField>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Amount ({currency === 'INR' ? '₹' : '$'})
-                </label>
-                <input
-                  type="number"
-                  value={simAmount}
-                  onChange={(e) => setSimAmount(parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 text-xs font-mono font-bold bg-white border border-slate-200 rounded-xl"
-                />
-              </div>
+              {simError && <p className="text-xs text-[var(--cl-expense)]">{simError}</p>}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-                <select
-                  value={simCategory}
-                  onChange={(e) => setSimCategory(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+              <div className="flex justify-end">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  isLoading={isSimulating}
+                  leftIcon={<Play className="w-3.5 h-3.5" />}
                 >
-                  <option value="Shopping">Shopping / Equipment</option>
-                  <option value="Travel">Travel / Vacation</option>
-                  <option value="Healthcare">Medical / Healthcare</option>
-                  <option value="Education">Education & Courses</option>
-                  <option value="Entertainment">Entertainment</option>
-                </select>
+                  Run Stress Test
+                </Button>
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Type</label>
-                <select
-                  value={simRecurring ? 'recurring' : 'oneoff'}
-                  onChange={(e) => setSimRecurring(e.target.value === 'recurring')}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
-                >
-                  <option value="oneoff">One-Off Lump Sum</option>
-                  <option value="recurring">Recurring Monthly</option>
-                </select>
-              </div>
-            </div>
-          </form>
+            </form>
+          </FinancialCard>
 
           {simulationResult && (
-            <div className="space-y-4 animate-in fade-in">
-              <div
-                className={`p-6 rounded-3xl border shadow-xs space-y-4 ${
-                  simulationResult.feasibility === 'HIGH_SAFETY'
-                    ? 'bg-emerald-50/70 border-emerald-200'
-                    : simulationResult.feasibility === 'MODERATE_TIGHT'
-                    ? 'bg-amber-50/70 border-amber-200'
-                    : 'bg-rose-50/70 border-rose-200'
-                }`}
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                        simulationResult.feasibility === 'HIGH_SAFETY'
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                          : simulationResult.feasibility === 'MODERATE_TIGHT'
-                          ? 'bg-amber-100 text-amber-800 border-amber-300'
-                          : 'bg-rose-100 text-rose-800 border-rose-300'
-                      }`}
-                    >
-                      {simulationResult.feasibility.replace('_', ' ')}
-                    </span>
-                    <h4 className="text-base font-bold text-slate-900 mt-2">
-                      Simulation Verdict: {simulationResult.scenarioName}
-                    </h4>
-                    <p className="text-xs text-slate-700 mt-1 leading-relaxed">
-                      {simulationResult.verdict}
-                    </p>
-                  </div>
-
-                  <div className="p-3 bg-white rounded-2xl border border-slate-200 text-center shrink-0">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Financial Health</span>
-                    <div className="flex items-center gap-2 justify-center mt-1">
-                      <span className="text-sm font-mono text-slate-500 line-through">{simulationResult.healthScoreBefore}</span>
-                      <span className="text-xs text-slate-400">→</span>
-                      <span className="text-lg font-mono font-bold text-emerald-700">{simulationResult.healthScoreAfter}/100</span>
-                    </div>
-                  </div>
+            <FinancialCard className="space-y-4" data-testid="whatif-result-card">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <StatusBadge
+                    tone={
+                      simulationResult.feasibility === 'HIGH_SAFETY'
+                        ? 'positive'
+                        : simulationResult.feasibility === 'MODERATE_TIGHT'
+                          ? 'warning'
+                          : 'negative'
+                    }
+                  >
+                    {simulationResult.feasibility.replace('_', ' ')}
+                  </StatusBadge>
+                  <h3 className="text-base font-bold text-[var(--cl-text)]">
+                    {simulationResult.scenarioName}
+                  </h3>
+                  <p className="text-xs text-[var(--cl-text-secondary)]">
+                    {simulationResult.verdict}
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-                  <div className="p-3.5 bg-white rounded-xl border border-slate-200">
-                    <span className="text-[10px] font-semibold uppercase text-slate-400 block">Balance Impact</span>
-                    <p className="text-sm font-mono font-bold text-slate-900 mt-0.5">
-                      {formatCurrency(simulationResult.newBalance, currency)}
-                    </p>
-                    <span className="text-[10px] text-slate-500">Outflow: -{formatCurrency(simulationResult.purchaseAmount, currency)}</span>
-                  </div>
-
-                  <div className="p-3.5 bg-white rounded-xl border border-slate-200">
-                    <span className="text-[10px] font-semibold uppercase text-slate-400 block">Monthly Savings Headroom</span>
-                    <p className="text-sm font-mono font-bold text-emerald-600 mt-0.5">
-                      {formatCurrency(simulationResult.monthlySavingsAfter, currency)} / mo
-                    </p>
-                    <span className="text-[10px] text-slate-500">Pre-simulation: {formatCurrency(simulationResult.monthlySavingsBefore, currency)}</span>
-                  </div>
-
-                  <div className="p-3.5 bg-white rounded-xl border border-slate-200">
-                    <span className="text-[10px] font-semibold uppercase text-slate-400 block">Goal Impact</span>
-                    <p className="text-xs font-semibold text-slate-800 mt-1">
-                      {simulationResult.goalImpact[0]?.impactSummary || 'Savings timeline preserved'}
-                    </p>
+                <div className="p-3 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] text-center shrink-0">
+                  <span className="text-[10px] font-semibold uppercase text-[var(--cl-text-muted)] block">
+                    Stability Index
+                  </span>
+                  <div className="flex items-center gap-2 justify-center mt-1 font-mono">
+                    <span className="text-xs text-[var(--cl-text-muted)] line-through">
+                      {simulationResult.healthScoreBefore}
+                    </span>
+                    <span className="text-xs text-[var(--cl-text-muted)]">→</span>
+                    <span className="text-base font-bold text-[var(--cl-primary)]">
+                      {simulationResult.healthScoreAfter}/100
+                    </span>
                   </div>
                 </div>
               </div>
-            </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                  <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                    Post-Outlay Liquid Balance
+                  </span>
+                  <p className="text-sm font-mono font-bold text-[var(--cl-text)] mt-1">
+                    {formatCurrency(simulationResult.newBalance, displayCurrency)}
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                  <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                    Monthly Savings Headroom
+                  </span>
+                  <p className="text-sm font-mono font-bold text-[var(--cl-primary)] mt-1">
+                    {formatCurrency(simulationResult.monthlySavingsAfter, displayCurrency)}/mo
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)]">
+                  <span className="text-[11px] text-[var(--cl-text-muted)] block">
+                    Goal Impact
+                  </span>
+                  <p className="text-xs font-medium text-[var(--cl-text)] mt-1">
+                    {simulationResult.goalImpact[0]?.impactSummary ||
+                      'No active savings goals delayed.'}
+                  </p>
+                </div>
+              </div>
+            </FinancialCard>
           )}
         </div>
       )}
 
-      {activeTab === 'recommendations' && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Data-Driven Budget Recommendations
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Grounded in historical expenditure trends to optimize category allocation without modifying budgets automatically.
-                </p>
-              </div>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-50 text-emerald-800 border border-emerald-200">
-                {budgetRecs.length} Categories Analyzed
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              {budgetRecs.map((rec, idx) => (
-                <div
-                  key={idx}
-                  className={`p-4 rounded-2xl border space-y-3 ${
-                    rec.riskStatus === 'OVER_LIMIT'
-                      ? 'bg-rose-50/50 border-rose-200'
-                      : rec.riskStatus === 'UNDER_UTILIZED'
-                      ? 'bg-blue-50/50 border-blue-200'
-                      : 'bg-emerald-50/50 border-emerald-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-xs text-slate-900">{rec.category}</span>
-                      <span
-                        className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border ${
-                          rec.riskStatus === 'OVER_LIMIT'
-                            ? 'bg-rose-100 text-rose-800 border-rose-300'
-                            : rec.riskStatus === 'UNDER_UTILIZED'
-                            ? 'bg-blue-100 text-blue-800 border-blue-300'
-                            : 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                        }`}
-                      >
-                        {rec.riskStatus.replace('_', ' ')}
+      {/* TAB 5: HONEST EVALUATION & RECOMMENDATIONS */}
+      {activeTab === 'evaluation' && (
+        <div className="space-y-6">
+          {modelMetrics && (
+            <FinancialCard
+              title="Honest Model Evaluation Telemetry"
+              subtitle="Metrics are reported strictly when empirically measured from chronological holdouts or your saved review labels — never fabricated."
+              data-testid="honest-evaluation-panel"
+            >
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--cl-text)]">
+                      Anomaly Detection
+                    </span>
+                    <StatusBadge
+                      tone={
+                        modelMetrics.anomalyDetection.status === 'MEASURED_FROM_USER_FEEDBACK'
+                          ? 'positive'
+                          : 'neutral'
+                      }
+                    >
+                      {modelMetrics.anomalyDetection.status === 'MEASURED_FROM_USER_FEEDBACK'
+                        ? 'MEASURED'
+                        : 'UNMEASURED'}
+                    </StatusBadge>
+                  </div>
+                  <div className="space-y-1 text-xs font-mono">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">Precision:</span>
+                      <span className="text-[var(--cl-text)] font-semibold">
+                        {modelMetrics.anomalyDetection.measuredPrecision !== null
+                          ? `${modelMetrics.anomalyDetection.measuredPrecision}%`
+                          : 'Not yet measured'}
                       </span>
                     </div>
-
-                    <span className="text-xs font-mono font-bold text-slate-900">
-                      {formatCurrency(rec.currentBudget, currency)} → {formatCurrency(rec.recommendedBudget, currency)}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-slate-600 leading-relaxed">{rec.reason}</p>
-
-                  <div className="flex items-center justify-between text-[11px] pt-1 text-slate-500 font-mono">
-                    <span>90-Day Avg: {formatCurrency(rec.historicalAverage, currency)}</span>
-                    <span className={rec.difference > 0 ? 'text-amber-600' : 'text-emerald-600'}>
-                      {rec.difference > 0 ? '+' : ''}{formatCurrency(rec.difference, currency)} ({rec.percentChange}%)
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Savings Goals Acceleration & Feasibility Analytics
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Calculates required monthly contribution rates to hit target milestone dates on schedule.
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3 pt-2">
-              {goalRecs.map((gRec) => (
-                <div key={gRec.goalId} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <Target className="w-4 h-4 text-emerald-700" />
-                      <h4 className="text-xs font-bold text-slate-900">{gRec.title}</h4>
-                      <span
-                        className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${
-                          gRec.isAtRisk
-                            ? 'bg-rose-100 text-rose-700 border border-rose-200'
-                            : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
-                        }`}
-                      >
-                        {gRec.isAtRisk ? 'PACING DEFICIT' : 'ON TRACK'}
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">False Positive Rate:</span>
+                      <span className="text-[var(--cl-text)] font-semibold">
+                        {modelMetrics.anomalyDetection.measuredFalsePositiveRate !== null
+                          ? `${modelMetrics.anomalyDetection.measuredFalsePositiveRate}%`
+                          : 'Not yet measured'}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600">{gRec.actionableAdvice}</p>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">User Reviews Logged:</span>
+                      <span className="text-[var(--cl-text)]">
+                        {modelMetrics.anomalyDetection.reviewedCount}
+                      </span>
+                    </div>
                   </div>
+                  <p className="text-[11px] text-[var(--cl-text-muted)] leading-relaxed pt-1 border-t border-[var(--cl-border)]">
+                    {modelMetrics.anomalyDetection.recallNote}
+                  </p>
+                </div>
 
-                  <div className="text-right shrink-0">
-                    <span className="text-xs font-mono font-bold text-slate-900 block">
-                      Target: {formatCurrency(gRec.targetAmount, currency)}
+                <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--cl-text)]">
+                      Spending Forecast
                     </span>
-                    <span className="text-[10px] text-emerald-700 font-mono block">
-                      Required: {formatCurrency(gRec.requiredMonthlyContribution, currency)}/mo (vs current {formatCurrency(gRec.currentMonthlyContribution, currency)})
-                    </span>
+                    <StatusBadge
+                      tone={modelMetrics.forecasting.status === 'MEASURED' ? 'ai' : 'neutral'}
+                    >
+                      {modelMetrics.forecasting.status === 'MEASURED'
+                        ? 'BACKTESTED'
+                        : 'INSUFFICIENT DATA'}
+                    </StatusBadge>
+                  </div>
+                  <div className="space-y-1 text-xs font-mono">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">Holdout MAE:</span>
+                      <span className="text-[var(--cl-text)] font-semibold">
+                        {modelMetrics.forecasting.mae !== null
+                          ? formatCurrency(modelMetrics.forecasting.mae, displayCurrency)
+                          : 'Not measured'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">Holdout sMAPE:</span>
+                      <span className="text-[var(--cl-text)] font-semibold">
+                        {modelMetrics.forecasting.smape !== null
+                          ? `${modelMetrics.forecasting.smape}%`
+                          : 'Not measured'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">Active Spend Days:</span>
+                      <span className="text-[var(--cl-text)]">
+                        {modelMetrics.forecasting.activeSpendDays}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
 
-      {activeTab === 'recurring' && recurringTelemetry && (
-        <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-6 animate-in fade-in duration-200">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                Automated Subscription Intelligence & Flag Telemetry
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                Identifies recurring payment patterns, detects price alterations, and audits redundant subscriptions.
-              </p>
-            </div>
-            <div className="text-right">
-              <span className="text-xs text-slate-500 font-mono block">
-                Total Monthly Burn: <strong className="text-slate-900">{formatCurrency(recurringTelemetry.totalMonthlyBurn, currency)}</strong>
-              </span>
-              <span className="text-[10px] text-slate-400 font-mono block">
-                Annualized: {formatCurrency(recurringTelemetry.totalAnnualBurn, currency)}
-              </span>
-            </div>
-          </div>
+                <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--cl-text)]">
+                      Categorization Feedback
+                    </span>
+                    <StatusBadge tone="neutral">PER-USER RULES</StatusBadge>
+                  </div>
+                  <div className="space-y-1 text-xs font-mono">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">Transactions Evaluated:</span>
+                      <span className="text-[var(--cl-text)]">
+                        {modelMetrics.categorization.totalTransactions}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">User Corrections:</span>
+                      <span className="text-[var(--cl-text)]">
+                        {modelMetrics.categorization.userCorrectionsLogged}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--cl-text-muted)]">Uncorrected Rate:</span>
+                      <span className="text-[var(--cl-text)] font-semibold">
+                        {modelMetrics.categorization.uncorrectedRatePct !== null
+                          ? `${modelMetrics.categorization.uncorrectedRatePct}%`
+                          : 'Not measured'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </FinancialCard>
+          )}
 
-          {recurringTelemetry.flags && recurringTelemetry.flags.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Subscription Alerts & Anomalies</p>
+          {/* Budget Recommendations */}
+          <FinancialCard
+            title="Grounded Budget Recommendations"
+            subtitle="Advisory adjustments derived from your actual category spending and budget caps (never modifies budgets automatically)"
+          >
+            {budgetRecs.length === 0 ? (
+              <EmptyState
+                icon={<Sliders className="w-5 h-5 text-[var(--cl-text-muted)]" />}
+                title="No budget allocations configured yet"
+                description="Create a monthly budget with category limits to receive variance analysis and allocation suggestions."
+              />
+            ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {recurringTelemetry.flags.map((flag) => (
+                {budgetRecs.map((rec, idx) => (
                   <div
-                    key={flag.id}
-                    className={`p-3.5 rounded-2xl border flex items-start gap-3 ${
-                      flag.severity === 'ALERT'
-                        ? 'bg-rose-50/70 border-rose-200 text-rose-900'
-                        : flag.severity === 'WARNING'
-                        ? 'bg-amber-50/70 border-amber-200 text-amber-900'
-                        : 'bg-blue-50/70 border-blue-200 text-blue-900'
-                    }`}
+                    key={idx}
+                    className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2"
                   >
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-                    <div>
-                      <h4 className="text-xs font-bold">{flag.merchant}: {flag.message}</h4>
-                      <p className="text-[11px] mt-0.5 opacity-80">{flag.details}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-[var(--cl-text)]">
+                          {rec.category}
+                        </span>
+                        <StatusBadge
+                          tone={
+                            rec.riskStatus === 'OVER_LIMIT'
+                              ? 'negative'
+                              : rec.riskStatus === 'UNDER_UTILIZED'
+                                ? 'info'
+                                : 'positive'
+                          }
+                        >
+                          {rec.riskStatus.replace('_', ' ')}
+                        </StatusBadge>
+                      </div>
+                      <span className="text-xs font-mono font-semibold text-[var(--cl-text)]">
+                        {formatCurrency(rec.currentBudget, displayCurrency)} →{' '}
+                        {formatCurrency(rec.recommendedBudget, displayCurrency)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--cl-text-secondary)] leading-relaxed">
+                      {rec.reason}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </FinancialCard>
+
+          {/* Goal Recommendations */}
+          <FinancialCard
+            title="Savings Goal Pace Analysis"
+            subtitle="Required monthly savings velocity based on remaining target amounts and observed monthly surplus"
+          >
+            {goalRecs.length === 0 ? (
+              <EmptyState
+                icon={<Target className="w-5 h-5 text-[var(--cl-text-muted)]" />}
+                title="No active savings goals to analyze"
+                description="Create a savings goal with a target date to track pacing and shortfall warnings."
+              />
+            ) : (
+              <div className="space-y-3">
+                {goalRecs.map((g) => (
+                  <div
+                    key={g.goalId}
+                    className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <Target className="w-4 h-4 text-[var(--cl-primary)]" />
+                        <span className="text-xs font-semibold text-[var(--cl-text)]">
+                          {g.title}
+                        </span>
+                        <StatusBadge tone={g.isAtRisk ? 'negative' : 'positive'}>
+                          {g.isAtRisk ? 'BEHIND PACE' : 'ON TRACK'}
+                        </StatusBadge>
+                      </div>
+                      <p className="text-xs text-[var(--cl-text-secondary)]">
+                        {g.actionableAdvice}
+                      </p>
+                    </div>
+                    <div className="text-left sm:text-right shrink-0 font-mono">
+                      <p className="text-xs font-semibold text-[var(--cl-text)]">
+                        Remaining: {formatCurrency(g.remaining, displayCurrency)}
+                      </p>
+                      <p className="text-[11px] text-[var(--cl-primary)]">
+                        Required: {formatCurrency(g.requiredMonthlyContribution, displayCurrency)}/mo
+                      </p>
                     </div>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
-
-          <div className="space-y-3 pt-2">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Verified Active Subscriptions</p>
-            {recurringTelemetry.subscriptions.map((sub, idx) => (
-              <div key={idx} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                <div>
-                  <h4 className="text-xs font-bold text-slate-900">{sub.merchant}</h4>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Category: {sub.category} • Next Renewal: {sub.nextDueDate}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <span className="text-sm font-bold text-slate-900 font-mono">
-                    {formatCurrency(sub.amount, currency)}
-                  </span>
-                  <span className="text-[10px] text-emerald-600 block font-mono font-medium">Active Cadence</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'cashflow' && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Current Balance</span>
-              <p className="text-xl font-bold text-slate-900 font-mono mt-1">
-                {formatCurrency(cashFlow?.currentBalance || 184500, currency)}
-              </p>
-              <span className="text-[10px] text-emerald-600 font-medium mt-1 block">Verified In Database</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Upcoming Obligations</span>
-              <p className="text-xl font-bold text-rose-600 font-mono mt-1">
-                {formatCurrency(cashFlow?.upcomingRecurringTotal || 27028, currency)}
-              </p>
-              <span className="text-[10px] text-slate-500 font-medium mt-1 block">Fixed Subscriptions & Rent</span>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Projected EOM Balance</span>
-              <p className="text-xl font-bold text-emerald-700 font-mono mt-1">
-                {formatCurrency(cashFlow?.projectedEndOfMonthBalance || 192800, currency)}
-              </p>
-              <span className="text-[10px] text-emerald-700 font-medium mt-1 block">Confidence: {cashFlow?.confidenceScore || 91}%</span>
-            </div>
-          </div>
-
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  August 2026 Cash Flow Event Schedule
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Chronological timeline combining historical verified transactions and scheduled recurring commitments.
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3 pt-2">
-              {(cashFlow?.timeline || [
-                { date: '2026-08-01', description: 'Monthly Tech Salary Credit', amount: 145000, type: 'INCOME', status: 'ACTUAL', projectedBalance: 195000 },
-                { date: '2026-08-02', description: 'Apartment Lease Transfer', amount: -24000, type: 'EXPENSE', status: 'ACTUAL', projectedBalance: 171000 },
-                { date: '2026-08-08', description: 'Netflix 4K Subscription', amount: -649, type: 'EXPENSE', status: 'ESTIMATED', projectedBalance: 170351 },
-                { date: '2026-08-16', description: 'Cult.Fit Gym Membership', amount: -2200, type: 'EXPENSE', status: 'ESTIMATED', projectedBalance: 168151 },
-                { date: '2026-08-20', description: 'Freelance Design Retainer', amount: 35000, type: 'INCOME', status: 'FORECAST', projectedBalance: 203151 },
-                { date: '2026-08-31', description: 'Projected End of Month', amount: 0, type: 'INCOME', status: 'FORECAST', projectedBalance: 192800 },
-              ]).map((evt: any, i: number) => (
-                <div key={i} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs font-mono font-semibold text-slate-500 w-24">
-                      {evt.date}
-                    </span>
-                    <div>
-                      <p className="text-xs font-semibold text-slate-900">{evt.description}</p>
-                      <span className={`text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded border ${
-                        evt.status === 'ACTUAL'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : evt.status === 'ESTIMATED'
-                          ? 'bg-blue-50 text-blue-700 border-blue-200'
-                          : 'bg-purple-50 text-purple-700 border-purple-200'
-                      }`}>
-                        {evt.status}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className={`text-xs font-mono font-bold ${evt.amount >= 0 ? 'text-emerald-600' : 'text-slate-900'}`}>
-                      {evt.amount >= 0 ? '+' : ''}{formatCurrency(evt.amount, currency)}
-                    </p>
-                    <p className="text-[10px] text-slate-400 font-mono">
-                      Bal: {formatCurrency(evt.projectedBalance, currency)}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'behavior' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-in fade-in duration-200">
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              Weekday vs. Weekend Spending Ratio
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Weekend discretionary spending accounts for 44% of monthly non-fixed outflows.
-            </p>
-            <div className="space-y-3 pt-2">
-              <div>
-                <div className="flex justify-between text-xs font-medium mb-1">
-                  <span className="text-slate-700">Weekday (Mon – Fri)</span>
-                  <span className="font-mono text-slate-900">56% (₹48,200)</span>
-                </div>
-                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                  <div className="h-full bg-blue-600 rounded-full" style={{ width: '56%' }} />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs font-medium mb-1">
-                  <span className="text-slate-700">Weekend (Sat – Sun)</span>
-                  <span className="font-mono text-emerald-700">44% (₹37,800)</span>
-                </div>
-                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                  <div className="h-full bg-emerald-700 rounded-full" style={{ width: '44%' }} />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              Essential vs. Discretionary Index
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Rent, Utilities & Groceries constitute 52% of total verified expenditures.
-            </p>
-            <div className="space-y-3 pt-2">
-              <div>
-                <div className="flex justify-between text-xs font-medium mb-1">
-                  <span className="text-slate-700">Non-Discretionary Needs</span>
-                  <span className="font-mono text-emerald-600">52% (₹44,720)</span>
-                </div>
-                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                  <div className="h-full bg-emerald-600 rounded-full" style={{ width: '52%' }} />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs font-medium mb-1">
-                  <span className="text-slate-700">Discretionary / Lifestyle</span>
-                  <span className="font-mono text-amber-600">48% (₹41,280)</span>
-                </div>
-                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                  <div className="h-full bg-amber-500 rounded-full" style={{ width: '48%' }} />
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'coach' && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          <div className="p-6 rounded-3xl bg-slate-50 border border-emerald-100 shadow-xs">
-            <div className="flex items-start justify-between">
-              <div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-100 text-emerald-900 border border-emerald-200">
-                  BEHAVIORAL ENGINE
-                </span>
-                <h2 className="text-base font-bold text-slate-900 mt-2">
-                  Personalized AI Financial Coaching
-                </h2>
-                <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
-                  Based on your August 2026 transactions, your spending velocity is 14% lower than last month, while your savings rate is at 38% of net income (target: 30%).
-                </p>
-              </div>
-              <div className="p-3 rounded-2xl bg-white border border-emerald-200 text-emerald-700 shadow-xs text-center">
-                <span className="text-[10px] font-bold uppercase text-slate-400 block">Health Score</span>
-                <span className="text-2xl font-bold font-mono text-emerald-700">88/100</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {insights.map((ins) => (
-              <div
-                key={ins.id}
-                className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs flex flex-col justify-between space-y-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                      {ins.type.replace('_', ' ')}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                        ins.severity === 'ALERT'
-                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                          : ins.severity === 'WARNING'
-                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      }`}
-                    >
-                      {ins.severity}
-                    </span>
-                  </div>
-
-                  <h3 className="text-sm font-bold text-slate-900 mt-3">{ins.title}</h3>
-                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">{ins.message}</p>
-                </div>
-
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                  <button
-                    onClick={() =>
-                      openExplainModal({
-                        title: ins.title,
-                        explanation: ins.explanation,
-                        signals: ins.signalsUsed,
-                        action: ins.suggestedAction,
-                      })
-                    }
-                    className="text-emerald-700 hover:text-emerald-800 flex items-center gap-1 font-medium"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>Explain Reasoning</span>
-                  </button>
-
-                  <span className="text-[10px] text-slate-400 font-mono">{formatDate(ins.createdAt)}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'testbench' && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <FileCheck className="w-5 h-5 text-emerald-700" />
-                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Phase 3 AI Validation Test Bench & Grounding Audit
-                  </h3>
-                </div>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Automated test harness verifying all 11 ML criteria: classification, outlier Z-scores, multi-horizon forecasts, what-if bounds, and groundings.
-                </p>
-              </div>
-
-              <button
-                onClick={handleRunTestBench}
-                disabled={isRunningTestBench}
-                className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50 self-start"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isRunningTestBench ? 'animate-spin' : ''}`} />
-                <span>{isRunningTestBench ? 'Executing Suite...' : 'Re-Run All 11 Tests'}</span>
-              </button>
-            </div>
-
-            {testBench && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
-                  <span className="text-[10px] font-semibold text-slate-400 uppercase">Total Test Cases</span>
-                  <p className="text-xl font-bold font-mono text-slate-900 mt-0.5">{testBench.summary.total}</p>
-                </div>
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-                  <span className="text-[10px] font-semibold text-emerald-700 uppercase">Passed</span>
-                  <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{testBench.summary.passed}</p>
-                </div>
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-center">
-                  <span className="text-[10px] font-semibold text-rose-700 uppercase">Failed</span>
-                  <p className="text-xl font-bold font-mono text-rose-700 mt-0.5">{testBench.summary.failed}</p>
-                </div>
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-                  <span className="text-[10px] font-semibold text-emerald-800 uppercase">Success Rate</span>
-                  <p className="text-xl font-bold font-mono text-emerald-800 mt-0.5">
-                    {Math.round((testBench.summary.passed / (testBench.summary.total || 1)) * 100)}%
-                  </p>
-                </div>
-              </div>
             )}
-          </div>
-
-          {testBench && (
-            <div className="space-y-3">
-              {testBench.tests.map((test) => (
-                <div
-                  key={test.id}
-                  className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-2.5 hover:border-slate-300 transition-all"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      {test.status === 'PASSED' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      ) : (
-                        <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                      )}
-                      <h4 className="text-xs font-bold text-slate-900">{test.name}</h4>
-                      <span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-slate-100 text-slate-600 border border-slate-200">
-                        {test.category}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono text-slate-400">{test.executionTimeMs} ms</span>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                          test.status === 'PASSED'
-                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                            : 'bg-rose-100 text-rose-800 border border-rose-200'
-                        }`}
-                      >
-                        {test.status}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-100">
-                    <div>
-                      <span className="text-[10px] font-semibold text-slate-400 block">Test Input:</span>
-                      <p className="text-slate-700 mt-0.5">{test.inputDescription}</p>
-                    </div>
-                    <div>
-                      <span className="text-[10px] font-semibold text-slate-400 block">Expected Behavior:</span>
-                      <p className="text-slate-700 mt-0.5">{test.expectedBehavior}</p>
-                    </div>
-                  </div>
-
-                  <div className="text-[11px] text-emerald-800 bg-emerald-50/40 p-2.5 rounded-xl border border-emerald-100 flex items-start gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
-                    <span><strong>Grounded Evidence Signal:</strong> {test.groundedSignal}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          </FinancialCard>
         </div>
       )}
     </div>

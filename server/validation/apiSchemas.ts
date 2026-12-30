@@ -53,9 +53,19 @@ export const recurringActionSchema = z.object({
 
 export const anomalyActionSchema = z.object({
   status: z
-    .enum(['CONFIRMED_NORMAL', 'CONFIRMED_FRAUD', 'DISMISSED', 'UNDER_REVIEW'])
+    .enum([
+      'CONFIRMED_NORMAL',
+      'CONFIRMED_FRAUD',
+      'CONFIRMED_SUSPICIOUS',
+      'REPORTED',
+      'DISMISSED',
+      'CORRECTED_CATEGORY',
+      'UNDER_REVIEW',
+    ])
     .optional()
     .default('CONFIRMED_NORMAL'),
+  correctedCategory: z.string().trim().max(64).optional(),
+  notes: z.string().trim().max(500).optional(),
 });
 
 export const chatMessageSchema = z.object({

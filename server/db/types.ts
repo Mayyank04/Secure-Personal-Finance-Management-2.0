@@ -21,6 +21,7 @@ import {
   ImportBatchRecord,
   ExchangeRateRecord,
   CategoryFeedbackRecord,
+  AnomalyFeedbackRecord,
   AiActionProposal,
   AiActionProposalStatus,
   BlockchainBlock,
@@ -430,6 +431,9 @@ export interface IDatabaseAdapter {
   saveCategoryFeedback(record: CategoryFeedbackRecord): Promise<void>;
   getCategoryFeedbackForUser(userId: string): Promise<CategoryFeedbackRecord[]>;
   deleteCategoryFeedbackForUser(id: string, userId: string): Promise<boolean>;
+
+  saveAnomalyFeedback(record: AnomalyFeedbackRecord): Promise<void>;
+  getAnomalyFeedbackForUser(userId: string): Promise<AnomalyFeedbackRecord[]>;
 
   saveAiActionProposal(proposal: AiActionProposal): Promise<void>;
   getAiActionProposalForUser(id: string, userId: string): Promise<AiActionProposal | null>;

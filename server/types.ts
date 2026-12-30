@@ -311,6 +311,22 @@ export interface CategoryFeedbackRecord {
   timestamp: string;
 }
 
+export type AnomalyFeedbackDecision =
+  | 'CONFIRMED_NORMAL'
+  | 'DISMISSED'
+  | 'CONFIRMED_SUSPICIOUS'
+  | 'CORRECTED_CATEGORY';
+
+export interface AnomalyFeedbackRecord {
+  id: string;
+  userId: string;
+  anomalyId: string;
+  transactionId: string;
+  decision: AnomalyFeedbackDecision;
+  notes?: string;
+  timestamp: string;
+}
+
 export type AiActionProposalType = 'CREATE_TRANSACTION' | 'UPDATE_TRANSACTION_CATEGORY';
 export type AiActionProposalStatus = 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'EXPIRED';
 
@@ -404,7 +420,7 @@ export interface Anomaly {
   categoryHistoricalAverage: number;
   zScore: number;
   confidenceScore: number;
-  status: 'PENDING_REVIEW' | 'CONFIRMED_NORMAL' | 'REPORTED';
+  status: 'PENDING_REVIEW' | 'CONFIRMED_NORMAL' | 'DISMISSED' | 'REPORTED';
   flaggedReasons: string[];
   shapAttributions: {
     feature: string;

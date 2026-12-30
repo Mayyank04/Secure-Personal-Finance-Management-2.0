@@ -443,7 +443,15 @@ export interface Anomaly {
   categoryHistoricalAverage: number;
   zScore: number;
   confidenceScore: number;
-  status: 'PENDING_REVIEW' | 'CONFIRMED_NORMAL' | 'REPORTED';
+  status: 'PENDING_REVIEW' | 'CONFIRMED_NORMAL' | 'DISMISSED' | 'REPORTED';
+  scope?: 'CATEGORY_BASELINE' | 'GLOBAL_EXTREME_VALUE';
+  looMedian?: number;
+  looMean?: number;
+  looMad?: number;
+  peerCount?: number;
+  feedbackId?: string;
+  feedbackNotes?: string;
+  feedbackUpdatedAt?: string;
   flaggedReasons: string[];
   shapAttributions: {
     feature: string;
@@ -619,17 +627,42 @@ export interface CategoryPredictionResult {
   explanation: string;
 }
 
+export interface ChronologicalBacktestMetrics {
+  status: 'MEASURED' | 'INSUFFICIENT_DATA';
+  selectedModel: 'TRAILING_MOVING_AVERAGE' | 'EWMA_DOW_SEASONAL' | 'NONE';
+  algorithmLabel: string;
+  trainStartDate: string | null;
+  trainEndDate: string | null;
+  testStartDate: string | null;
+  testEndDate: string | null;
+  trainDays: number;
+  testDays: number;
+  activeSpendDays: number;
+  missingZeroDays: number;
+  mae: number | null;
+  rmse: number | null;
+  smape: number | null;
+  naiveBaselineMae: number | null;
+  seasonalModelMae: number | null;
+  skillScoreVsNaive: number | null;
+  empiricalResidualP10: number | null;
+  empiricalResidualP90: number | null;
+  reason?: string;
+}
+
 export interface MultiHorizonSpendingForecast {
   userId: string;
+  currency?: string;
   generatedAt: string;
   horizon: '7D' | '30D' | '90D';
   expectedSpending: number;
-  expectedIncome: number;
+  expectedIncome: number | null;
   projectedBalance: number;
-  projectedSavings: number;
+  projectedSavings: number | null;
   budgetRisk: {
     isAtRisk: boolean;
-    riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+    riskLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'UNAVAILABLE';
+    configuredMonthlyBudget?: number | null;
     projectedOverspend: number;
     message: string;
   };
@@ -654,13 +687,108 @@ export interface MultiHorizonSpendingForecast {
   historicalMonthlyAverage: number;
   insufficientData: boolean;
   insufficientDataReason?: string;
+  backtest?: ChronologicalBacktestMetrics;
   modelMetrics: {
     algorithm: string;
-    meanAbsoluteError: number;
-    rmse: number;
-    rSquared: number;
+    meanAbsoluteError: number | null;
+    rmse: number | null;
+    smape?: number | null;
+    rSquared: number | null;
     sampleSize: number;
   };
+}
+
+export interface CashFlowShortageDiagnosis {
+  detected: boolean;
+  firstShortageDate: string | null;
+  lowestProjectedBalance: number;
+  shortfallAmount: number;
+  drivers: {
+    title: string;
+    date: string;
+    amount: number;
+    category: string;
+  }[];
+  explanation: string;
+}
+
+export interface AuthoritativeCashFlowResult {
+  currency: string;
+  currentLiquidBalance: number;
+  upcomingObligationsTotal: number;
+  projectedDiscretionaryOutflow: number;
+  projectedEndOfHorizonBalance: number;
+  horizonDays: number;
+  insufficientHistoryForVariableSpend: boolean;
+  shortage: CashFlowShortageDiagnosis;
+  timeline: {
+    date: string;
+    description: string;
+    amount: number;
+    type: 'INCOME' | 'EXPENSE';
+    status: 'ACTUAL' | 'SCHEDULED' | 'ESTIMATED';
+    projectedBalance: number;
+  }[];
+}
+
+export interface HonestEvaluationReport {
+  generatedAt: string;
+  currency: string;
+  forecasting: ChronologicalBacktestMetrics;
+  anomalyDetection: {
+    status: 'MEASURED_FROM_USER_FEEDBACK' | 'UNMEASURED_NO_USER_LABELS';
+    methodology: string;
+    flaggedCount: number;
+    refundAdjustedCount: number;
+    reviewedCount: number;
+    confirmedSuspiciousCount: number;
+    confirmedNormalOrDismissedCount: number;
+    correctedCategoryCount: number;
+    measuredPrecision: number | null;
+    measuredFalsePositiveRate: number | null;
+    recall: null;
+    recallNote: string;
+  };
+  categorization: {
+    userCorrectionsLogged: number;
+    totalTransactions: number;
+    uncorrectedRatePct: number | null;
+  };
+}
+
+export interface AuthoritativeAnalyticsSummary {
+  currency: string;
+  months: {
+    month: string;
+    label: string;
+    income: number;
+    fixedExpenses: number;
+    discretionaryExpenses: number;
+    netSavings: number;
+  }[];
+  categoryDistribution: {
+    category: TransactionCategory;
+    amount: number;
+    percentage: number;
+  }[];
+  liquidReserves: number;
+  avgMonthlyIncome: number;
+  avgMonthlyExpense: number;
+  measuredSavingsRatePct: number | null;
+  emergencyRunwayMonths: number | null;
+  cadence: {
+    weekdayAmount: number;
+    weekendAmount: number;
+    weekdayPct: number;
+    weekendPct: number;
+  };
+  essentialSplit: {
+    fixedAmount: number;
+    discretionaryAmount: number;
+    fixedPct: number;
+    discretionaryPct: number;
+  };
+  insufficientData: boolean;
 }
 
 export interface BudgetRecommendation {

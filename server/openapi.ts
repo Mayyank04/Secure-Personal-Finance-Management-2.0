@@ -1180,6 +1180,57 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
         responses: { 200: { description: 'Rule deleted' }, 404: { description: 'Rule not found' } },
       },
     },
+    '/api/forecast': {
+      get: {
+        summary: 'Chronologically Backtested Multi-Horizon Spending Forecast (7D / 30D / 90D)',
+        tags: ['Financial Intelligence'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        parameters: [
+          { name: 'horizon', in: 'query', schema: { type: 'string', enum: ['7D', '30D', '90D'], default: '30D' } },
+        ],
+        responses: { 200: { description: 'Validated forecast with train/test MAE/RMSE/sMAPE or honest insufficient-data disclosure' } },
+      },
+    },
+    '/api/anomalies': {
+      get: {
+        summary: 'Leave-One-Out Robust Anomaly Detection with Refund Netting & Persisted Review States',
+        tags: ['Financial Intelligence'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Explainable anomalies reconciled with user review feedback' } },
+      },
+    },
+    '/api/anomalies/{id}/action': {
+      post: {
+        summary: 'Dismiss, Confirm Normal, Report Suspicious, or Correct Category on Flagged Anomaly',
+        tags: ['Financial Intelligence'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Feedback persisted and optional category correction applied' }, 404: { description: 'Transaction not found' } },
+      },
+    },
+    '/api/cashflow/forecast': {
+      get: {
+        summary: 'Authoritative 30-Day Cash-Flow Projection & Cash Shortage Diagnosis',
+        tags: ['Financial Intelligence'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Cash-flow timeline with explicit shortage explanation if projected balance dips below zero' } },
+      },
+    },
+    '/api/analytics/summary': {
+      get: {
+        summary: 'Authoritative Multi-Month Fixed vs Discretionary Spending, Savings Rate & Emergency Runway',
+        tags: ['Financial Intelligence'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Ledger-derived analytics summary with zero hardcoded fallback figures' } },
+      },
+    },
+    '/api/ai/model-metrics': {
+      get: {
+        summary: 'Measured-Only Forecast Backtest & User-Reviewed Anomaly Precision Metrics',
+        tags: ['Financial Intelligence'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Honest measured evaluation metrics (returns null where unlabelled)' } },
+      },
+    },
   },
 };
 
