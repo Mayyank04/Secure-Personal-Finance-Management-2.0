@@ -1078,21 +1078,91 @@ class ApiClient {
     });
   }
 
-  async previewCSV(data: { csvContent: string; customMapping?: any }) {
+  async previewCSV(data: {
+    csvContent?: string;
+    fileBase64?: string;
+    fileName?: string;
+    accountId?: string;
+    customMapping?: Record<string, string | undefined>;
+    dateFormat?: 'AUTO' | 'YMD' | 'MDY' | 'DMY';
+  }) {
     return this.request<any>('/api/import/csv-preview', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  async confirmCSVImport(data: { accountId?: string; rows: any[] }) {
-    return this.request<{ message: string; importedCount: number; transactions: any[] }>(
-      '/api/import/csv-confirm',
+  async confirmCSVImport(
+    data: {
+      accountId?: string;
+      fileName?: string;
+      fileHash?: string;
+      detectedCurrency?: string | null;
+      totalRows?: number;
+      skippedCount?: number;
+      skipDuplicates?: boolean;
+      rows: any[];
+    },
+    idempotencyKey?: string
+  ) {
+    return this.request<{
+      message: string;
+      batch: any;
+      importedCount: number;
+      skippedCount: number;
+      failedCount: number;
+      failedRows?: any[];
+      transactions: any[];
+      updatedAccountBalance?: number;
+    }>('/api/import/csv-confirm', {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(data),
+    });
+  }
+
+  async getImportBatches() {
+    return this.request<{ batches: any[] }>('/api/import/batches');
+  }
+
+  async rollbackImportBatch(batchId: string, idempotencyKey?: string) {
+    return this.request<{
+      message: string;
+      batch: any;
+      deletedCount: number;
+      accountId?: string;
+      updatedAccountBalance?: number;
+    }>(`/api/import/batches/${batchId}/rollback`, {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    });
+  }
+
+  async downloadImportBatchCsv(batchId: string, mode: 'transactions' | 'errors' = 'transactions') {
+    const res = await fetch(
+      `/api/import/batches/${encodeURIComponent(batchId)}/export-csv?mode=${mode}`,
       {
-        method: 'POST',
-        body: JSON.stringify(data),
+        credentials: 'include',
+        headers: { 'X-Auth-Mode': 'cookie' },
       }
     );
+    if (!res.ok) {
+      let errMsg = 'Failed to export batch CSV';
+      try {
+        const err = await res.json();
+        if (err.error) errMsg = err.error;
+      } catch {}
+      throw new Error(errMsg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `cipherledger-${batchId}-${mode}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   async getReceipts() {

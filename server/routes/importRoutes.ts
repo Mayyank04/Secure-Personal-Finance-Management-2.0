@@ -2,376 +2,548 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { db } from '../db.js';
 import { getDatabaseAdapter } from '../db/index.js';
-import { persistentSqlite } from '../database.js';
-import { cleanTransactionDescription, predictTransactionCategory } from '../ai_ml.js';
 import { blockchainAdapter } from '../blockchain.js';
-import { Transaction, TransactionCategory, PaymentMethod } from '../types.js';
+import { cleanTransactionDescription, predictTransactionCategory } from '../ai_ml.js';
+import { roundMoney } from '../core/money.js';
+import { sendError, sendSuccess, isValidIsoDate } from '../apiResponse.js';
+import { idempotencyMiddleware } from '../middleware/idempotency.js';
+import {
+  ImportBatchErrorItem,
+  ImportBatchRecord,
+  Transaction,
+  BlockchainRecord,
+} from '../types.js';
+import {
+  MAX_STATEMENT_ROWS,
+  StatementDateFormat,
+  computeTransactionFingerprint,
+  normalizeCategory,
+  normalizePaymentMethod,
+  parseStatementPreview,
+  serializeCsv,
+  validateAndDecodeStatementInput,
+} from '../services/statementImportService.js';
 
 export const importRouter = Router();
 
-interface ColumnMapping {
-  dateColumn: string;
-  descriptionColumn: string;
-  amountColumn?: string;
-  debitColumn?: string;
-  creditColumn?: string;
-  typeColumn?: string;
-  categoryColumn?: string;
-  methodColumn?: string;
-}
+const VALID_DATE_FORMATS: StatementDateFormat[] = ['AUTO', 'YMD', 'MDY', 'DMY'];
 
-interface ParsedPreviewRow {
-  rowIndex: number;
-  rawDate: string;
-  parsedDate: string;
-  rawDescription: string;
-  cleanDescription: string;
-  rawAmount: string;
-  parsedAmount: number;
-  type: 'INCOME' | 'EXPENSE';
-  predictedCategory: TransactionCategory;
-  aiConfidence: number;
-  paymentMethod: PaymentMethod;
-  merchant: string;
-  isDuplicate: boolean;
-  duplicateReason?: string;
-  isValid: boolean;
-  validationError?: string;
-}
-
-function parseCSVLine(line: string, delimiter: string = ','): string[] {
-  const values: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"' || ch === "'") {
-      inQuotes = !inQuotes;
-    } else if (ch === delimiter && !inQuotes) {
-      values.push(cur.trim().replace(/^["']|["']$/g, ''));
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  values.push(cur.trim().replace(/^["']|["']$/g, ''));
-  return values;
-}
-
-function normalizeDate(raw: string): string {
-  if (!raw) return new Date().toISOString().split('T')[0];
-  const cleaned = raw.trim();
-
-  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) return cleaned;
-
-  const dmyMatch = cleaned.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/);
-  if (dmyMatch) {
-    const [, d, m, y] = dmyMatch;
-    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-  }
-
-  const mdyMatch = cleaned.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (mdyMatch) {
-    const [, m, d, y] = mdyMatch;
-    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-  }
-
-  const d = new Date(cleaned);
-  if (!isNaN(d.getTime())) {
-    return d.toISOString().split('T')[0];
-  }
-
-  return new Date().toISOString().split('T')[0];
-}
-
-importRouter.post('/csv-preview', (req: Request, res: Response) => {
-  try {
-    const userId = (req as any).userId;
-    const { csvContent, customMapping } = req.body;
-
-    if (!csvContent || typeof csvContent !== 'string' || csvContent.trim().length === 0) {
-      return res.status(400).json({ error: 'Please provide CSV content to analyze.' });
-    }
-
-    const lines = csvContent
-      .split(/\r?\n/)
-      .map(l => l.trim())
-      .filter(l => l.length > 0);
-
-    if (lines.length < 2) {
-      return res.status(400).json({ error: 'CSV must contain at least a header row and one data row.' });
-    }
-
-    const headerLine = lines[0];
-    const commaCount = (headerLine.match(/,/g) || []).length;
-    const semiCount = (headerLine.match(/;/g) || []).length;
-    const tabCount = (headerLine.match(/\t/g) || []).length;
-    const delimiter = tabCount > commaCount && tabCount > semiCount ? '\t' : semiCount > commaCount ? ';' : ',';
-
-    const headers = parseCSVLine(headerLine, delimiter).map(h => h.trim());
-
-    let mapping: ColumnMapping = {
-      dateColumn: '',
-      descriptionColumn: '',
-    };
-
-    if (customMapping) {
-      mapping = { ...customMapping };
-    } else {
-      for (const h of headers) {
-        const lower = h.toLowerCase();
-        if (!mapping.dateColumn && (lower.includes('date') || lower.includes('time') || lower === 'txn_date')) {
-          mapping.dateColumn = h;
-        } else if (!mapping.descriptionColumn && (lower.includes('desc') || lower.includes('particular') || lower.includes('narration') || lower.includes('memo') || lower.includes('detail') || lower === 'payee')) {
-          mapping.descriptionColumn = h;
-        } else if (!mapping.amountColumn && (lower === 'amount' || lower === 'amt' || lower.includes('transaction amount'))) {
-          mapping.amountColumn = h;
-        } else if (!mapping.debitColumn && (lower.includes('debit') || lower.includes('withdrawal') || lower.includes('dr'))) {
-          mapping.debitColumn = h;
-        } else if (!mapping.creditColumn && (lower.includes('credit') || lower.includes('deposit') || lower.includes('cr'))) {
-          mapping.creditColumn = h;
-        } else if (!mapping.typeColumn && (lower === 'type' || lower.includes('txn_type'))) {
-          mapping.typeColumn = h;
-        } else if (!mapping.categoryColumn && (lower.includes('category') || lower.includes('tag'))) {
-          mapping.categoryColumn = h;
-        } else if (!mapping.methodColumn && (lower.includes('method') || lower.includes('mode') || lower.includes('channel'))) {
-          mapping.methodColumn = h;
-        }
-      }
-    }
-
-    if (!mapping.dateColumn || !mapping.descriptionColumn) {
-      return res.status(400).json({
-        error: 'Could not auto-detect Date or Description columns. Please verify the CSV header.',
-        detectedHeaders: headers,
-        mapping,
-      });
-    }
-
-    const userExistingTxs = db.getUserTransactions(userId);
-    const previewRows: ParsedPreviewRow[] = [];
-    let validCount = 0;
-    let duplicateCount = 0;
-
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i];
-      if (!line) continue;
-      const values = parseCSVLine(line, delimiter);
-      if (values.length < 2) continue;
-
-      const rowMap: Record<string, string> = {};
-      headers.forEach((h, idx) => {
-        rowMap[h] = values[idx] || '';
-      });
-
-      const rawDate = rowMap[mapping.dateColumn] || '';
-      const parsedDate = normalizeDate(rawDate);
-      const rawDesc = rowMap[mapping.descriptionColumn] || '';
-      const { cleaned, extractedMerchant } = cleanTransactionDescription(rawDesc);
-
-      let parsedAmount = 0;
-      let txType: 'INCOME' | 'EXPENSE' = 'EXPENSE';
-
-      if (mapping.debitColumn && rowMap[mapping.debitColumn] && parseFloat(rowMap[mapping.debitColumn].replace(/[^0-9.-]/g, '')) > 0) {
-        parsedAmount = Math.abs(parseFloat(rowMap[mapping.debitColumn].replace(/[^0-9.-]/g, '')));
-        txType = 'EXPENSE';
-      } else if (mapping.creditColumn && rowMap[mapping.creditColumn] && parseFloat(rowMap[mapping.creditColumn].replace(/[^0-9.-]/g, '')) > 0) {
-        parsedAmount = Math.abs(parseFloat(rowMap[mapping.creditColumn].replace(/[^0-9.-]/g, '')));
-        txType = 'INCOME';
-      } else if (mapping.amountColumn && rowMap[mapping.amountColumn]) {
-        const valStr = rowMap[mapping.amountColumn].replace(/[^0-9.-]/g, '');
-        const valNum = parseFloat(valStr);
-        if (!isNaN(valNum)) {
-          if (valNum < 0) {
-            parsedAmount = Math.abs(valNum);
-            txType = 'EXPENSE';
-          } else {
-            parsedAmount = valNum;
-            const explicitType = mapping.typeColumn ? rowMap[mapping.typeColumn]?.toLowerCase() : '';
-            if (explicitType.includes('credit') || explicitType.includes('deposit') || explicitType.includes('income')) {
-              txType = 'INCOME';
-            } else if (explicitType.includes('debit') || explicitType.includes('expense')) {
-              txType = 'EXPENSE';
-            } else {
-              txType = rawDesc.toLowerCase().includes('salary') || rawDesc.toLowerCase().includes('credit') ? 'INCOME' : 'EXPENSE';
-            }
-          }
-        }
-      }
-
-      let isValid = true;
-      let validationError: string | undefined;
-
-      if (!parsedAmount || isNaN(parsedAmount) || parsedAmount <= 0) {
-        isValid = false;
-        validationError = 'Missing or invalid transaction amount';
-      } else if (!rawDesc || rawDesc.trim().length === 0) {
-        isValid = false;
-        validationError = 'Missing transaction description';
-      }
-
-      let isDuplicate = false;
-      let duplicateReason: string | undefined;
-
-      if (isValid) {
-        const existingMatch = userExistingTxs.find(
-          t => t.date === parsedDate && Math.abs(t.amount - parsedAmount) < 0.01 && t.type === txType
-        );
-        if (existingMatch) {
-          isDuplicate = true;
-          duplicateReason = `Exact match found on ${parsedDate} (₹${parsedAmount} - "${existingMatch.description}")`;
-          duplicateCount++;
-        } else {
-          validCount++;
-        }
-      }
-
-      const aiCat = predictTransactionCategory(rawDesc, parsedAmount, txType);
-
-      let paymentMethod: PaymentMethod = 'Bank Transfer';
-      const descLower = rawDesc.toLowerCase();
-      if (descLower.includes('upi') || descLower.includes('@')) paymentMethod = 'UPI / Instant Transfer';
-      else if (descLower.includes('card') || descLower.includes('pos')) paymentMethod = 'Debit Card';
-      else if (descLower.includes('atm') || descLower.includes('cash')) paymentMethod = 'Cash';
-      else if (descLower.includes('neft') || descLower.includes('rtgs') || descLower.includes('imps')) paymentMethod = 'Bank Transfer';
-
-      previewRows.push({
-        rowIndex: i,
-        rawDate,
-        parsedDate,
-        rawDescription: rawDesc,
-        cleanDescription: cleaned,
-        rawAmount: String(rowMap[mapping.amountColumn || mapping.debitColumn || ''] || parsedAmount),
-        parsedAmount: Math.round(parsedAmount * 100) / 100,
-        type: txType,
-        predictedCategory: aiCat.predictedCategory,
-        aiConfidence: aiCat.confidence,
-        paymentMethod,
-        merchant: extractedMerchant,
-        isDuplicate,
-        duplicateReason,
-        isValid,
-        validationError,
-      });
-    }
-
-    return res.json({
-      detectedHeaders: headers,
-      mapping,
-      totalRows: previewRows.length,
-      summary: {
-        totalRows: previewRows.length,
-        validCount,
-        invalidCount: previewRows.length - validCount - duplicateCount,
-        duplicateCount,
-      },
-      previewRows,
-    });
-  } catch {
-    return res.status(500).json({ error: 'Failed to process statement CSV. Please verify file format.' });
-  }
-});
-
-importRouter.post('/csv-confirm', async (req: Request, res: Response) => {
+importRouter.post('/csv-preview', async (req: Request, res: Response) => {
   try {
     const userId = (req as any).userId;
     const adapter = getDatabaseAdapter();
-    const { accountId, rows } = req.body as {
-      accountId?: string;
-      rows: ParsedPreviewRow[];
-    };
+    const { csvContent, fileBase64, fileName, accountId, customMapping, dateFormat } =
+      req.body || {};
+
+    if (dateFormat !== undefined && !VALID_DATE_FORMATS.includes(dateFormat)) {
+      return sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        `dateFormat must be one of: ${VALID_DATE_FORMATS.join(', ')}.`
+      );
+    }
+
+    const decoded = validateAndDecodeStatementInput({ csvContent, fileBase64, fileName });
+    if (!decoded.ok) {
+      return sendError(res, decoded.statusCode, decoded.code, decoded.error);
+    }
+
+    let targetAccountCurrency: string | undefined;
+    if (accountId) {
+      const targetAccount = await adapter.getAccountForUser(String(accountId), userId);
+      if (!targetAccount) {
+        return sendError(
+          res,
+          404,
+          'ACCOUNT_NOT_FOUND',
+          'Selected target account was not found or is inaccessible.'
+        );
+      }
+      targetAccountCurrency = targetAccount.currency;
+    }
+
+    const { transactions: existingTransactions } = await adapter.queryTransactionsPaginated(
+      userId,
+      { page: 1, limit: 2000 }
+    );
+
+    const parsed = parseStatementPreview({
+      text: decoded.text,
+      fileName: decoded.fileName,
+      fileHash: decoded.fileHash,
+      encoding: decoded.encoding,
+      customMapping: customMapping && typeof customMapping === 'object' ? customMapping : null,
+      dateFormat: (dateFormat as StatementDateFormat) || 'AUTO',
+      existingTransactions,
+      targetAccountCurrency,
+    });
+
+    if (!parsed.ok) {
+      return res.status(parsed.statusCode).json({
+        success: false,
+        code: parsed.code,
+        error: parsed.error,
+        detectedHeaders: parsed.detectedHeaders,
+      });
+    }
+
+    return sendSuccess(res, 200, { ...parsed.preview });
+  } catch (err: any) {
+    return sendError(
+      res,
+      500,
+      'CSV_PREVIEW_ERROR',
+      'Failed to parse statement preview. Please verify the file format.'
+    );
+  }
+});
+
+importRouter.post('/csv-confirm', idempotencyMiddleware, async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).userId;
+    const adapter = getDatabaseAdapter();
+    const {
+      accountId,
+      fileName = 'statement.csv',
+      fileHash,
+      detectedCurrency,
+      totalRows,
+      skippedCount = 0,
+      skipDuplicates = false,
+      rows,
+    } = req.body || {};
 
     if (!Array.isArray(rows) || rows.length === 0) {
-      return res.status(400).json({ error: 'No transaction rows provided for import.' });
+      return sendError(res, 400, 'VALIDATION_ERROR', 'No transaction rows provided for import.');
+    }
+
+    if (rows.length > MAX_STATEMENT_ROWS) {
+      return sendError(
+        res,
+        400,
+        'TOO_MANY_ROWS',
+        `A single import batch cannot exceed ${MAX_STATEMENT_ROWS} rows. Split the statement into smaller files.`
+      );
     }
 
     let targetAccount = undefined;
     if (accountId) {
       targetAccount = (await adapter.getAccountForUser(String(accountId), userId)) || undefined;
       if (!targetAccount) {
-        const memAcc = db.accounts.get(String(accountId));
-        if (memAcc && memAcc.userId === userId) {
-          targetAccount = memAcc;
-        }
+        return sendError(
+          res,
+          403,
+          'ACCOUNT_OWNERSHIP_REQUIRED',
+          'Access denied: you cannot import transactions into an inaccessible financial account.'
+        );
       }
-      if (!targetAccount) {
-        return res.status(403).json({
-          error: 'Access Denied: You cannot import transactions into another user’s financial account.',
-          code: 'ACCOUNT_OWNERSHIP_REQUIRED',
-        });
+      if (targetAccount.status === 'CLOSED') {
+        return sendError(
+          res,
+          409,
+          'ACCOUNT_ARCHIVED',
+          'Cannot import transactions into an archived or closed account.'
+        );
       }
     } else {
       const userAccounts = await adapter.getAccountsForUser(userId);
-      targetAccount = userAccounts[0] || db.getUserAccounts(userId)[0];
+      targetAccount = userAccounts.find((a) => a.status !== 'CLOSED');
     }
 
-    const importedTxs: Transaction[] = [];
+    const existingFingerprints = new Set<string>();
+    if (skipDuplicates) {
+      const { transactions: existingTxs } = await adapter.queryTransactionsPaginated(userId, {
+        page: 1,
+        limit: 2000,
+      });
+      for (const tx of existingTxs) {
+        if (tx.isReversed) continue;
+        if (tx.type !== 'INCOME' && tx.type !== 'EXPENSE') continue;
+        existingFingerprints.add(
+          computeTransactionFingerprint({
+            date: tx.date,
+            amount: tx.amount,
+            type: tx.type,
+            description: tx.description,
+          })
+        );
+      }
+    }
 
-    for (const row of rows) {
-      if (!row.isValid || row.parsedAmount <= 0) continue;
+    const batchId = 'imp-' + crypto.randomBytes(6).toString('hex');
+    const nowIso = new Date().toISOString();
+    const safeFileName = String(fileName || 'statement.csv')
+      .trim()
+      .replace(/[\\/]/g, '_')
+      .slice(0, 180);
+    const resolvedFileHash =
+      typeof fileHash === 'string' && /^[a-f0-9]{64}$/i.test(fileHash)
+        ? fileHash.toLowerCase()
+        : crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+
+    const importedTxs: Transaction[] = [];
+    const ledgerRecords: BlockchainRecord[] = [];
+    const failedRows: ImportBatchErrorItem[] = [];
+    let resolvedSkipped = Math.max(0, Number(skippedCount) || 0);
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx] || {};
+      const rowIndex = Number.isInteger(row.rowIndex) ? Number(row.rowIndex) : idx + 2;
+
+      const dateStr = String(row.parsedDate || row.date || '').trim();
+      const rawDesc = String(row.rawDescription || row.description || '').trim();
+      const rawAmt = Number(row.parsedAmount ?? row.amount);
+      const rawType = String(row.type || 'EXPENSE').toUpperCase();
+
+      const rowErrors: string[] = [];
+      if (!isValidIsoDate(dateStr)) {
+        rowErrors.push(`Invalid ISO date "${dateStr || 'empty'}"`);
+      }
+      if (!rawDesc) {
+        rowErrors.push('Missing transaction description');
+      }
+      if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+        rowErrors.push('Amount must be a positive number');
+      }
+      if (rawType !== 'INCOME' && rawType !== 'EXPENSE') {
+        rowErrors.push(`Unsupported transaction type "${rawType}"`);
+      }
+
+      if (rowErrors.length > 0) {
+        failedRows.push({
+          rowIndex,
+          reason: rowErrors.join('; '),
+          rawDate: dateStr,
+          rawDescription: rawDesc,
+          rawAmount: String(row.rawAmount ?? row.parsedAmount ?? row.amount ?? ''),
+        });
+        continue;
+      }
+
+      const amount = roundMoney(rawAmt, 'Imported transaction amount');
+      const txType = rawType as 'INCOME' | 'EXPENSE';
+
+      if (skipDuplicates) {
+        const fp = computeTransactionFingerprint({
+          date: dateStr,
+          amount,
+          type: txType,
+          description: rawDesc,
+        });
+        if (existingFingerprints.has(fp)) {
+          resolvedSkipped++;
+          continue;
+        }
+        existingFingerprints.add(fp);
+      }
+
+      const { cleaned, extractedMerchant } = cleanTransactionDescription(rawDesc);
+      const aiCat = predictTransactionCategory(rawDesc, amount, txType);
+      const category = normalizeCategory(
+        row.predictedCategory || row.category,
+        aiCat.predictedCategory
+      );
+      const paymentMethod = normalizePaymentMethod(row.paymentMethod, rawDesc);
+      const merchant =
+        (typeof row.merchant === 'string' && row.merchant.trim()) ||
+        extractedMerchant ||
+        rawDesc.slice(0, 48);
 
       const txId = 'tx-' + crypto.randomBytes(8).toString('hex');
       const canonicalData = {
         id: txId,
         userId,
-        date: row.parsedDate,
-        amount: Number(row.parsedAmount),
-        type: row.type,
-        category: row.predictedCategory,
-        merchant: row.merchant,
+        date: dateStr,
+        amount,
+        type: txType,
+        category,
+        merchant,
       };
 
       const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
       const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+      ledgerRecords.push(onChainRecord);
 
-      const newTx: Transaction = {
+      importedTxs.push({
         id: txId,
         userId,
         accountId: targetAccount?.id,
         accountName: targetAccount?.name,
-        date: row.parsedDate,
-        description: row.rawDescription,
-        cleanDescription: row.cleanDescription,
-        amount: Number(row.parsedAmount),
-        type: row.type,
-        category: row.predictedCategory,
-        paymentMethod: row.paymentMethod,
-        merchant: row.merchant,
-        notes: `Imported via CSV Bank Statement`,
+        importBatchId: batchId,
+        date: dateStr,
+        description: rawDesc.slice(0, 240),
+        cleanDescription: (row.cleanDescription || cleaned || rawDesc).slice(0, 240),
+        amount,
+        type: txType,
+        category,
+        paymentMethod,
+        merchant: merchant.slice(0, 120),
+        notes: `Imported from ${safeFileName} (Batch ${batchId})`,
         source: 'CSV_IMPORT',
-        aiConfidence: row.aiConfidence,
-        aiPredictedCategory: row.predictedCategory,
+        aiConfidence: Number.isFinite(Number(row.aiConfidence))
+          ? Math.min(100, Math.max(0, Number(row.aiConfidence)))
+          : aiCat.confidence,
+        aiPredictedCategory: aiCat.predictedCategory,
         userCorrected: false,
         blockchainHash,
         blockNumber: onChainRecord.blockNumber,
         blockchainVerified: true,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-
-      db.transactions.set(txId, newTx);
-      importedTxs.push(newTx);
-
-      if (targetAccount) {
-        db.updateAccountBalance(targetAccount.id, newTx.amount, newTx.type === 'INCOME');
-      }
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
     }
 
-    db.recordAuditEvent({
+    if (importedTxs.length === 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'NO_VALID_ROWS',
+        error:
+          failedRows.length > 0
+            ? `All ${failedRows.length} submitted row(s) failed validation.`
+            : 'No new valid transactions remained to import after duplicate filtering.',
+        failedRows,
+        skippedCount: resolvedSkipped,
+      });
+    }
+
+    const batchRecord: ImportBatchRecord = {
+      id: batchId,
       userId,
-      eventType: 'CSV_STATEMENT_IMPORTED',
-      description: `Imported ${importedTxs.length} transactions from CSV statement.`,
-    });
-
-    persistentSqlite.syncFromMemoryDb(db);
-
-    return res.status(201).json({
-      message: `Successfully imported ${importedTxs.length} statement rows and anchored to blockchain ledger.`,
+      accountId: targetAccount?.id,
+      fileName: safeFileName,
+      fileHash: resolvedFileHash,
+      detectedCurrency:
+        typeof detectedCurrency === 'string' && detectedCurrency.trim()
+          ? detectedCurrency.trim().toUpperCase().slice(0, 12)
+          : targetAccount?.currency,
+      totalRows: Math.max(Number(totalRows) || rows.length, importedTxs.length + failedRows.length),
       importedCount: importedTxs.length,
+      skippedCount: resolvedSkipped,
+      failedCount: failedRows.length,
+      netBalanceDelta: 0,
+      status: 'COMPLETED',
+      errors: failedRows,
+      importedTransactionIds: importedTxs.map((t) => t.id),
+      createdAt: nowIso,
+    };
+
+    const commitRes = await adapter.commitImportBatchAtomic({
+      batch: batchRecord,
       transactions: importedTxs,
+      account: targetAccount,
+      auditEvent: {
+        id: 'aud-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        eventType: 'CSV_STATEMENT_IMPORTED',
+        description: `Imported ${importedTxs.length} transaction(s) from "${safeFileName}" (batch ${batchId}, skipped ${resolvedSkipped}, failed ${failedRows.length}).`,
+        timestamp: nowIso,
+        ipAddress: req.ip || '127.0.0.1',
+        userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
+        blockchainTxId: ledgerRecords[0]?.sha256Hash,
+      },
+      ledgerRecords,
     });
+
+    for (const tx of importedTxs) {
+      db.transactions.set(tx.id, tx);
+    }
+    if (targetAccount && commitRes.updatedBalance !== undefined) {
+      targetAccount.currentBalance = commitRes.updatedBalance;
+      targetAccount.availableBalance =
+        commitRes.updatedAvailableBalance ?? commitRes.updatedBalance;
+      db.accounts.set(targetAccount.id, targetAccount);
+    }
+
+    return sendSuccess(
+      res,
+      201,
+      {
+        batch: commitRes.batch,
+        importedCount: importedTxs.length,
+        skippedCount: resolvedSkipped,
+        failedCount: failedRows.length,
+        failedRows,
+        transactions: importedTxs,
+        updatedAccountBalance: commitRes.updatedBalance,
+      },
+      `Imported ${importedTxs.length} transaction(s) from ${safeFileName}.`
+    );
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (msg === 'ACCOUNT_ARCHIVED') {
+      return sendError(
+        res,
+        409,
+        'ACCOUNT_ARCHIVED',
+        'Cannot import transactions into an archived or closed account.'
+      );
+    }
+    if (msg === 'TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED') {
+      return sendError(
+        res,
+        403,
+        'ACCOUNT_OWNERSHIP_REQUIRED',
+        'Target account not found or unauthorized.'
+      );
+    }
+    return sendError(res, 500, 'CSV_IMPORT_ERROR', 'Failed to commit statement import batch.');
+  }
+});
+
+importRouter.get('/batches', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).userId;
+    const adapter = getDatabaseAdapter();
+    const batches = await adapter.getImportBatchesForUser(userId);
+    return sendSuccess(res, 200, { batches });
   } catch {
-    return res.status(500).json({ error: 'Failed to import CSV statement records.' });
+    return sendError(res, 500, 'IMPORT_BATCHES_FETCH_ERROR', 'Failed to fetch import history.');
+  }
+});
+
+importRouter.get('/batches/:id', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).userId;
+    const adapter = getDatabaseAdapter();
+    const batch = await adapter.getImportBatchForUser(req.params.id, userId);
+    if (!batch) {
+      return sendError(res, 404, 'IMPORT_BATCH_NOT_FOUND', 'Import batch not found.');
+    }
+    const transactions = await adapter.getTransactionsByImportBatch(batch.id, userId);
+    return sendSuccess(res, 200, { batch, transactions });
+  } catch {
+    return sendError(res, 500, 'IMPORT_BATCH_FETCH_ERROR', 'Failed to retrieve import batch.');
+  }
+});
+
+importRouter.post(
+  '/batches/:id/rollback',
+  idempotencyMiddleware,
+  async (req: Request, res: Response) => {
+    try {
+      const userId = (req as any).userId;
+      const batchId = req.params.id;
+      const adapter = getDatabaseAdapter();
+      const nowIso = new Date().toISOString();
+
+      const result = await adapter.rollbackImportBatchAtomic({
+        batchId,
+        userId,
+        auditEvent: {
+          id: 'aud-' + crypto.randomBytes(6).toString('hex'),
+          userId,
+          eventType: 'CSV_IMPORT_ROLLED_BACK',
+          description: `Rolled back statement import batch ${batchId}.`,
+          timestamp: nowIso,
+          ipAddress: req.ip || '127.0.0.1',
+          userAgent: (req.headers['user-agent'] as string) || 'Modern Web Client',
+        },
+      });
+
+      for (const txId of result.deletedTransactionIds) {
+        db.transactions.delete(txId);
+      }
+      if (result.accountId && result.updatedBalance !== undefined) {
+        const memAcc = db.accounts.get(result.accountId);
+        if (memAcc) {
+          memAcc.currentBalance = result.updatedBalance;
+          memAcc.availableBalance = result.updatedAvailableBalance ?? result.updatedBalance;
+          db.accounts.set(result.accountId, memAcc);
+        }
+      }
+
+      return sendSuccess(
+        res,
+        200,
+        {
+          batch: result.batch,
+          deletedCount: result.deletedCount,
+          accountId: result.accountId,
+          updatedAccountBalance: result.updatedBalance,
+        },
+        `Rolled back batch ${batchId} and removed ${result.deletedCount} imported transaction(s).`
+      );
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg === 'IMPORT_BATCH_NOT_FOUND') {
+        return sendError(res, 404, 'IMPORT_BATCH_NOT_FOUND', 'Import batch not found.');
+      }
+      if (msg === 'BATCH_ALREADY_ROLLED_BACK') {
+        return sendError(
+          res,
+          409,
+          'BATCH_ALREADY_ROLLED_BACK',
+          'This import batch has already been rolled back.'
+        );
+      }
+      return sendError(res, 500, 'IMPORT_ROLLBACK_ERROR', 'Failed to roll back import batch.');
+    }
+  }
+);
+
+importRouter.get('/batches/:id/export-csv', async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).userId;
+    const batchId = req.params.id;
+    const adapter = getDatabaseAdapter();
+
+    const batch = await adapter.getImportBatchForUser(batchId, userId);
+    if (!batch) {
+      return sendError(res, 404, 'IMPORT_BATCH_NOT_FOUND', 'Import batch not found.');
+    }
+
+    const mode = req.query.mode === 'errors' ? 'errors' : 'transactions';
+    let csvBody = '';
+    if (mode === 'errors') {
+      csvBody = serializeCsv(
+        ['RowNumber', 'Reason', 'RawDate', 'RawDescription', 'RawAmount'],
+        (batch.errors || []).map((e) => [
+          e.rowIndex,
+          e.reason,
+          e.rawDate || '',
+          e.rawDescription || '',
+          e.rawAmount || '',
+        ])
+      );
+    } else {
+      const txs = await adapter.getTransactionsByImportBatch(batch.id, userId);
+      csvBody = serializeCsv(
+        [
+          'ID',
+          'Date',
+          'Description',
+          'Amount',
+          'Type',
+          'Category',
+          'Merchant',
+          'PaymentMethod',
+          'LedgerHash',
+        ],
+        txs.map((t) => [
+          t.id,
+          t.date,
+          t.description,
+          t.amount,
+          t.type,
+          t.category,
+          t.merchant,
+          t.paymentMethod,
+          t.blockchainHash,
+        ])
+      );
+    }
+
+    const safeSlug = batch.id.replace(/[^a-zA-Z0-9_-]/g, '');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="cipherledger-${safeSlug}-${mode}.csv"`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.status(200).send(csvBody);
+  } catch {
+    return sendError(res, 500, 'IMPORT_EXPORT_ERROR', 'Failed to export statement batch CSV.');
   }
 });

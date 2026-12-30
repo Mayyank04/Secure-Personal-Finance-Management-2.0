@@ -280,6 +280,7 @@ export interface Transaction {
   adjustmentDirection?: 'CREDIT' | 'DEBIT';
   reversedTransactionId?: string;
   isReversed?: boolean;
+  importBatchId?: string;
   blockchainHash: string;
   blockNumber: number;
   blockchainVerified: boolean;
@@ -824,4 +825,33 @@ export interface KycRecord {
   rejectionReason?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type ImportBatchStatus = 'COMPLETED' | 'ROLLED_BACK' | 'FAILED';
+
+export interface ImportBatchErrorItem {
+  rowIndex: number;
+  reason: string;
+  rawDate?: string;
+  rawDescription?: string;
+  rawAmount?: string;
+}
+
+export interface ImportBatchRecord {
+  id: string;
+  userId: string;
+  accountId?: string;
+  fileName: string;
+  fileHash: string;
+  detectedCurrency?: string;
+  totalRows: number;
+  importedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  netBalanceDelta: number;
+  status: ImportBatchStatus;
+  errors: ImportBatchErrorItem[];
+  importedTransactionIds: string[];
+  createdAt: string;
+  rolledBackAt?: string;
 }

@@ -31,6 +31,7 @@ import {
 } from '../../types';
 import { api } from '../../lib/api';
 import { formatCurrency, formatDate, truncateHash } from '../../lib/utils';
+import { serializeCsv } from '../../lib/csvSafe';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { TableSkeleton } from '../common/Skeleton';
@@ -651,20 +652,20 @@ export const TransactionsView: React.FC = () => {
       ];
       const rows = transactions.map((t) => [
         t.date,
-        `"${(t.description || '').replace(/"/g, '""')}"`,
+        t.description || '',
         t.amount,
         t.type,
         t.transferDirection || '',
         t.adjustmentDirection || '',
         t.isReversed ? 'YES' : 'NO',
         t.category,
-        `"${(t.accountName || accountById.get(t.accountId || '')?.name || '').replace(/"/g, '""')}"`,
-        `"${(t.paymentMethod || '').replace(/"/g, '""')}"`,
-        `"${(t.merchant || '').replace(/"/g, '""')}"`,
+        t.accountName || accountById.get(t.accountId || '')?.name || '',
+        t.paymentMethod || '',
+        t.merchant || '',
         t.blockchainHash || '',
         t.blockNumber || 0,
       ]);
-      const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      const csvContent = serializeCsv(headers, rows);
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

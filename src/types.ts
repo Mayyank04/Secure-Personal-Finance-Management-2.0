@@ -92,6 +92,7 @@ export interface Transaction {
   adjustmentDirection?: 'CREDIT' | 'DEBIT';
   reversedTransactionId?: string;
   isReversed?: boolean;
+  importBatchId?: string;
   blockchainHash: string;
   blockNumber: number;
   blockchainVerified: boolean;
@@ -953,4 +954,92 @@ export interface KycRecord {
   rejectionReason?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type ImportBatchStatus = 'COMPLETED' | 'ROLLED_BACK' | 'FAILED';
+export type StatementDateFormat = 'AUTO' | 'YMD' | 'MDY' | 'DMY';
+
+export interface StatementColumnMapping {
+  dateColumn: string;
+  descriptionColumn: string;
+  amountColumn?: string;
+  debitColumn?: string;
+  creditColumn?: string;
+  typeColumn?: string;
+  categoryColumn?: string;
+  methodColumn?: string;
+  currencyColumn?: string;
+}
+
+export interface ImportBatchErrorItem {
+  rowIndex: number;
+  reason: string;
+  rawDate?: string;
+  rawDescription?: string;
+  rawAmount?: string;
+}
+
+export interface StatementPreviewRow {
+  rowIndex: number;
+  rawDate: string;
+  parsedDate: string;
+  rawDescription: string;
+  cleanDescription: string;
+  rawAmount: string;
+  parsedAmount: number;
+  type: 'INCOME' | 'EXPENSE';
+  detectedCurrency?: string;
+  predictedCategory: TransactionCategory;
+  aiConfidence: number;
+  paymentMethod: PaymentMethod;
+  merchant: string;
+  fingerprint: string;
+  isDuplicate: boolean;
+  isIntraFileDuplicate: boolean;
+  duplicateReason?: string;
+  isValid: boolean;
+  validationError?: string;
+}
+
+export interface StatementPreviewResponse {
+  fileName: string;
+  fileHash: string;
+  encoding: string;
+  delimiter: string;
+  detectedHeaders: string[];
+  mapping: StatementColumnMapping;
+  detectedDateFormat: Exclude<StatementDateFormat, 'AUTO'>;
+  detectedCurrency: string | null;
+  currencyMismatchWarning: string | null;
+  totalRows: number;
+  truncatedRowCount: number;
+  summary: {
+    totalRows: number;
+    validCount: number;
+    invalidCount: number;
+    duplicateCount: number;
+    intraFileDuplicateCount: number;
+  };
+  errors: ImportBatchErrorItem[];
+  previewRows: StatementPreviewRow[];
+  localProcessingNotice: string;
+}
+
+export interface ImportBatchRecord {
+  id: string;
+  userId: string;
+  accountId?: string;
+  fileName: string;
+  fileHash: string;
+  detectedCurrency?: string;
+  totalRows: number;
+  importedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  netBalanceDelta: number;
+  status: ImportBatchStatus;
+  errors: ImportBatchErrorItem[];
+  importedTransactionIds: string[];
+  createdAt: string;
+  rolledBackAt?: string;
 }

@@ -36,6 +36,8 @@ import {
   AuditEvent,
   UserSession,
   KycRecord,
+  ImportBatchRecord,
+  ImportBatchStatus,
   BlockchainBlock,
   BlockchainRecord,
 } from '../types.js';
@@ -3553,6 +3555,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
     return this.withTransaction(async (tx) => {
       let deleted = 0;
       deleted += await tx.execute(`DELETE FROM transactions WHERE user_id = $1;`, [userId]);
+      deleted += await tx.execute(`DELETE FROM import_batches WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM bills WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM subscriptions WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM goal_contributions WHERE user_id = $1;`, [userId]);
@@ -4527,5 +4530,349 @@ export class PostgresAdapter implements IDatabaseAdapter {
     } catch {
       return { blocks: [], records: [] };
     }
+  }
+
+  private mapImportBatchRow(r: any): ImportBatchRecord {
+    return {
+      id: String(r.id),
+      userId: String(r.user_id),
+      accountId: r.account_id ? String(r.account_id) : undefined,
+      fileName: String(r.file_name),
+      fileHash: String(r.file_hash),
+      detectedCurrency: r.detected_currency ? String(r.detected_currency) : undefined,
+      totalRows: Number(r.total_rows || 0),
+      importedCount: Number(r.imported_count || 0),
+      skippedCount: Number(r.skipped_count || 0),
+      failedCount: Number(r.failed_count || 0),
+      netBalanceDelta: Number(r.net_balance_delta || 0),
+      status: String(r.status || 'COMPLETED') as ImportBatchStatus,
+      errors: r.errors_json ? JSON.parse(String(r.errors_json)) : [],
+      importedTransactionIds: r.imported_tx_ids_json
+        ? JSON.parse(String(r.imported_tx_ids_json))
+        : [],
+      createdAt: String(r.created_at),
+      rolledBackAt: r.rolled_back_at ? String(r.rolled_back_at) : undefined,
+    };
+  }
+
+  public async getImportBatchesForUser(userId: string): Promise<ImportBatchRecord[]> {
+    const rows = await this.query(
+      `SELECT * FROM import_batches WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50;`,
+      [userId]
+    );
+    return rows.map((r) => this.mapImportBatchRow(r));
+  }
+
+  public async getImportBatchForUser(
+    batchId: string,
+    userId: string
+  ): Promise<ImportBatchRecord | null> {
+    const rows = await this.query(`SELECT * FROM import_batches WHERE id = $1 AND user_id = $2;`, [
+      batchId,
+      userId,
+    ]);
+    if (rows.length === 0) return null;
+    return this.mapImportBatchRow(rows[0]);
+  }
+
+  public async getTransactionsByImportBatch(
+    batchId: string,
+    userId: string
+  ): Promise<Transaction[]> {
+    const rows = await this.query(
+      `SELECT * FROM transactions WHERE user_id = $1 AND import_batch_id = $2 ORDER BY date DESC, created_at DESC;`,
+      [userId, batchId]
+    );
+    return rows.map((r: any) => ({
+      id: r.id,
+      userId: r.user_id,
+      accountId: r.account_id || undefined,
+      receiptId: r.receipt_id || undefined,
+      billId: r.bill_id || undefined,
+      importBatchId: r.import_batch_id || undefined,
+      source: r.source || 'CSV_IMPORT',
+      date: r.date,
+      description: r.description,
+      cleanDescription: r.clean_description || r.description,
+      amount: Number(r.amount),
+      type: r.type,
+      category: r.category,
+      paymentMethod: r.payment_method,
+      merchant: r.merchant,
+      notes: r.notes || undefined,
+      isRecurring: Boolean(r.is_recurring),
+      recurringFrequency: r.recurring_frequency || undefined,
+      aiConfidence: Number(r.ai_confidence || 90),
+      aiPredictedCategory: r.ai_predicted_category || r.category,
+      userCorrected: Boolean(r.user_corrected),
+      isReversed: Boolean(r.is_reversed),
+      blockchainHash: r.blockchain_hash,
+      blockNumber: Number(r.block_number || 0),
+      blockchainVerified: Boolean(r.blockchain_verified),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public async commitImportBatchAtomic(data: {
+    batch: ImportBatchRecord;
+    transactions: Transaction[];
+    account?: FinancialAccount;
+    auditEvent: AuditEvent;
+    ledgerRecords: BlockchainRecord[];
+  }): Promise<{
+    batch: ImportBatchRecord;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+      const nowIso = new Date().toISOString();
+
+      let lockedAccRow: any = null;
+      if (data.account) {
+        const accRows = await tx.query(
+          `SELECT current_balance, account_type, credit_limit, status FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+          [data.account.id, data.batch.userId]
+        );
+        if (accRows.length === 0) {
+          throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        }
+        if (String(accRows[0].status || 'ACTIVE').toUpperCase() === 'CLOSED') {
+          throw new Error('ACCOUNT_ARCHIVED');
+        }
+        lockedAccRow = accRows[0];
+      }
+
+      let netDelta = 0;
+      for (const t of data.transactions) {
+        const amt = roundMoney(t.amount, 'Imported transaction amount');
+        t.amount = amt;
+        const delta = computeTransactionBalanceDelta(t.type, amt, {
+          transferDirection: t.transferDirection,
+          adjustmentDirection: t.adjustmentDirection,
+        });
+        netDelta = addMoney(netDelta, delta);
+      }
+
+      const persistedBatch: ImportBatchRecord = {
+        ...data.batch,
+        netBalanceDelta: netDelta,
+        importedCount: data.transactions.length,
+        importedTransactionIds: data.transactions.map((t) => t.id),
+      };
+
+      await tx.execute(
+        `INSERT INTO import_batches (id, user_id, account_id, file_name, file_hash, detected_currency, total_rows, imported_count, skipped_count, failed_count, net_balance_delta, status, errors_json, imported_tx_ids_json, created_at, rolled_back_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);`,
+        [
+          persistedBatch.id,
+          persistedBatch.userId,
+          persistedBatch.accountId || null,
+          persistedBatch.fileName,
+          persistedBatch.fileHash,
+          persistedBatch.detectedCurrency || null,
+          persistedBatch.totalRows,
+          persistedBatch.importedCount,
+          persistedBatch.skippedCount,
+          persistedBatch.failedCount,
+          formatMoneyDecimal(persistedBatch.netBalanceDelta),
+          persistedBatch.status,
+          JSON.stringify(persistedBatch.errors || []),
+          JSON.stringify(persistedBatch.importedTransactionIds || []),
+          persistedBatch.createdAt,
+          persistedBatch.rolledBackAt || null,
+        ]
+      );
+
+      for (const t of data.transactions) {
+        await tx.execute(
+          `INSERT INTO transactions (id, user_id, account_id, receipt_id, bill_id, import_batch_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26);`,
+          [
+            t.id,
+            t.userId,
+            data.account?.id || null,
+            null,
+            null,
+            persistedBatch.id,
+            'CSV_IMPORT',
+            t.date,
+            t.description,
+            t.cleanDescription || t.description,
+            formatMoneyDecimal(t.amount),
+            t.type,
+            t.category,
+            t.paymentMethod,
+            t.merchant,
+            t.notes || null,
+            0,
+            null,
+            t.aiConfidence ?? 90,
+            t.aiPredictedCategory || t.category,
+            0,
+            t.blockchainHash,
+            t.blockNumber || 0,
+            1,
+            t.createdAt,
+            t.updatedAt,
+          ]
+        );
+      }
+
+      if (data.account && lockedAccRow) {
+        updatedBalance = addMoney(Number(lockedAccRow.current_balance), netDelta);
+        updatedAvailableBalance = computeAvailableBalance(
+          String(lockedAccRow.account_type),
+          updatedBalance,
+          lockedAccRow.credit_limit !== null ? Number(lockedAccRow.credit_limit) : undefined
+        );
+        await tx.execute(
+          `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
+           WHERE id = $4 AND user_id = $5;`,
+          [
+            formatMoneyDecimal(updatedBalance),
+            formatMoneyDecimal(updatedAvailableBalance),
+            nowIso,
+            data.account.id,
+            data.batch.userId,
+          ]
+        );
+      }
+
+      const a = data.auditEvent;
+      await tx.execute(
+        `INSERT INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8);`,
+        [
+          a.id,
+          a.userId,
+          a.eventType,
+          a.description,
+          a.ipAddress,
+          a.blockchainTxId || null,
+          null,
+          a.timestamp,
+        ]
+      );
+
+      for (const rec of data.ledgerRecords) {
+        await tx.saveBlockchainRecord(rec);
+      }
+
+      return { batch: persistedBatch, updatedBalance, updatedAvailableBalance };
+    });
+  }
+
+  public async rollbackImportBatchAtomic(data: {
+    batchId: string;
+    userId: string;
+    auditEvent: AuditEvent;
+  }): Promise<{
+    batch: ImportBatchRecord;
+    deletedCount: number;
+    deletedTransactionIds: string[];
+    accountId?: string;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      const batchRows = await tx.query(
+        `SELECT * FROM import_batches WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+        [data.batchId, data.userId]
+      );
+      if (batchRows.length === 0) {
+        throw new Error('IMPORT_BATCH_NOT_FOUND');
+      }
+      const batch = this.mapImportBatchRow(batchRows[0]);
+      if (batch.status === 'ROLLED_BACK') {
+        throw new Error('BATCH_ALREADY_ROLLED_BACK');
+      }
+
+      const txRows = await tx.query(
+        `SELECT id, account_id, amount, type, transfer_direction, adjustment_direction FROM transactions WHERE user_id = $1 AND import_batch_id = $2;`,
+        [data.userId, data.batchId]
+      );
+
+      const deletedTransactionIds = txRows.map((r: any) => String(r.id));
+      const deltasByAccount = new Map<string, number>();
+
+      for (const r of txRows) {
+        if (!r.account_id) continue;
+        const accId = String(r.account_id);
+        const delta = computeTransactionBalanceDelta(String(r.type), Number(r.amount), {
+          transferDirection: r.transfer_direction || undefined,
+          adjustmentDirection: r.adjustment_direction || undefined,
+        });
+        deltasByAccount.set(accId, addMoney(deltasByAccount.get(accId) || 0, delta));
+      }
+
+      if (deletedTransactionIds.length > 0) {
+        await tx.execute(`DELETE FROM transactions WHERE user_id = $1 AND import_batch_id = $2;`, [
+          data.userId,
+          data.batchId,
+        ]);
+      }
+
+      const nowIso = new Date().toISOString();
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+      let updatedAccountId: string | undefined = batch.accountId;
+
+      const sortedAccountIds = Array.from(deltasByAccount.keys()).sort();
+      for (const accId of sortedAccountIds) {
+        const appliedDelta = deltasByAccount.get(accId) || 0;
+        const accRows = await tx.query(
+          `SELECT current_balance, account_type, credit_limit FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+          [accId, data.userId]
+        );
+        if (accRows.length === 0) continue;
+        const nextBal = subtractMoney(Number(accRows[0].current_balance), appliedDelta);
+        const nextAvail = computeAvailableBalance(
+          String(accRows[0].account_type),
+          nextBal,
+          accRows[0].credit_limit !== null ? Number(accRows[0].credit_limit) : undefined
+        );
+        await tx.execute(
+          `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
+           WHERE id = $4 AND user_id = $5;`,
+          [formatMoneyDecimal(nextBal), formatMoneyDecimal(nextAvail), nowIso, accId, data.userId]
+        );
+        updatedAccountId = accId;
+        updatedBalance = nextBal;
+        updatedAvailableBalance = nextAvail;
+      }
+
+      await tx.execute(
+        `UPDATE import_batches SET status = 'ROLLED_BACK', rolled_back_at = $1 WHERE id = $2 AND user_id = $3;`,
+        [nowIso, data.batchId, data.userId]
+      );
+
+      const a = data.auditEvent;
+      await tx.execute(
+        `INSERT INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8);`,
+        [
+          a.id,
+          a.userId,
+          a.eventType,
+          a.description,
+          a.ipAddress,
+          a.blockchainTxId || null,
+          null,
+          a.timestamp,
+        ]
+      );
+
+      return {
+        batch: { ...batch, status: 'ROLLED_BACK', rolledBackAt: nowIso },
+        deletedCount: deletedTransactionIds.length,
+        deletedTransactionIds,
+        accountId: updatedAccountId,
+        updatedBalance,
+        updatedAvailableBalance,
+      };
+    });
   }
 }

@@ -18,6 +18,7 @@ import {
   AuditEvent,
   UserSession,
   KycRecord,
+  ImportBatchRecord,
   BlockchainBlock,
   BlockchainRecord,
 } from '../types.js';
@@ -390,4 +391,31 @@ export interface IDatabaseAdapter {
   saveBlockchainBlock(block: BlockchainBlock): Promise<void>;
   saveBlockchainRecord(record: BlockchainRecord): Promise<void>;
   loadBlockchainState(): Promise<{ blocks: BlockchainBlock[]; records: BlockchainRecord[] }>;
+
+  getImportBatchesForUser(userId: string): Promise<ImportBatchRecord[]>;
+  getImportBatchForUser(batchId: string, userId: string): Promise<ImportBatchRecord | null>;
+  getTransactionsByImportBatch(batchId: string, userId: string): Promise<Transaction[]>;
+  commitImportBatchAtomic(data: {
+    batch: ImportBatchRecord;
+    transactions: Transaction[];
+    account?: FinancialAccount;
+    auditEvent: AuditEvent;
+    ledgerRecords: BlockchainRecord[];
+  }): Promise<{
+    batch: ImportBatchRecord;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }>;
+  rollbackImportBatchAtomic(data: {
+    batchId: string;
+    userId: string;
+    auditEvent: AuditEvent;
+  }): Promise<{
+    batch: ImportBatchRecord;
+    deletedCount: number;
+    deletedTransactionIds: string[];
+    accountId?: string;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }>;
 }

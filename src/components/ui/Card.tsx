@@ -4,7 +4,7 @@ import { CurrencyValue } from './CurrencyValue';
 import { EmptyState, ErrorState } from './StateViews';
 import { ChartCardSkeleton } from '../common/Skeleton';
 
-export interface FinancialCardProps {
+export interface FinancialCardProps extends React.HTMLAttributes<HTMLElement> {
   title?: string;
   subtitle?: string;
   action?: React.ReactNode;
@@ -27,9 +27,11 @@ export const FinancialCard: React.FC<FinancialCardProps> = ({
   children,
   className = '',
   padding = 'md',
+  ...rest
 }) => {
   return (
     <section
+      {...rest}
       className={`cl-card transition-colors duration-150 ${PAD_CLASSES[padding]} ${className}`}
     >
       {(title || subtitle || action) && (
@@ -42,9 +44,7 @@ export const FinancialCard: React.FC<FinancialCardProps> = ({
                 {title}
               </h3>
             )}
-            {subtitle && (
-              <p className="text-xs text-[var(--cl-text-muted)] mt-0.5">{subtitle}</p>
-            )}
+            {subtitle && <p className="text-xs text-[var(--cl-text-muted)] mt-0.5">{subtitle}</p>}
           </div>
           {action && <div className="shrink-0">{action}</div>}
         </div>
@@ -68,10 +68,13 @@ export interface MetricStatCardProps extends React.HTMLAttributes<HTMLDivElement
 }
 
 const ACCENT_ICON_STYLE = {
-  primary: 'bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)] border-[var(--cl-primary-border)]',
+  primary:
+    'bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)] border-[var(--cl-primary-border)]',
   ai: 'bg-[var(--cl-ai-subtle)] text-[var(--cl-ai)] border-[var(--cl-ai-border)]',
-  expense: 'bg-[var(--cl-expense-subtle)] text-[var(--cl-expense)] border-[var(--cl-expense-border)]',
-  warning: 'bg-[var(--cl-warning-subtle)] text-[var(--cl-warning)] border-[var(--cl-warning-border)]',
+  expense:
+    'bg-[var(--cl-expense-subtle)] text-[var(--cl-expense)] border-[var(--cl-expense-border)]',
+  warning:
+    'bg-[var(--cl-warning-subtle)] text-[var(--cl-warning)] border-[var(--cl-warning-border)]',
   neutral: 'bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)] border-[var(--cl-border)]',
 };
 
@@ -167,9 +170,7 @@ export const ChartContainer: React.FC<ChartContainerProps> = ({
           <figcaption className="text-[15px] font-semibold text-[var(--cl-text)] tracking-tight">
             {title}
           </figcaption>
-          {subtitle && (
-            <p className="text-xs text-[var(--cl-text-muted)] mt-0.5">{subtitle}</p>
-          )}
+          {subtitle && <p className="text-xs text-[var(--cl-text-muted)] mt-0.5">{subtitle}</p>}
         </div>
         {controls && <div className="shrink-0">{controls}</div>}
       </div>

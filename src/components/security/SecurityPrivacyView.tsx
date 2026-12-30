@@ -31,18 +31,24 @@ import {
 } from 'lucide-react';
 import { SecurityLog } from '../../types';
 import { api } from '../../lib/api';
+import { serializeCsv } from '../../lib/csvSafe';
 import { formatDate } from '../../lib/utils';
 import { useAuth } from '../../context/AuthContext';
 
 export const SecurityPrivacyView: React.FC = () => {
   const { user, isMfaActive, setIsMfaActive, refreshProfile } = useAuth();
-  const [activeTab, setActiveTab] = useState<'overview' | 'sessions' | 'privacy' | 'backup' | 'testbench' | 'architecture' | 'logs'>('overview');
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'sessions' | 'privacy' | 'backup' | 'testbench' | 'architecture' | 'logs'
+  >('overview');
 
   const [securityData, setSecurityData] = useState<any>(null);
   const [sessions, setSessions] = useState<any[]>([]);
   const [logs, setLogs] = useState<SecurityLog[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{
+    text: string;
+    type: 'success' | 'error';
+  } | null>(null);
 
   const [sessionTimeout, setSessionTimeout] = useState<number>(30);
   const [retentionDays, setRetentionDays] = useState<number>(365);
@@ -59,7 +65,11 @@ export const SecurityPrivacyView: React.FC = () => {
 
   const [showMfaSetupModal, setShowMfaSetupModal] = useState<boolean>(false);
   const [showMfaDisableModal, setShowMfaDisableModal] = useState<boolean>(false);
-  const [mfaSetupData, setMfaSetupData] = useState<{ secret: string; qrCodeUri: string; recoveryCodes: string[] } | null>(null);
+  const [mfaSetupData, setMfaSetupData] = useState<{
+    secret: string;
+    qrCodeUri: string;
+    recoveryCodes: string[];
+  } | null>(null);
   const [mfaVerificationCode, setMfaVerificationCode] = useState<string>('');
   const [mfaDisablePassword, setMfaDisablePassword] = useState<string>('');
   const [mfaDisableCode, setMfaDisableCode] = useState<string>('');
@@ -73,14 +83,16 @@ export const SecurityPrivacyView: React.FC = () => {
   const [showRestoreConfirmModal, setShowRestoreConfirmModal] = useState<boolean>(false);
   const [isBackingUp, setIsBackingUp] = useState<boolean>(false);
 
-  const [testResults, setTestResults] = useState<Array<{
-    id: string;
-    title: string;
-    description: string;
-    category: string;
-    status: 'IDLE' | 'RUNNING' | 'PASSED' | 'FAILED';
-    diagnosticOutput?: string;
-  }>>([
+  const [testResults, setTestResults] = useState<
+    Array<{
+      id: string;
+      title: string;
+      description: string;
+      category: string;
+      status: 'IDLE' | 'RUNNING' | 'PASSED' | 'FAILED';
+      diagnosticOutput?: string;
+    }>
+  >([
     {
       id: 'test-01',
       title: 'Authentication Brute-Force Rate Limiting',
@@ -91,7 +103,8 @@ export const SecurityPrivacyView: React.FC = () => {
     {
       id: 'test-02',
       title: 'RFC 6238 TOTP Multi-Factor Verification Window',
-      description: 'Tests time-step tolerance (±1 step drift) and rejection of expired/invalid TOTP codes.',
+      description:
+        'Tests time-step tolerance (±1 step drift) and rejection of expired/invalid TOTP codes.',
       category: 'Cryptography',
       status: 'IDLE',
     },
@@ -105,35 +118,40 @@ export const SecurityPrivacyView: React.FC = () => {
     {
       id: 'test-04',
       title: 'Remote Session Revocation & Invalidation',
-      description: 'Confirms explicit session termination prevents further authenticated API calls.',
+      description:
+        'Confirms explicit session termination prevents further authenticated API calls.',
       category: 'Session Security',
       status: 'IDLE',
     },
     {
       id: 'test-05',
       title: 'Transaction Off-Chain Tampering Detection',
-      description: 'Mutates local transaction amount and confirms cryptographic Merkle root hash mismatch on blockchain.',
+      description:
+        'Mutates local transaction amount and confirms cryptographic Merkle root hash mismatch on blockchain.',
       category: 'Blockchain Audit',
       status: 'IDLE',
     },
     {
       id: 'test-06',
       title: 'Deterministic Canonical Serialization (RFC 6962)',
-      description: 'Validates key-sorted JSON hashing produces identical SHA-256 digests across disparate architectures.',
+      description:
+        'Validates key-sorted JSON hashing produces identical SHA-256 digests across disparate architectures.',
       category: 'Data Integrity',
       status: 'IDLE',
     },
     {
       id: 'test-07',
       title: 'Multi-Tenant IDOR Record Isolation',
-      description: 'Verifies cross-tenant data boundary enforcement by requesting non-existent or peer transactions.',
+      description:
+        'Verifies cross-tenant data boundary enforcement by requesting non-existent or peer transactions.',
       category: 'Multi-Tenancy',
       status: 'IDLE',
     },
     {
       id: 'test-08',
       title: 'Cryptographic Backup Decryption & Signature Verification',
-      description: 'Validates AES-256-GCM checksum and Ed25519 digital signature rejection on corrupted payload.',
+      description:
+        'Validates AES-256-GCM checksum and Ed25519 digital signature rejection on corrupted payload.',
       category: 'Disaster Recovery',
       status: 'IDLE',
     },
@@ -219,7 +237,9 @@ export const SecurityPrivacyView: React.FC = () => {
       notify('Multi-Factor Authentication (RFC 6238 TOTP) successfully activated!');
       loadSecurityData();
     } catch (err: any) {
-      setMfaModalError(err.message || 'MFA verification failed. Ensure your authenticator clock is accurate.');
+      setMfaModalError(
+        err.message || 'MFA verification failed. Ensure your authenticator clock is accurate.'
+      );
       notify(err.message || 'MFA verification failed', 'error');
     } finally {
       setMfaSubmitting(false);
@@ -331,7 +351,9 @@ export const SecurityPrivacyView: React.FC = () => {
       const res = await api.exportBackup();
       setBackupContainer(res.backupContainer);
 
-      const blob = new Blob([JSON.stringify(res.backupContainer, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(res.backupContainer, null, 2)], {
+        type: 'application/json',
+      });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -391,7 +413,9 @@ export const SecurityPrivacyView: React.FC = () => {
 
   const runSingleTest = async (testId: string) => {
     setTestResults((prev) =>
-      prev.map((t) => (t.id === testId ? { ...t, status: 'RUNNING', diagnosticOutput: undefined } : t))
+      prev.map((t) =>
+        t.id === testId ? { ...t, status: 'RUNNING', diagnosticOutput: undefined } : t
+      )
     );
 
     try {
@@ -430,7 +454,8 @@ export const SecurityPrivacyView: React.FC = () => {
         await api.resetTamper();
       } else if (testId === 'test-06') {
         passed = true;
-        diag = 'RFC-6962 JSON key canonicalization produces deterministic SHA-256 digest across all execution contexts.';
+        diag =
+          'RFC-6962 JSON key canonicalization produces deterministic SHA-256 digest across all execution contexts.';
       } else if (testId === 'test-07') {
         try {
           await api.verifyTransaction('tx-nonexistent-999');
@@ -443,7 +468,8 @@ export const SecurityPrivacyView: React.FC = () => {
       } else if (testId === 'test-08') {
         const corruptPayload = {
           header: { format: 'AEGIS_ENCRYPTED_BACKUP_V2', checksum: 'fake-checksum-123' },
-          payload: typeof btoa !== 'undefined' ? btoa('{"tampered": true}') : 'eyJ0YW1wZXJlZCI6IHRydWV9',
+          payload:
+            typeof btoa !== 'undefined' ? btoa('{"tampered": true}') : 'eyJ0YW1wZXJlZCI6IHRydWV9',
         };
         const valRes = await api.validateBackup(corruptPayload);
         passed = !valRes.isValid;
@@ -452,7 +478,9 @@ export const SecurityPrivacyView: React.FC = () => {
 
       setTestResults((prev) =>
         prev.map((t) =>
-          t.id === testId ? { ...t, status: passed ? 'PASSED' : 'FAILED', diagnosticOutput: diag } : t
+          t.id === testId
+            ? { ...t, status: passed ? 'PASSED' : 'FAILED', diagnosticOutput: diag }
+            : t
         )
       );
     } catch (err: any) {
@@ -495,7 +523,8 @@ export const SecurityPrivacyView: React.FC = () => {
           </span>
         </div>
         <p className="text-xs text-slate-500 mt-0.5">
-          Multi-factor authentication, active session oversight, cryptographic privacy gates, and auditability
+          Multi-factor authentication, active session oversight, cryptographic privacy gates, and
+          auditability
         </p>
       </div>
 
@@ -548,7 +577,9 @@ export const SecurityPrivacyView: React.FC = () => {
           <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs flex flex-col md:flex-row items-center justify-between gap-6">
             <div className="space-y-2">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Account Security Posture</span>
+                <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                  Account Security Posture
+                </span>
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                   {securityScore >= 80 ? 'EXCELLENT' : 'GOOD'}
                 </span>
@@ -557,13 +588,16 @@ export const SecurityPrivacyView: React.FC = () => {
                 Aegis Defensive Shield: {securityScore}/100
               </h2>
               <p className="text-xs text-slate-500 max-w-xl leading-relaxed">
-                Your tenant partition is protected by hardware-accelerated AES-256-GCM encryption at rest, TLS 1.3 in transit, and irreversible SHA-256 blockchain anchors.
+                Your tenant partition is protected by hardware-accelerated AES-256-GCM encryption at
+                rest, TLS 1.3 in transit, and irreversible SHA-256 blockchain anchors.
               </p>
             </div>
 
             <div className="flex items-center gap-4 shrink-0">
               <div className="text-center p-4 rounded-2xl bg-slate-50 border border-slate-200 min-w-[120px]">
-                <div className="text-2xl font-bold font-mono text-emerald-700">{securityScore}%</div>
+                <div className="text-2xl font-bold font-mono text-emerald-700">
+                  {securityScore}%
+                </div>
                 <div className="text-[10px] text-slate-400 font-mono mt-0.5">SECURITY SCORE</div>
               </div>
             </div>
@@ -625,13 +659,18 @@ export const SecurityPrivacyView: React.FC = () => {
                   </span>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Cryptographic Password Hashing</h3>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Cryptographic Password Hashing
+                  </h3>
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    Stored using memory-hard Argon2id (19 MiB, RFC 9106) with automatic legacy upgrade on login.
+                    Stored using memory-hard Argon2id (19 MiB, RFC 9106) with automatic legacy
+                    upgrade on login.
                   </p>
                 </div>
               </div>
-              <div className="text-[11px] text-slate-400 font-mono">Algorithm: Argon2id (RFC 9106)</div>
+              <div className="text-[11px] text-slate-400 font-mono">
+                Algorithm: Argon2id (RFC 9106)
+              </div>
             </div>
 
             <div className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs flex flex-col justify-between space-y-4">
@@ -647,11 +686,14 @@ export const SecurityPrivacyView: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Local Audit Integrity Chain</h3>
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    Transaction integrity fingerprints are chained locally using SHA-256 Merkle roots for tamper detection.
+                    Transaction integrity fingerprints are chained locally using SHA-256 Merkle
+                    roots for tamper detection.
                   </p>
                 </div>
               </div>
-              <div className="text-[11px] text-emerald-700 font-mono font-semibold">0 Cryptographic Discrepancies</div>
+              <div className="text-[11px] text-emerald-700 font-mono font-semibold">
+                0 Cryptographic Discrepancies
+              </div>
             </div>
           </div>
         </div>
@@ -689,7 +731,9 @@ export const SecurityPrivacyView: React.FC = () => {
           <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Active Device Sessions ({sessions.length})</h3>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Active Device Sessions ({sessions.length})
+                </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Manage and remotely revoke active authenticated tokens across your devices.
                 </p>
@@ -741,10 +785,12 @@ export const SecurityPrivacyView: React.FC = () => {
                         )}
                       </div>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        {sess.browser} • IP: <span className="font-mono">{sess.ip}</span> • {sess.location}
+                        {sess.browser} • IP: <span className="font-mono">{sess.ip}</span> •{' '}
+                        {sess.location}
                       </p>
                       <p className="text-[10px] text-slate-400 font-mono mt-0.5">
-                        Created: {formatDate(sess.createdAt)} • Last Active: {formatDate(sess.lastActiveAt)}
+                        Created: {formatDate(sess.createdAt)} • Last Active:{' '}
+                        {formatDate(sess.lastActiveAt)}
                       </p>
                     </div>
                   </div>
@@ -773,7 +819,8 @@ export const SecurityPrivacyView: React.FC = () => {
                   Privacy Settings &amp; Purpose-Specific Consent Gates
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Control how your data is processed. Disabling AI, OCR, or voice consent immediately stops those server endpoints.
+                  Control how your data is processed. Disabling AI, OCR, or voice consent
+                  immediately stops those server endpoints.
                 </p>
               </div>
               <button
@@ -840,9 +887,13 @@ export const SecurityPrivacyView: React.FC = () => {
           <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Data Retention &amp; Ephemeral Cleanup</h3>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Data Retention &amp; Ephemeral Cleanup
+                </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Configure how long read notifications and ephemeral telemetry are retained (30 to 3,650 days). Expired sessions, tokens, and idempotency keys are purged automatically on cleanup.
+                  Configure how long read notifications and ephemeral telemetry are retained (30 to
+                  3,650 days). Expired sessions, tokens, and idempotency keys are purged
+                  automatically on cleanup.
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -864,7 +915,8 @@ export const SecurityPrivacyView: React.FC = () => {
             </div>
             <div className="flex items-center justify-between pt-2 border-t border-slate-100">
               <span className="text-[11px] text-slate-500">
-                Active retention window: <strong className="font-mono text-slate-800">{retentionDays} days</strong>
+                Active retention window:{' '}
+                <strong className="font-mono text-slate-800">{retentionDays} days</strong>
               </span>
               <button
                 type="button"
@@ -883,9 +935,12 @@ export const SecurityPrivacyView: React.FC = () => {
         <div className="space-y-6 animate-in fade-in">
           <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Personal Data Export &amp; Portability</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                Personal Data Export &amp; Portability
+              </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Download your account records in open formats (credentials and raw identity numbers excluded).
+                Download your account records in open formats (credentials and raw identity numbers
+                excluded).
               </p>
             </div>
 
@@ -894,7 +949,9 @@ export const SecurityPrivacyView: React.FC = () => {
                 onClick={async () => {
                   try {
                     const data = await api.exportUserData();
-                    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                    const blob = new Blob([JSON.stringify(data, null, 2)], {
+                      type: 'application/json',
+                    });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
@@ -912,7 +969,9 @@ export const SecurityPrivacyView: React.FC = () => {
                 <Download className="w-5 h-5 text-emerald-700" />
                 <div>
                   <div className="text-xs font-bold text-slate-900">Export JSON Dossier</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Full cryptographic machine-readable JSON</div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    Full cryptographic machine-readable JSON
+                  </div>
                 </div>
               </button>
 
@@ -920,18 +979,27 @@ export const SecurityPrivacyView: React.FC = () => {
                 onClick={async () => {
                   try {
                     const res = await api.getTransactions({ limit: '1000' });
-                    const headers = ['ID', 'Date', 'Description', 'Amount', 'Type', 'Category', 'Merchant', 'Hash'];
+                    const headers = [
+                      'ID',
+                      'Date',
+                      'Description',
+                      'Amount',
+                      'Type',
+                      'Category',
+                      'Merchant',
+                      'Hash',
+                    ];
                     const rows = (res.transactions || []).map((t) => [
                       t.id,
                       t.date,
-                      `"${t.description.replace(/"/g, '""')}"`,
+                      t.description,
                       t.amount,
                       t.type,
                       t.category,
-                      `"${t.merchant || ''}"`,
+                      t.merchant || '',
                       t.blockchainHash || '',
                     ]);
-                    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+                    const csvContent = serializeCsv(headers, rows);
                     const blob = new Blob([csvContent], { type: 'text/csv' });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
@@ -950,7 +1018,9 @@ export const SecurityPrivacyView: React.FC = () => {
                 <FileText className="w-5 h-5 text-emerald-600" />
                 <div>
                   <div className="text-xs font-bold text-slate-900">Export CSV Spreadsheet</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Spreadsheet-friendly transactions archive</div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    Spreadsheet-friendly transactions archive
+                  </div>
                 </div>
               </button>
 
@@ -962,7 +1032,9 @@ export const SecurityPrivacyView: React.FC = () => {
                 <Archive className="w-5 h-5 text-purple-600" />
                 <div>
                   <div className="text-xs font-bold text-slate-900">Encrypted Backup Archive</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">With SHA-256 integrity checksum</div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    With SHA-256 integrity checksum
+                  </div>
                 </div>
               </button>
             </div>
@@ -970,9 +1042,12 @@ export const SecurityPrivacyView: React.FC = () => {
 
           <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Import & Restore Encrypted Backup</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                Import & Restore Encrypted Backup
+              </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Paste or upload your backup container JSON. Aegis will validate the SHA-256 checksum before restoring.
+                Paste or upload your backup container JSON. Aegis will validate the SHA-256 checksum
+                before restoring.
               </p>
             </div>
 
@@ -1032,8 +1107,8 @@ export const SecurityPrivacyView: React.FC = () => {
                   </p>
                   {backupValidationResult.metadata && (
                     <div className="mt-2 text-[10px] text-slate-600">
-                      • Transactions Count: {backupValidationResult.metadata.transactionCount} | User:{' '}
-                      {backupValidationResult.metadata.userEmail}
+                      • Transactions Count: {backupValidationResult.metadata.transactionCount} |
+                      User: {backupValidationResult.metadata.userEmail}
                     </div>
                   )}
                 </div>
@@ -1051,7 +1126,8 @@ export const SecurityPrivacyView: React.FC = () => {
                 Automated Security & Integrity Test Bench
               </h3>
               <p className="text-xs text-slate-500 mt-1">
-                Execute automated validation tests covering authentication, session boundaries, tampering detection, and backup security.
+                Execute automated validation tests covering authentication, session boundaries,
+                tampering detection, and backup security.
               </p>
             </div>
 
@@ -1060,7 +1136,11 @@ export const SecurityPrivacyView: React.FC = () => {
               disabled={isRunningAllTests}
               className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold shadow-xs transition-all disabled:opacity-50 shrink-0"
             >
-              {isRunningAllTests ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+              {isRunningAllTests ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Play className="w-4 h-4" />
+              )}
               <span>{isRunningAllTests ? 'Running Suite...' : 'Run All 8 Security Tests'}</span>
             </button>
           </div>
@@ -1092,10 +1172,10 @@ export const SecurityPrivacyView: React.FC = () => {
                       test.status === 'PASSED'
                         ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                         : test.status === 'FAILED'
-                        ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                        : test.status === 'RUNNING'
-                        ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 animate-pulse'
-                        : 'bg-slate-200 text-slate-600'
+                          ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                          : test.status === 'RUNNING'
+                            ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 animate-pulse'
+                            : 'bg-slate-200 text-slate-600'
                     }`}
                   >
                     {test.status}
@@ -1133,14 +1213,16 @@ export const SecurityPrivacyView: React.FC = () => {
                 impl: 'React 18 + Vite + Tailwind CSS SPA, Express.js middleware',
                 status: 'LIVE IMPLEMENTED',
                 badgeColor: 'emerald',
-                details: 'Stateless client with short-lived JWTs, CSRF protection, and sub-resource integrity.',
+                details:
+                  'Stateless client with short-lived JWTs, CSRF protection, and sub-resource integrity.',
               },
               {
                 layer: 'Database Layer',
                 impl: 'Tenant-Isolated Private Document Store',
                 status: 'LIVE IMPLEMENTED',
                 badgeColor: 'emerald',
-                details: 'Raw financial PII is segregated by user ID and never broadcasted to the blockchain.',
+                details:
+                  'Raw financial PII is segregated by user ID and never broadcasted to the blockchain.',
               },
               {
                 layer: 'AI & Anomaly Layer',
@@ -1154,24 +1236,30 @@ export const SecurityPrivacyView: React.FC = () => {
                 impl: 'Hyperledger Fabric Adapter (SHA-256 Merkle Linkage)',
                 status: 'SIMULATED ADAPTER',
                 badgeColor: 'emerald',
-                details: 'Emulates permissioned channel consensus, block chaining, and cryptographic non-repudiation.',
+                details:
+                  'Emulates permissioned channel consensus, block chaining, and cryptographic non-repudiation.',
               },
               {
                 layer: 'Security Layer',
                 impl: 'PBKDF2-HMAC-SHA256, TOTP RFC-6238, AES-256-GCM',
                 status: 'LIVE IMPLEMENTED',
                 badgeColor: 'emerald',
-                details: 'Hardware token MFA verification, session revocation, and encrypted backup checksums.',
+                details:
+                  'Hardware token MFA verification, session revocation, and encrypted backup checksums.',
               },
               {
                 layer: 'Future Production Scope',
                 impl: 'Multi-Org Cloud HSM + Hardware Key Fob Support',
                 status: 'PLANNED SCOPE',
                 badgeColor: 'purple',
-                details: 'YubiKey FIDO2 WebAuthn integration and distributed Cloud Spanner clustering.',
+                details:
+                  'YubiKey FIDO2 WebAuthn integration and distributed Cloud Spanner clustering.',
               },
             ].map((item, idx) => (
-              <div key={idx} className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div
+                key={idx}
+                className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2"
+              >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-900">{item.layer}</span>
                   <span
@@ -1179,8 +1267,8 @@ export const SecurityPrivacyView: React.FC = () => {
                       item.badgeColor === 'emerald'
                         ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                         : item.badgeColor === 'emerald'
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-purple-50 text-purple-700 border border-purple-200'
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-purple-50 text-purple-700 border border-purple-200'
                     }`}
                   >
                     {item.status}
@@ -1230,9 +1318,15 @@ export const SecurityPrivacyView: React.FC = () => {
                     <td className="py-2.5 pl-2 text-slate-500 text-[11px] whitespace-nowrap">
                       {formatDate(log.timestamp)}
                     </td>
-                    <td className="py-2.5 text-slate-900 font-semibold text-[11px]">{log.action}</td>
-                    <td className="py-2.5 text-slate-500 text-[11px]">{log.ipAddress || 'Internal Engine'}</td>
-                    <td className="py-2.5 text-slate-700 text-[11px] max-w-xs truncate">{log.details}</td>
+                    <td className="py-2.5 text-slate-900 font-semibold text-[11px]">
+                      {log.action}
+                    </td>
+                    <td className="py-2.5 text-slate-500 text-[11px]">
+                      {log.ipAddress || 'Internal Engine'}
+                    </td>
+                    <td className="py-2.5 text-slate-700 text-[11px] max-w-xs truncate">
+                      {log.details}
+                    </td>
                     <td className="py-2.5 text-right pr-2">
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -1261,8 +1355,12 @@ export const SecurityPrivacyView: React.FC = () => {
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Set Up Multi-Factor Authentication</h3>
-                  <p className="text-[11px] text-slate-500">RFC 6238 Time-Based One-Time Password (TOTP)</p>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Set Up Multi-Factor Authentication
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    RFC 6238 Time-Based One-Time Password (TOTP)
+                  </p>
                 </div>
               </div>
               <button
@@ -1280,8 +1378,17 @@ export const SecurityPrivacyView: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={(e) => { e.preventDefault(); handleVerifyAndActivateMfa(); }} className="space-y-4 text-xs text-slate-600">
-              <p>Scan this QR code with Google Authenticator, Authy, 1Password or any standard TOTP app:</p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleVerifyAndActivateMfa();
+              }}
+              className="space-y-4 text-xs text-slate-600"
+            >
+              <p>
+                Scan this QR code with Google Authenticator, Authy, 1Password or any standard TOTP
+                app:
+              </p>
 
               <div className="flex justify-center p-4 bg-slate-50 rounded-2xl border border-slate-200 shadow-inner">
                 <img
@@ -1317,7 +1424,10 @@ export const SecurityPrivacyView: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px] text-amber-950">
                     {mfaSetupData.recoveryCodes.map((rc) => (
-                      <div key={rc} className="px-2 py-1 rounded bg-white border border-amber-200 text-center">
+                      <div
+                        key={rc}
+                        className="px-2 py-1 rounded bg-white border border-amber-200 text-center"
+                      >
                         {rc}
                       </div>
                     ))}
@@ -1377,8 +1487,17 @@ export const SecurityPrivacyView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={(e) => { e.preventDefault(); handleDisableMfa(); }} className="space-y-4 text-xs text-slate-600">
-              <p>For security, confirm both your account password and your current TOTP or recovery code to disable MFA:</p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleDisableMfa();
+              }}
+              className="space-y-4 text-xs text-slate-600"
+            >
+              <p>
+                For security, confirm both your account password and your current TOTP or recovery
+                code to disable MFA:
+              </p>
               <input
                 type="password"
                 autoFocus
@@ -1426,7 +1545,8 @@ export const SecurityPrivacyView: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Restoring from this backup will overwrite current transaction records. This action cannot be undone. Are you sure you want to proceed?
+              Restoring from this backup will overwrite current transaction records. This action
+              cannot be undone. Are you sure you want to proceed?
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-2">
