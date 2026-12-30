@@ -121,21 +121,21 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const loadUserData = async () => {
-    const token = localStorage.getItem('fintech_session_token');
-    if (!token) {
-      setUser(null);
-      setProfile(null);
-      setIsLoading(false);
-      return;
-    }
-
     try {
+      // Purge any legacy client-side session token left over from pre-Phase-03 builds
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem('fintech_session_token');
+        } catch {
+          // ignore storage restrictions
+        }
+      }
       setIsLoading(true);
-      const data = await api.getMe();
-      if (data.user) {
+      const data = await api.getSessionStatus();
+      if (data.authenticated && data.user) {
         setUser(data.user);
-        setProfile(data.profile);
-        setIsMfaActive(data.user.mfaEnabled);
+        setProfile(data.profile || null);
+        setIsMfaActive(Boolean(data.user.mfaEnabled));
         if (data.profile?.preferredCurrency) {
           setCurrencyState(data.profile.preferredCurrency);
         }
@@ -143,10 +143,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           setActiveTab('dashboard');
         }
         await loadNotifications();
+      } else {
+        setUser(null);
+        setProfile(null);
       }
     } catch (err: any) {
       if (err?.status === 401) {
-        localStorage.removeItem('fintech_session_token');
         setUser(null);
         setProfile(null);
         setActiveTab('landing');
@@ -162,7 +164,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     loadUserData();
 
     const handleUnauthorized = () => {
-      localStorage.removeItem('fintech_session_token');
       setUser(null);
       setProfile(null);
       setIsDemoMode(false);
@@ -180,8 +181,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return { mfaRequired: true, mfaTicket: res.mfaTicket };
     }
 
-    if (res.token) {
-      localStorage.setItem('fintech_session_token', res.token);
+    if (res.user) {
       setUser(res.user);
       setProfile(res.profile);
       setIsMfaActive(res.user?.mfaEnabled || false);
@@ -194,8 +194,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const completeMfa = async (data: { mfaTicket: string; code: string }) => {
     const res = await api.mfaChallenge(data);
-    if (res.token) {
-      localStorage.setItem('fintech_session_token', res.token);
+    if (res.user) {
       setUser(res.user);
       setProfile(res.profile);
       setIsMfaActive(res.user?.mfaEnabled || false);
@@ -210,7 +209,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     try {
       setIsLoading(true);
       const res = await api.demoSession();
-      localStorage.setItem('fintech_session_token', res.token);
       setUser(res.user);
       setProfile(res.profile);
       setIsDemoMode(true);
@@ -227,7 +225,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const register = async (data: { name: string; email: string; password: string; currency?: string }) => {
     const res = await api.register(data);
-    localStorage.setItem('fintech_session_token', res.token);
     setUser(res.user);
     setProfile(res.profile);
     if (res.profile?.preferredCurrency) setCurrencyState(res.profile.preferredCurrency);
@@ -242,7 +239,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       await api.logout();
     } catch {
     }
-    localStorage.removeItem('fintech_session_token');
     setUser(null);
     setProfile(null);
     setIsDemoMode(false);

@@ -8,6 +8,7 @@ import {
   roundMoney,
   computeTransactionBalanceDelta,
 } from '../core/money.js';
+import { hashOpaqueToken, verifyAndConsumeRecoveryCode } from '../security.js';
 import {
   User,
   UserProfile,
@@ -124,6 +125,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
         mfa_enabled INTEGER NOT NULL DEFAULT 0,
         mfa_secret TEXT,
         mfa_recovery_codes_json TEXT,
+        pending_mfa_secret TEXT,
+        pending_mfa_recovery_codes_json TEXT,
+        pending_mfa_expires_at INTEGER,
+        mfa_last_used_step INTEGER,
+        password_changed_at TEXT,
         is_email_verified INTEGER NOT NULL DEFAULT 0,
         session_timeout_minutes INTEGER NOT NULL DEFAULT 30,
         created_at TEXT NOT NULL,
@@ -155,6 +161,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
         last_active_at TEXT NOT NULL,
         expires_at INTEGER NOT NULL,
         is_current INTEGER NOT NULL DEFAULT 1,
+        revoked_at TEXT,
+        rotated_from_session_id TEXT,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
 
@@ -498,6 +506,24 @@ export class SqliteAdapter implements IDatabaseAdapter {
       );
       CREATE INDEX IF NOT EXISTS idx_idempotency_expires_at ON idempotency_keys(expires_at);
     `);
+
+    // Ensure Phase 03 columns exist when loading an older on-disk SQLite snapshot
+    const alterStatements = [
+      `ALTER TABLE users ADD COLUMN pending_mfa_secret TEXT;`,
+      `ALTER TABLE users ADD COLUMN pending_mfa_recovery_codes_json TEXT;`,
+      `ALTER TABLE users ADD COLUMN pending_mfa_expires_at INTEGER;`,
+      `ALTER TABLE users ADD COLUMN mfa_last_used_step INTEGER;`,
+      `ALTER TABLE users ADD COLUMN password_changed_at TEXT;`,
+      `ALTER TABLE sessions ADD COLUMN revoked_at TEXT;`,
+      `ALTER TABLE sessions ADD COLUMN rotated_from_session_id TEXT;`,
+    ];
+    for (const stmt of alterStatements) {
+      try {
+        this.db.run(stmt);
+      } catch {
+        // column already exists
+      }
+    }
     this.scheduleSave();
   }
 
@@ -1894,13 +1920,15 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async deleteSessionByToken(token: string): Promise<void> {
-    await this.execute(`DELETE FROM sessions WHERE token = ?;`, [token]);
+    const hashed = hashOpaqueToken(token);
+    await this.execute(`DELETE FROM sessions WHERE token = ?;`, [hashed]);
   }
 
   public async isTokenRevoked(token: string): Promise<boolean> {
     if (!token) return true;
+    const hashed = hashOpaqueToken(token);
     try {
-      const rows = await this.query(`SELECT token FROM revoked_tokens WHERE token = ? LIMIT 1;`, [token]);
+      const rows = await this.query(`SELECT token FROM revoked_tokens WHERE token = ? LIMIT 1;`, [hashed]);
       return rows.length > 0;
     } catch {
       return false;
@@ -1909,11 +1937,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async revokeToken(token: string, userId?: string, reason?: string): Promise<void> {
     if (!token) return;
+    const hashed = hashOpaqueToken(token);
     try {
       await this.execute(
         `INSERT OR REPLACE INTO revoked_tokens (token, user_id, revoked_at, reason)
          VALUES (?, ?, ?, ?);`,
-        [token, userId || null, new Date().toISOString(), reason || 'MANUAL_REVOCATION']
+        [hashed, userId || null, new Date().toISOString(), reason || 'MANUAL_REVOCATION']
       );
     } catch (err) {
       console.error('[SqliteAdapter] Failed to record revoked token:', err);
@@ -1921,15 +1950,17 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async saveEmailVerificationToken(token: string, userId: string, expiresAt: number): Promise<void> {
+    const hashed = hashOpaqueToken(token);
     await this.execute(
       `INSERT OR REPLACE INTO email_verification_tokens (token, user_id, expires_at, used, created_at)
        VALUES (?, ?, ?, 0, ?);`,
-      [token, userId, expiresAt, new Date().toISOString()]
+      [hashed, userId, expiresAt, new Date().toISOString()]
     );
   }
 
   public async getEmailVerificationToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
-    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM email_verification_tokens WHERE token = ? LIMIT 1;`, [token]);
+    const hashed = hashOpaqueToken(token);
+    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM email_verification_tokens WHERE token = ? LIMIT 1;`, [hashed]);
     if (rows.length === 0) return null;
     return {
       token: rows[0].token,
@@ -1940,19 +1971,40 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async consumeEmailVerificationToken(token: string): Promise<void> {
-    await this.execute(`UPDATE email_verification_tokens SET used = 1 WHERE token = ?;`, [token]);
+    const hashed = hashOpaqueToken(token);
+    await this.execute(`UPDATE email_verification_tokens SET used = 1 WHERE token = ?;`, [hashed]);
+  }
+
+  public async consumeEmailVerificationTokenAtomic(token: string): Promise<{ userId: string } | null> {
+    const hashed = hashOpaqueToken(token);
+    const now = Date.now();
+    return this.withTransaction(async (tx) => {
+      const rows = await tx.query(
+        `SELECT user_id FROM email_verification_tokens WHERE token = ? AND used = 0 AND expires_at > ? LIMIT 1;`,
+        [hashed, now]
+      );
+      if (rows.length === 0) return null;
+      const updated = await tx.execute(
+        `UPDATE email_verification_tokens SET used = 1 WHERE token = ? AND used = 0;`,
+        [hashed]
+      );
+      if (updated === 0) return null;
+      return { userId: String(rows[0].user_id) };
+    });
   }
 
   public async savePasswordResetToken(token: string, userId: string, expiresAt: number): Promise<void> {
+    const hashed = hashOpaqueToken(token);
     await this.execute(
       `INSERT OR REPLACE INTO password_reset_tokens (token, user_id, expires_at, used, created_at)
        VALUES (?, ?, ?, 0, ?);`,
-      [token, userId, expiresAt, new Date().toISOString()]
+      [hashed, userId, expiresAt, new Date().toISOString()]
     );
   }
 
   public async getPasswordResetToken(token: string): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null> {
-    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM password_reset_tokens WHERE token = ? LIMIT 1;`, [token]);
+    const hashed = hashOpaqueToken(token);
+    const rows = await this.query(`SELECT token, user_id, expires_at, used FROM password_reset_tokens WHERE token = ? LIMIT 1;`, [hashed]);
     if (rows.length === 0) return null;
     return {
       token: rows[0].token,
@@ -1963,19 +2015,40 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async consumePasswordResetToken(token: string): Promise<void> {
-    await this.execute(`UPDATE password_reset_tokens SET used = 1 WHERE token = ?;`, [token]);
+    const hashed = hashOpaqueToken(token);
+    await this.execute(`UPDATE password_reset_tokens SET used = 1 WHERE token = ?;`, [hashed]);
+  }
+
+  public async consumePasswordResetTokenAtomic(token: string): Promise<{ userId: string } | null> {
+    const hashed = hashOpaqueToken(token);
+    const now = Date.now();
+    return this.withTransaction(async (tx) => {
+      const rows = await tx.query(
+        `SELECT user_id FROM password_reset_tokens WHERE token = ? AND used = 0 AND expires_at > ? LIMIT 1;`,
+        [hashed, now]
+      );
+      if (rows.length === 0) return null;
+      const updated = await tx.execute(
+        `UPDATE password_reset_tokens SET used = 1 WHERE token = ? AND used = 0;`,
+        [hashed]
+      );
+      if (updated === 0) return null;
+      return { userId: String(rows[0].user_id) };
+    });
   }
 
   public async saveMfaChallengeTicket(ticket: string, userId: string, expiresAt: number): Promise<void> {
+    const hashed = hashOpaqueToken(ticket);
     await this.execute(
       `INSERT OR REPLACE INTO mfa_challenge_tickets (ticket, user_id, expires_at, created_at)
        VALUES (?, ?, ?, ?);`,
-      [ticket, userId, expiresAt, new Date().toISOString()]
+      [hashed, userId, expiresAt, new Date().toISOString()]
     );
   }
 
   public async getMfaChallengeTicket(ticket: string): Promise<{ ticket: string; userId: string; expiresAt: number } | null> {
-    const rows = await this.query(`SELECT ticket, user_id, expires_at FROM mfa_challenge_tickets WHERE ticket = ? LIMIT 1;`, [ticket]);
+    const hashed = hashOpaqueToken(ticket);
+    const rows = await this.query(`SELECT ticket, user_id, expires_at FROM mfa_challenge_tickets WHERE ticket = ? LIMIT 1;`, [hashed]);
     if (rows.length === 0) return null;
     return {
       ticket: rows[0].ticket,
@@ -1985,7 +2058,57 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async consumeMfaChallengeTicket(ticket: string): Promise<void> {
-    await this.execute(`DELETE FROM mfa_challenge_tickets WHERE ticket = ?;`, [ticket]);
+    const hashed = hashOpaqueToken(ticket);
+    await this.execute(`DELETE FROM mfa_challenge_tickets WHERE ticket = ?;`, [hashed]);
+  }
+
+  public async consumeMfaChallengeTicketAtomic(ticket: string): Promise<{ userId: string } | null> {
+    const hashed = hashOpaqueToken(ticket);
+    const now = Date.now();
+    return this.withTransaction(async (tx) => {
+      const rows = await tx.query(
+        `SELECT user_id FROM mfa_challenge_tickets WHERE ticket = ? AND expires_at > ? LIMIT 1;`,
+        [hashed, now]
+      );
+      if (rows.length === 0) return null;
+      const deleted = await tx.execute(`DELETE FROM mfa_challenge_tickets WHERE ticket = ?;`, [hashed]);
+      if (deleted === 0) return null;
+      return { userId: String(rows[0].user_id) };
+    });
+  }
+
+  public async claimTotpTimeStepAtomic(userId: string, timeStep: number): Promise<boolean> {
+    return this.withTransaction(async (tx) => {
+      const updated = await tx.execute(
+        `UPDATE users SET mfa_last_used_step = ?, updated_at = ?
+         WHERE id = ? AND (mfa_last_used_step IS NULL OR mfa_last_used_step < ?);`,
+        [timeStep, new Date().toISOString(), userId, timeStep]
+      );
+      return updated > 0;
+    });
+  }
+
+  public async consumeRecoveryCodeAtomic(
+    userId: string,
+    inputCode: string
+  ): Promise<{ valid: boolean; remainingCount: number }> {
+    return this.withTransaction(async (tx) => {
+      const rows = await tx.query(`SELECT mfa_recovery_codes_json FROM users WHERE id = ? LIMIT 1;`, [userId]);
+      if (rows.length === 0 || !rows[0].mfa_recovery_codes_json) {
+        return { valid: false, remainingCount: 0 };
+      }
+      const storedCodes: string[] = JSON.parse(rows[0].mfa_recovery_codes_json);
+      const check = verifyAndConsumeRecoveryCode(inputCode, storedCodes);
+      if (!check.valid) {
+        return { valid: false, remainingCount: storedCodes.length };
+      }
+      await tx.execute(`UPDATE users SET mfa_recovery_codes_json = ?, updated_at = ? WHERE id = ?;`, [
+        JSON.stringify(check.remainingHashedCodes),
+        new Date().toISOString(),
+        userId,
+      ]);
+      return { valid: true, remainingCount: check.remainingHashedCodes.length };
+    });
   }
 
   public async checkRateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
@@ -1999,7 +2122,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
         if (now < resetAt) {
           if (count >= limit) {
-            const retryAfterSeconds = Math.ceil((resetAt - now) / 1000);
+            const retryAfterSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000));
             return { allowed: false, retryAfterSeconds };
           }
           await this.execute(`UPDATE rate_limits SET count = count + 1 WHERE key = ?;`, [key]);
@@ -2018,11 +2141,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
     }
   }
 
-  public async getUserById(userId: string): Promise<User | null> {
-    if (!userId) return null;
-    const rows = await this.query(`SELECT * FROM users WHERE id = ? LIMIT 1;`, [userId]);
-    if (rows.length === 0) return null;
-    const row = rows[0];
+  private mapUserRow(row: any): User {
     return {
       id: row.id,
       email: row.email,
@@ -2033,6 +2152,19 @@ export class SqliteAdapter implements IDatabaseAdapter {
       mfaEnabled: Boolean(row.mfa_enabled),
       mfaSecret: row.mfa_secret || undefined,
       mfaRecoveryCodes: row.mfa_recovery_codes_json ? JSON.parse(row.mfa_recovery_codes_json) : undefined,
+      pendingMfaSecret: row.pending_mfa_secret || undefined,
+      pendingMfaRecoveryCodes: row.pending_mfa_recovery_codes_json
+        ? JSON.parse(row.pending_mfa_recovery_codes_json)
+        : undefined,
+      pendingMfaExpiresAt:
+        row.pending_mfa_expires_at !== null && row.pending_mfa_expires_at !== undefined
+          ? Number(row.pending_mfa_expires_at)
+          : undefined,
+      mfaLastUsedStep:
+        row.mfa_last_used_step !== null && row.mfa_last_used_step !== undefined
+          ? Number(row.mfa_last_used_step)
+          : undefined,
+      passwordChangedAt: row.password_changed_at || undefined,
       isEmailVerified: Boolean(row.is_email_verified),
       sessionTimeoutMinutes: row.session_timeout_minutes || 30,
       createdAt: row.created_at,
@@ -2040,36 +2172,30 @@ export class SqliteAdapter implements IDatabaseAdapter {
       lastLoginAt: row.last_login_at || undefined,
       lastLoginIp: row.last_login_ip || undefined,
     };
+  }
+
+  public async getUserById(userId: string): Promise<User | null> {
+    if (!userId) return null;
+    const rows = await this.query(`SELECT * FROM users WHERE id = ? LIMIT 1;`, [userId]);
+    if (rows.length === 0) return null;
+    return this.mapUserRow(rows[0]);
   }
 
   public async getUserByEmail(email: string): Promise<User | null> {
     if (!email) return null;
     const rows = await this.query(`SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1;`, [email.trim()]);
     if (rows.length === 0) return null;
-    const row = rows[0];
-    return {
-      id: row.id,
-      email: row.email,
-      name: row.name,
-      passwordHash: row.password_hash,
-      salt: row.salt,
-      role: row.role || 'USER',
-      mfaEnabled: Boolean(row.mfa_enabled),
-      mfaSecret: row.mfa_secret || undefined,
-      mfaRecoveryCodes: row.mfa_recovery_codes_json ? JSON.parse(row.mfa_recovery_codes_json) : undefined,
-      isEmailVerified: Boolean(row.is_email_verified),
-      sessionTimeoutMinutes: row.session_timeout_minutes || 30,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      lastLoginAt: row.last_login_at || undefined,
-      lastLoginIp: row.last_login_ip || undefined,
-    };
+    return this.mapUserRow(rows[0]);
   }
 
   public async createUser(user: User): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO users (id, email, name, password_hash, salt, role, mfa_enabled, mfa_secret, mfa_recovery_codes_json, is_email_verified, session_timeout_minutes, created_at, updated_at, last_login_at, last_login_ip)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO users (
+         id, email, name, password_hash, salt, role, mfa_enabled, mfa_secret, mfa_recovery_codes_json,
+         pending_mfa_secret, pending_mfa_recovery_codes_json, pending_mfa_expires_at, mfa_last_used_step, password_changed_at,
+         is_email_verified, session_timeout_minutes, created_at, updated_at, last_login_at, last_login_ip
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         user.id,
         user.email,
@@ -2080,6 +2206,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
         user.mfaEnabled ? 1 : 0,
         user.mfaSecret || null,
         user.mfaRecoveryCodes ? JSON.stringify(user.mfaRecoveryCodes) : null,
+        user.pendingMfaSecret || null,
+        user.pendingMfaRecoveryCodes ? JSON.stringify(user.pendingMfaRecoveryCodes) : null,
+        user.pendingMfaExpiresAt ?? null,
+        user.mfaLastUsedStep ?? null,
+        user.passwordChangedAt || null,
         user.isEmailVerified ? 1 : 0,
         user.sessionTimeoutMinutes || 30,
         user.createdAt,
@@ -2155,11 +2286,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
     await this.createProfile(merged);
   }
 
-  public async getSessionByToken(token: string): Promise<UserSession | null> {
-    if (!token) return null;
-    const rows = await this.query(`SELECT * FROM sessions WHERE token = ? LIMIT 1;`, [token]);
-    if (rows.length === 0) return null;
-    const row = rows[0];
+  private mapSessionRow(row: any): UserSession {
     return {
       id: row.id,
       token: row.token,
@@ -2172,16 +2299,40 @@ export class SqliteAdapter implements IDatabaseAdapter {
       lastActiveAt: row.last_active_at,
       expiresAt: Number(row.expires_at),
       isCurrent: Boolean(row.is_current),
+      revokedAt: row.revoked_at || undefined,
+      rotatedFromSessionId: row.rotated_from_session_id || undefined,
     };
   }
 
+  public async getSessionByToken(token: string): Promise<UserSession | null> {
+    if (!token) return null;
+    const hashed = hashOpaqueToken(token);
+    const rows = await this.query(
+      `SELECT * FROM sessions WHERE token = ? AND revoked_at IS NULL LIMIT 1;`,
+      [hashed]
+    );
+    if (rows.length === 0) return null;
+    return this.mapSessionRow(rows[0]);
+  }
+
+  public async getSessionsForUser(userId: string): Promise<UserSession[]> {
+    if (!userId) return [];
+    const now = Date.now();
+    const rows = await this.query(
+      `SELECT * FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_active_at DESC;`,
+      [userId, now]
+    );
+    return rows.map((r) => this.mapSessionRow(r));
+  }
+
   public async createSession(session: UserSession): Promise<void> {
+    const hashedToken = hashOpaqueToken(session.token);
     await this.execute(
-      `INSERT OR REPLACE INTO sessions (id, token, user_id, device, browser, ip, location, created_at, last_active_at, expires_at, is_current)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO sessions (id, token, user_id, device, browser, ip, location, created_at, last_active_at, expires_at, is_current, revoked_at, rotated_from_session_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         session.id,
-        session.token,
+        hashedToken,
         session.userId,
         session.device || 'Web Client',
         session.browser || 'Modern Browser',
@@ -2189,14 +2340,113 @@ export class SqliteAdapter implements IDatabaseAdapter {
         session.location || 'Secured Session',
         session.createdAt,
         session.lastActiveAt,
-        session.expiresAt || (Date.now() + 24 * 3600 * 1000),
+        session.expiresAt || Date.now() + 24 * 3600 * 1000,
         session.isCurrent ? 1 : 0,
+        session.revokedAt || null,
+        session.rotatedFromSessionId || null,
       ]
     );
   }
 
   public async updateSessionActivity(sessionId: string, lastActiveAt: string): Promise<void> {
     await this.execute(`UPDATE sessions SET last_active_at = ? WHERE id = ?;`, [lastActiveAt, sessionId]);
+  }
+
+  public async revokeSessionByIdForUser(
+    sessionId: string,
+    userId: string,
+    reason = 'SESSION_REVOKED'
+  ): Promise<boolean> {
+    return this.withTransaction(async (tx) => {
+      const rows = await tx.query(`SELECT id, token FROM sessions WHERE id = ? AND user_id = ? LIMIT 1;`, [
+        sessionId,
+        userId,
+      ]);
+      if (rows.length === 0) return false;
+      const hashedToken = hashOpaqueToken(String(rows[0].token));
+      await tx.execute(
+        `INSERT OR REPLACE INTO revoked_tokens (token, user_id, revoked_at, reason) VALUES (?, ?, ?, ?);`,
+        [hashedToken, userId, new Date().toISOString(), reason]
+      );
+      await tx.execute(`DELETE FROM sessions WHERE id = ? AND user_id = ?;`, [sessionId, userId]);
+      return true;
+    });
+  }
+
+  public async revokeAllSessionsForUser(
+    userId: string,
+    exceptSessionId?: string,
+    reason = 'ALL_SESSIONS_REVOKED'
+  ): Promise<number> {
+    return this.withTransaction(async (tx) => {
+      const rows = exceptSessionId
+        ? await tx.query(`SELECT id, token FROM sessions WHERE user_id = ? AND id <> ?;`, [
+            userId,
+            exceptSessionId,
+          ])
+        : await tx.query(`SELECT id, token FROM sessions WHERE user_id = ?;`, [userId]);
+
+      const nowIso = new Date().toISOString();
+      for (const row of rows) {
+        const hashedToken = hashOpaqueToken(String(row.token));
+        await tx.execute(
+          `INSERT OR REPLACE INTO revoked_tokens (token, user_id, revoked_at, reason) VALUES (?, ?, ?, ?);`,
+          [hashedToken, userId, nowIso, reason]
+        );
+      }
+
+      if (exceptSessionId) {
+        await tx.execute(`DELETE FROM sessions WHERE user_id = ? AND id <> ?;`, [
+          userId,
+          exceptSessionId,
+        ]);
+      } else {
+        await tx.execute(`DELETE FROM sessions WHERE user_id = ?;`, [userId]);
+      }
+      return rows.length;
+    });
+  }
+
+  public async rotateSessionAtomic(
+    oldSessionId: string | undefined,
+    newSession: UserSession,
+    reason = 'SESSION_ROTATED'
+  ): Promise<void> {
+    await this.withTransaction(async (tx) => {
+      if (oldSessionId) {
+        const oldRows = await tx.query(`SELECT token, user_id FROM sessions WHERE id = ? LIMIT 1;`, [
+          oldSessionId,
+        ]);
+        if (oldRows.length > 0) {
+          const hashedOld = hashOpaqueToken(String(oldRows[0].token));
+          await tx.execute(
+            `INSERT OR REPLACE INTO revoked_tokens (token, user_id, revoked_at, reason) VALUES (?, ?, ?, ?);`,
+            [hashedOld, oldRows[0].user_id, new Date().toISOString(), reason]
+          );
+          await tx.execute(`DELETE FROM sessions WHERE id = ?;`, [oldSessionId]);
+        }
+      }
+
+      const hashedNew = hashOpaqueToken(newSession.token);
+      await tx.execute(
+        `INSERT OR REPLACE INTO sessions (id, token, user_id, device, browser, ip, location, created_at, last_active_at, expires_at, is_current, revoked_at, rotated_from_session_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?);`,
+        [
+          newSession.id,
+          hashedNew,
+          newSession.userId,
+          newSession.device || 'Web Client',
+          newSession.browser || 'Modern Browser',
+          newSession.ip || '127.0.0.1',
+          newSession.location || 'Secured Session',
+          newSession.createdAt,
+          newSession.lastActiveAt,
+          newSession.expiresAt || Date.now() + 24 * 3600 * 1000,
+          newSession.isCurrent ? 1 : 0,
+          oldSessionId || newSession.rotatedFromSessionId || null,
+        ]
+      );
+    });
   }
 
   public async deleteAccount(id: string): Promise<void> {
@@ -2425,7 +2675,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
             sess.id,
-            sess.token,
+            hashOpaqueToken(sess.token),
             sess.userId,
             sess.device || 'Web Browser',
             sess.browser || 'Chrome Engine',

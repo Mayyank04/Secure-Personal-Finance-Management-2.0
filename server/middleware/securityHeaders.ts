@@ -80,9 +80,9 @@ export function corsMiddleware(req: Request, res: Response, next: NextFunction):
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, x-session-token, x-requested-with, x-request-id, x-correlation-id'
+    'Content-Type, Authorization, x-session-token, x-requested-with, x-request-id, x-correlation-id, x-csrf-token, x-auth-mode, idempotency-key, x-idempotency-key'
   );
-  res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Idempotent-Replayed');
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
@@ -90,11 +90,15 @@ export function corsMiddleware(req: Request, res: Response, next: NextFunction):
   next();
 }
 
-export function securityHeadersMiddleware(_req: Request, res: Response, next: NextFunction): void {
+export function securityHeadersMiddleware(req: Request, res: Response, next: NextFunction): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  if (req.path.startsWith('/api/auth') || req.path.startsWith('/api/security')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
   if (getEnvConfig().isProduction) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }

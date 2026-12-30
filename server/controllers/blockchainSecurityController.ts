@@ -3,16 +3,18 @@ import { Router, type Request } from 'express';
 import { getEnvConfig } from '../config/env.js';
 import { db } from '../db.js';
 import { blockchainAdapter } from '../blockchain.js';
-import { persistentSqlite } from '../database.js';
+import { persistentSqlite, getDatabaseAdapter } from '../database.js';
 import {
   verifyPassword,
-  verifyTOTP,
+  verifyTOTPWithStep,
   encryptAES256GCM,
   decryptAES256GCM,
   signEd25519,
   verifyEd25519,
 } from '../security.js';
 import { authenticate } from '../middleware/authenticate.js';
+import { clearAuthCookies } from '../middleware/cookiesAndCsrf.js';
+import { authRepository } from '../repositories/authRepository.js';
 import { validateBody } from '../middleware/validate.js';
 import { sessionTimeoutSchema } from '../validation/authSchemas.js';
 import type { Transaction } from '../types.js';
@@ -27,12 +29,13 @@ export const blockchainSecurityController = Router();
 blockchainSecurityController.get(
   '/api/security/sessions',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const currentSessionId = req.sessionId;
-    const sessions = db.getUserSessions(userId).map((s) => ({
-      ...s,
-      isCurrent: s.id === currentSessionId,
+    const dbSessions = await authRepository.getSessionsForUser(userId);
+    const sessions = dbSessions.map(({ token: _token, ...safeSession }) => ({
+      ...safeSession,
+      isCurrent: safeSession.id === currentSessionId,
     }));
     return res.json({ sessions });
   }
@@ -41,7 +44,7 @@ blockchainSecurityController.get(
 blockchainSecurityController.delete(
   '/api/security/sessions/:id',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const sessId = String(req.params.id);
     const currentSessionId = req.sessionId;
@@ -52,16 +55,19 @@ blockchainSecurityController.delete(
       });
     }
 
-    const session = db.sessions.get(sessId);
-    if (!session || session.userId !== userId) {
+    const revoked = await authRepository.revokeSessionById(
+      sessId,
+      userId,
+      'USER_REMOTE_SESSION_REVOKED'
+    );
+    if (!revoked) {
       return res.status(404).json({ error: 'Session not found.' });
     }
 
-    db.revokeSession(sessId);
     db.recordAuditEvent({
       userId,
       eventType: 'SESSION_REVOKED',
-      description: `Revoked session ${sessId} on ${session.device || 'Remote Device'}.`,
+      description: `Revoked remote session ${sessId} in persistent storage.`,
       ipAddress: req.ip,
     });
 
@@ -72,22 +78,32 @@ blockchainSecurityController.delete(
 blockchainSecurityController.post(
   '/api/security/sessions/revoke-all',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const currentSessionId = req.sessionId;
-    let count = 0;
+    const { password } = req.body || {};
 
-    for (const s of db.sessions.values()) {
-      if (s.userId === userId && s.id !== currentSessionId) {
-        db.sessions.delete(s.id);
-        count++;
+    // Support password reauthentication when supplied
+    if (password !== undefined) {
+      const user = await authRepository.findUserById(userId);
+      if (!user || !verifyPassword(String(password), user.passwordHash, user.salt)) {
+        return res.status(401).json({
+          error: 'Password re-authentication failed.',
+          code: 'REAUTH_FAILED',
+        });
       }
     }
+
+    const count = await authRepository.revokeAllSessions(
+      userId,
+      currentSessionId,
+      'USER_REVOKE_ALL_OTHER_DEVICES'
+    );
 
     db.recordAuditEvent({
       userId,
       eventType: 'ALL_SESSIONS_REVOKED',
-      description: `Revoked ${count} remote device sessions.`,
+      description: `Revoked ${count} remote device sessions across persistent storage.`,
       ipAddress: req.ip,
     });
 
@@ -99,13 +115,17 @@ blockchainSecurityController.patch(
   '/api/security/session-timeout',
   authenticate,
   validateBody(sessionTimeoutSchema),
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
     const { timeoutMinutes = 30 } = req.body || {};
-    const user = db.users.get(userId);
+    const user = await authRepository.findUserById(userId);
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    user.sessionTimeoutMinutes = Number(timeoutMinutes);
+    await authRepository.updateUser({
+      id: userId,
+      sessionTimeoutMinutes: Number(timeoutMinutes),
+    });
+
     db.recordAuditEvent({
       userId,
       eventType: 'SECURITY_SETTING_CHANGED',
@@ -362,12 +382,13 @@ blockchainSecurityController.get('/api/privacy', authenticate, (req: Authenticat
 blockchainSecurityController.patch(
   '/api/privacy',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
-    const profile = db.profiles.get(userId);
+    const profile = await authRepository.findProfileByUserId(userId);
     if (!profile) return res.status(404).json({ error: 'Profile not found' });
 
     profile.privacySettings = { ...profile.privacySettings, ...(req.body || {}) };
+    await authRepository.updateProfile({ userId, privacySettings: profile.privacySettings });
 
     if (req.body?.aiPersonalizationConsent !== undefined) {
       blockchainAdapter.recordConsentChange(
@@ -397,26 +418,33 @@ blockchainSecurityController.patch(
 blockchainSecurityController.get(
   ['/api/security', '/api/security/overview'],
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const userId = req.userId!;
-    const user = db.users.get(userId);
+    const user = await authRepository.findUserById(userId);
     const auditEvents = Array.from(db.auditEvents.values()).filter((a) => a.userId === userId);
-    const sessions = db.getUserSessions(userId);
+    const sessions = await authRepository.getSessionsForUser(userId);
 
     return res.json({
       accountSecurity: {
         email: user?.email,
         mfaStatus: user?.mfaEnabled ? 'ENABLED' : 'DISABLED',
-        passwordAgeDays: 30,
+        passwordAgeDays: user?.passwordChangedAt
+          ? Math.max(
+              0,
+              Math.floor(
+                (Date.now() - new Date(user.passwordChangedAt).getTime()) / (24 * 3600 * 1000)
+              )
+            )
+          : 0,
         activeSessionsCount: sessions.length || 1,
         sessionTimeoutMinutes: user?.sessionTimeoutMinutes || 30,
-        lastLoginIp: user?.lastLoginIp || '192.168.1.42 (TLS 1.3)',
+        lastLoginIp: user?.lastLoginIp || '127.0.0.1',
         lastLoginAt: user?.lastLoginAt,
       },
       dataSecurity: {
-        encryptionAtRest: 'AES-256-GCM / PBKDF2 (Hardware Encrypted)',
-        transitEncryption: 'TLS 1.3 / Perfect Forward Secrecy',
-        privateDataIsolation: 'Strict Tenant User Isolation (Off-Chain Private DB)',
+        encryptionAtRest: 'Argon2id Password Hashing + AES-256-GCM Encrypted MFA Secrets',
+        transitEncryption: 'TLS 1.3 / HttpOnly SameSite Cookies + CSRF Protection',
+        privateDataIsolation: 'PostgreSQL Row-Level Security (RLS) + Composite Tenant Ownership',
         lastBackupAt: new Date().toISOString(),
       },
       blockchainSecurity: blockchainAdapter.getLedgerStatus(),
@@ -721,33 +749,58 @@ blockchainSecurityController.get(
 blockchainSecurityController.delete(
   '/api/account/delete',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     try {
       const userId = req.userId!;
       const { password, mfaCode } = req.body || {};
-      const user = db.users.get(userId);
+      const user = await authRepository.findUserById(userId);
 
       if (!user) return res.status(404).json({ error: 'User not found' });
       if (!password) {
-        return res
-          .status(400)
-          .json({ error: 'Password re-authentication is required to delete account.' });
+        return res.status(400).json({
+          error: 'Password re-authentication is required to delete account.',
+          code: 'REAUTH_PASSWORD_REQUIRED',
+        });
       }
 
-      if (!verifyPassword(password, user.passwordHash, user.salt)) {
-        return res.status(401).json({ error: 'Password re-authentication failed.' });
+      if (!verifyPassword(String(password), user.passwordHash, user.salt)) {
+        return res.status(401).json({
+          error: 'Password re-authentication failed.',
+          code: 'REAUTH_FAILED',
+        });
       }
 
+      const adapter = getDatabaseAdapter();
       if (user.mfaEnabled) {
-        if (!mfaCode || !verifyTOTP(String(mfaCode).trim(), user.mfaSecret || '')) {
+        const cleanCode = String(mfaCode || '').trim();
+        let factorValid = false;
+        if (/^\d{6}$/.test(cleanCode) && user.mfaSecret) {
+          const check = verifyTOTPWithStep(cleanCode, user.mfaSecret, 1, 30);
+          if (check.valid && check.matchedStep !== undefined) {
+            factorValid = await adapter.claimTotpTimeStepAtomic(userId, check.matchedStep);
+          }
+        }
+        if (!factorValid && cleanCode) {
+          const rec = await adapter.consumeRecoveryCodeAtomic(userId, cleanCode);
+          factorValid = rec.valid;
+        }
+        if (!factorValid) {
           return res.status(401).json({
             error:
               'Invalid MFA verification code. MFA confirmation is required for account deletion.',
+            code: 'MFA_REAUTH_REQUIRED',
           });
         }
       }
 
-      persistentSqlite.deleteUserAccountPermanently(userId);
+      // Revoke all sessions and permanently purge user from authoritative database
+      await authRepository.revokeAllSessions(userId, undefined, 'ACCOUNT_DELETED');
+      await adapter.deleteUserAccountPermanently(userId);
+      try {
+        persistentSqlite.deleteUserAccountPermanently(userId);
+      } catch {
+        // optional local sqlite mirror
+      }
 
       for (const [id, tx] of db.transactions) {
         if (tx.userId === userId) db.transactions.delete(id);
@@ -766,6 +819,7 @@ blockchainSecurityController.delete(
       }
       db.profiles.delete(userId);
       db.users.delete(userId);
+      clearAuthCookies(req, res);
 
       return res.json({
         message:

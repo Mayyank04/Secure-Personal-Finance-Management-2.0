@@ -20,7 +20,12 @@ import {
   KycRecord,
 } from './types.js';
 import { blockchainAdapter } from './blockchain.js';
-import { hashPassword, generateBase32Secret, generateRecoveryCodes } from './security.js';
+import {
+  hashPassword,
+  generateBase32Secret,
+  generateRecoveryCodes,
+  encryptMfaSecret,
+} from './security.js';
 import { detectAnomalies, generateSpendingForecast, calculateFinancialHealthScore } from './ai_ml.js';
 import { getDatabaseAdapter } from './db/index.js';
 
@@ -70,7 +75,7 @@ class Database {
   }
 
   public hashPassword(password: string, salt: string): string {
-    return crypto.pbkdf2Sync(password, salt, 10000, 32, 'sha256').toString('hex');
+    return hashPassword(password, salt).hash;
   }
 
   public clearAll() {
@@ -98,7 +103,7 @@ class Database {
     const demoUserId = 'usr-demo-fintech-01';
     const { hash: passwordHash, salt } = hashPassword('DemoPassword@2026');
     const { hashedCodes: demoRecoveryCodes } = generateRecoveryCodes(8);
-    const demoMfaSecret = generateBase32Secret(16);
+    const demoMfaSecret = encryptMfaSecret(generateBase32Secret(32));
 
     const demoUser: User = {
       id: demoUserId,

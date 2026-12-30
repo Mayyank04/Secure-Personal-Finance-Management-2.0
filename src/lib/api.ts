@@ -20,19 +20,74 @@ import {
 } from '../types';
 
 class ApiClient {
-  private getHeaders(): HeadersInit {
-    const token = localStorage.getItem('fintech_session_token');
+  private csrfTokenCache: string | null = null;
+
+  private readCookie(name: string): string | null {
+    if (typeof document === 'undefined' || !document.cookie) return null;
+    const prefix = `${name}=`;
+    const parts = document.cookie.split(';');
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        try {
+          return decodeURIComponent(trimmed.slice(prefix.length));
+        } catch {
+          return trimmed.slice(prefix.length);
+        }
+      }
+    }
+    return null;
+  }
+
+  private getCsrfToken(): string | null {
+    return this.readCookie('cl_csrf') || this.csrfTokenCache;
+  }
+
+  private async ensureCsrfToken(): Promise<string | null> {
+    const existing = this.getCsrfToken();
+    if (existing) return existing;
+    try {
+      const res = await fetch('/api/auth/csrf', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { 'X-Auth-Mode': 'cookie' },
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (typeof data?.csrfToken === 'string') {
+          this.csrfTokenCache = data.csrfToken;
+          return data.csrfToken;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return this.readCookie('cl_csrf');
+  }
+
+  private getHeaders(method: string, csrfToken?: string | null): HeadersInit {
+    const upper = method.toUpperCase();
+    const isMutating = upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
     return {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'X-Auth-Mode': 'cookie',
+      ...(isMutating && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
     };
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    const method = (options.method || 'GET').toUpperCase();
+    const isMutating = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+    let csrfToken = isMutating ? this.getCsrfToken() : null;
+    if (isMutating && !csrfToken) {
+      csrfToken = await this.ensureCsrfToken();
+    }
+
     const res = await fetch(endpoint, {
       ...options,
+      credentials: 'include',
       headers: {
-        ...this.getHeaders(),
+        ...this.getHeaders(method, csrfToken),
         ...options.headers,
       },
     });
@@ -78,7 +133,7 @@ class ApiClient {
         errMessage = 'Database service is temporarily unavailable. Please try again in a few moments.';
       } else if (errCode === 'MISSING_SESSION_SECRET') {
         errMessage = 'Authentication service is temporarily unavailable. Please contact administrator.';
-      } else if (errCode === 'DUPLICATE_EMAIL' || res.status === 409) {
+      } else if (errCode === 'DUPLICATE_EMAIL') {
         errMessage = 'An account with this email address already exists. Please sign in or use a different email.';
       } else if (errCode === 'INVALID_EMAIL') {
         errMessage = 'Please enter a valid email address.';
@@ -93,7 +148,10 @@ class ApiClient {
           endpoint.includes('/api/auth/login') ||
           endpoint.includes('/api/auth/mfa/challenge') ||
           endpoint.includes('/api/auth/register') ||
-          endpoint.includes('/api/security/mfa/verify');
+          endpoint.includes('/api/auth/me') ||
+          endpoint.includes('/api/security/mfa/verify') ||
+          endpoint.includes('/api/security/mfa/disable') ||
+          endpoint.includes('/api/auth/password/change');
         if (!isAuthAttempt && typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('fintech_unauthorized', { detail: { message: errMessage, code: errCode } }));
         }
@@ -105,11 +163,15 @@ class ApiClient {
       throw error;
     }
 
-    return res.json() as Promise<T>;
+    const payload = (await res.json()) as any;
+    if (payload && typeof payload.csrfToken === 'string') {
+      this.csrfTokenCache = payload.csrfToken;
+    }
+    return payload as T;
   }
 
   async register(data: { name: string; email: string; password: string; currency?: string }) {
-    return this.request<{ token: string; verificationToken?: string; user: any; profile: any }>('/api/auth/register', {
+    return this.request<{ authenticated?: boolean; user: any; profile: any; message?: string }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -117,7 +179,7 @@ class ApiClient {
 
   async login(data: { email: string; password: string }) {
     return this.request<{
-      token?: string;
+      authenticated?: boolean;
       mfaRequired?: boolean;
       mfaTicket?: string;
       email?: string;
@@ -131,19 +193,19 @@ class ApiClient {
   }
 
   async mfaChallenge(data: { mfaTicket: string; code: string }) {
-    return this.request<{ token: string; user: any; profile: any; message: string }>('/api/auth/mfa/challenge', {
+    return this.request<{ authenticated?: boolean; user: any; profile: any; message: string }>('/api/auth/mfa/challenge', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
   async demoSession() {
-    return this.request<{ token: string; isDemoMode: boolean; user: any; profile: any }>('/api/auth/demo-session', {
+    return this.request<{ authenticated?: boolean; isDemoMode: boolean; user: any; profile: any }>('/api/auth/demo-session', {
       method: 'POST',
     });
   }
 
-  async changePassword(data: { currentPassword: string; newPassword: string }) {
+  async changePassword(data: { currentPassword: string; newPassword: string; mfaCode?: string }) {
     return this.request<{ message: string }>('/api/auth/password/change', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -151,7 +213,7 @@ class ApiClient {
   }
 
   async forgotPassword(email: string) {
-    return this.request<{ message: string; resetToken?: string }>('/api/auth/forgot-password', {
+    return this.request<{ message: string }>('/api/auth/forgot-password', {
       method: 'POST',
       body: JSON.stringify({ email }),
     });
@@ -172,7 +234,7 @@ class ApiClient {
   }
 
   async resendVerification() {
-    return this.request<{ message: string; verificationToken?: string }>('/api/auth/resend-verification', {
+    return this.request<{ message: string }>('/api/auth/resend-verification', {
       method: 'POST',
     });
   }
@@ -185,7 +247,13 @@ class ApiClient {
   }
 
   async logout() {
-    return this.request<{ message: string }>('/api/auth/logout', { method: 'POST' });
+    const result = await this.request<{ message: string }>('/api/auth/logout', { method: 'POST' });
+    this.csrfTokenCache = null;
+    return result;
+  }
+
+  async getSessionStatus() {
+    return this.request<{ authenticated: boolean; user?: any; profile?: any; csrfToken?: string }>('/api/auth/session');
   }
 
   async getMe() {
@@ -514,18 +582,28 @@ class ApiClient {
     }>('/api/security/mfa/setup', { method: 'POST' });
   }
 
-  async verifyMfa(code: string, secret?: string, recoveryCodes?: string[]) {
+  async verifyMfa(code: string) {
     return this.request<{ success: boolean; mfaEnabled: boolean; message: string }>('/api/security/mfa/verify', {
       method: 'POST',
-      body: JSON.stringify({ code, secret, recoveryCodes }),
+      body: JSON.stringify({ code }),
     });
   }
 
-  async disableMfa(password: string) {
+  async disableMfa(password: string, mfaCode?: string) {
     return this.request<{ success: boolean; mfaEnabled: boolean; message: string }>('/api/security/mfa/disable', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, mfaCode }),
     });
+  }
+
+  async regenerateRecoveryCodes(password: string, mfaCode: string) {
+    return this.request<{ recoveryCodes: string[]; message: string }>(
+      '/api/security/mfa/recovery-codes/regenerate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ password, mfaCode }),
+      }
+    );
   }
 
   async exportBackup() {
@@ -830,10 +908,10 @@ class ApiClient {
   }
 
   async downloadCalendarIcs(): Promise<void> {
-    const token = localStorage.getItem('fintech_session_token');
     const res = await fetch('/api/calendar/export-ics', {
+      credentials: 'include',
       headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        'X-Auth-Mode': 'cookie',
       },
     });
     if (!res.ok) {

@@ -1,34 +1,191 @@
 import crypto from 'crypto';
+import { argon2id as nobleArgon2id } from '@noble/hashes/argon2.js';
+import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
+import { getEnvConfig } from './config/env.js';
 
+// Legacy PBKDF2 parameters (read-only verification fallback + transparent rehash on login)
 const PBKDF2_ITERATIONS = 100000;
-const KEY_LENGTH = 64;
-const DIGEST = 'sha512';
+const PBKDF2_KEY_LENGTH = 64;
+const PBKDF2_DIGEST = 'sha512';
 
-export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
-  const actualSalt = salt || crypto.randomBytes(32).toString('hex');
-  const derivedKey = crypto.pbkdf2Sync(password, actualSalt, PBKDF2_ITERATIONS, KEY_LENGTH, DIGEST);
+// OWASP ASVS recommended Argon2id parameters (RFC 9106): 19 MiB memory, 2 iterations, 1 lane, 32-byte key
+export const ARGON2ID_PARAMS = {
+  memoryKiB: 19456,
+  iterations: 2,
+  parallelism: 1,
+  tagLength: 32,
+  saltLength: 16,
+} as const;
+
+const INSECURE_DEV_FALLBACK_SECRET = 'aegis_fintech_session_hmac_secret_2026';
+
+function toBase64NoPad(buf: Buffer | Uint8Array): string {
+  return Buffer.from(buf).toString('base64').replace(/=+$/, '');
+}
+
+function fromBase64NoPad(str: string): Buffer {
+  const padLen = (4 - (str.length % 4)) % 4;
+  return Buffer.from(str + '='.repeat(padLen), 'base64');
+}
+
+function deriveArgon2idRaw(
+  password: string,
+  saltBuf: Buffer,
+  memoryKiB: number,
+  iterations: number,
+  parallelism: number,
+  tagLength: number
+): Buffer {
+  // Use native OpenSSL Argon2id on Node >= 24.7 when available; exact byte-for-byte parity with @noble/hashes on Node 22
+  const nativeCrypto = crypto as typeof crypto & {
+    argon2Sync?: (
+      algorithm: 'argon2id' | 'argon2i' | 'argon2d',
+      options: {
+        message: string | Buffer;
+        nonce: Buffer;
+        parallelism: number;
+        tagLength: number;
+        memory: number;
+        passes: number;
+      }
+    ) => Buffer;
+  };
+
+  if (typeof nativeCrypto.argon2Sync === 'function') {
+    return nativeCrypto.argon2Sync('argon2id', {
+      message: password,
+      nonce: saltBuf,
+      parallelism,
+      tagLength,
+      memory: memoryKiB,
+      passes: iterations,
+    });
+  }
+
+  return Buffer.from(
+    nobleArgon2id(password, saltBuf, {
+      m: memoryKiB,
+      t: iterations,
+      p: parallelism,
+      dkLen: tagLength,
+    })
+  );
+}
+
+/**
+ * Hashes a password with RFC 9106 Argon2id in standard PHC string format.
+ * Returns both PHC `hash` and hex `salt` for schema compatibility.
+ */
+export function hashPassword(password: string, saltHex?: string): { hash: string; salt: string } {
+  const saltBuf =
+    saltHex && /^[0-9a-fA-F]{16,}$/.test(saltHex)
+      ? Buffer.from(saltHex, 'hex')
+      : crypto.randomBytes(ARGON2ID_PARAMS.saltLength);
+
+  const derived = deriveArgon2idRaw(
+    password,
+    saltBuf,
+    ARGON2ID_PARAMS.memoryKiB,
+    ARGON2ID_PARAMS.iterations,
+    ARGON2ID_PARAMS.parallelism,
+    ARGON2ID_PARAMS.tagLength
+  );
+
+  const phcHash = `$argon2id$v=19$m=${ARGON2ID_PARAMS.memoryKiB},t=${ARGON2ID_PARAMS.iterations},p=${ARGON2ID_PARAMS.parallelism}$${toBase64NoPad(saltBuf)}$${toBase64NoPad(derived)}`;
   return {
-    hash: derivedKey.toString('hex'),
-    salt: actualSalt,
+    hash: phcHash,
+    salt: saltBuf.toString('hex'),
   };
 }
 
-export function verifyPassword(password: string, hash: string, salt: string): boolean {
+/**
+ * Returns true if a stored password hash uses legacy PBKDF2 or weaker Argon2id parameters
+ * and should be transparently upgraded to current Argon2id parameters upon successful login.
+ */
+export function needsPasswordRehash(storedHash: string): boolean {
+  if (!storedHash || !storedHash.startsWith('$argon2id$v=19$')) {
+    return true;
+  }
+  const expectedPrefix = `$argon2id$v=19$m=${ARGON2ID_PARAMS.memoryKiB},t=${ARGON2ID_PARAMS.iterations},p=${ARGON2ID_PARAMS.parallelism}$`;
+  return !storedHash.startsWith(expectedPrefix);
+}
+
+/**
+ * Constant-time password verification supporting Argon2id PHC hashes
+ * and legacy PBKDF2-HMAC-SHA512 hashes.
+ */
+export function verifyPassword(password: string, storedHash: string, salt: string): boolean {
+  if (!password || !storedHash) return false;
   try {
-    const derivedKey = crypto.pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, KEY_LENGTH, DIGEST);
-    const storedHashBuf = Buffer.from(hash, 'hex');
-    const calculatedHashBuf = Buffer.from(derivedKey.toString('hex'), 'hex');
-    if (storedHashBuf.length !== calculatedHashBuf.length) return false;
-    return crypto.timingSafeEqual(storedHashBuf, calculatedHashBuf);
+    if (storedHash.startsWith('$argon2id$')) {
+      // Format: $argon2id$v=19$m=...,t=...,p=...$<b64salt>$<b64hash>
+      const parts = storedHash.split('$');
+      if (parts.length !== 6 || parts[1] !== 'argon2id') return false;
+      const paramPairs = parts[3].split(',');
+      const params: Record<string, number> = {};
+      for (const pair of paramPairs) {
+        const [k, v] = pair.split('=');
+        params[k] = Number(v);
+      }
+      const m = params.m;
+      const t = params.t;
+      const p = params.p;
+      if (
+        !Number.isFinite(m) ||
+        !Number.isFinite(t) ||
+        !Number.isFinite(p) ||
+        m < 1024 ||
+        t < 1 ||
+        p < 1
+      ) {
+        return false;
+      }
+      const saltBuf = fromBase64NoPad(parts[4]);
+      const expectedBuf = fromBase64NoPad(parts[5]);
+      const computedBuf = deriveArgon2idRaw(password, saltBuf, m, t, p, expectedBuf.length);
+      if (computedBuf.length !== expectedBuf.length) return false;
+      return crypto.timingSafeEqual(computedBuf, expectedBuf);
+    }
+
+    // Legacy PBKDF2-HMAC-SHA512 verification
+    if (!salt) return false;
+    const derivedKey = crypto.pbkdf2Sync(
+      password,
+      salt,
+      PBKDF2_ITERATIONS,
+      PBKDF2_KEY_LENGTH,
+      PBKDF2_DIGEST
+    );
+    const storedHashBuf = Buffer.from(storedHash, 'hex');
+    if (storedHashBuf.length !== derivedKey.length) return false;
+    return crypto.timingSafeEqual(storedHashBuf, derivedKey);
   } catch {
     return false;
   }
 }
 
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password123!',
+  'password@123',
+  'qwerty123!',
+  'admin@123',
+  'welcome@123',
+  'letmein123!',
+]);
+
 export function validatePasswordStrength(password: string): { isValid: boolean; error?: string } {
   if (!password || password.length < 8) {
     return { isValid: false, error: 'Password must be at least 8 characters long.' };
+  }
+  if (password.length > 128) {
+    return { isValid: false, error: 'Password must not exceed 128 characters.' };
+  }
+  if (COMMON_WEAK_PASSWORDS.has(password.trim().toLowerCase())) {
+    return {
+      isValid: false,
+      error: 'This password is too common. Please choose a stronger password.',
+    };
   }
   if (!/[A-Z]/.test(password)) {
     return { isValid: false, error: 'Password must contain at least one uppercase letter.' };
@@ -40,18 +197,96 @@ export function validatePasswordStrength(password: string): { isValid: boolean; 
     return { isValid: false, error: 'Password must contain at least one number.' };
   }
   if (!/[^A-Za-z0-9]/.test(password)) {
-    return { isValid: false, error: 'Password must contain at least one special character (!@#$%^&*).' };
+    return {
+      isValid: false,
+      error: 'Password must contain at least one special character (!@#$%^&*).',
+    };
   }
   return { isValid: true };
 }
 
+/**
+ * Deterministic SHA-256 opaque token hash stored in PostgreSQL/SQLite.
+ * Idempotent if already prefixed with `sha256:`.
+ */
+export function hashOpaqueToken(rawToken: string): string {
+  if (!rawToken) return '';
+  if (rawToken.startsWith('sha256:') && rawToken.length === 71) {
+    return rawToken;
+  }
+  return `sha256:${crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex')}`;
+}
+
+function getMfaEncryptionKeyBytes(): Buffer {
+  const cfg = getEnvConfig();
+  const rawMaterial = cfg.mfaEncryptionKey || cfg.sessionSecret;
+  if (cfg.isProduction) {
+    if (!rawMaterial || rawMaterial === INSECURE_DEV_FALLBACK_SECRET || rawMaterial.length < 32) {
+      throw new Error(
+        'Missing MFA_ENCRYPTION_KEY or strong SESSION_SECRET in production for MFA secret encryption.'
+      );
+    }
+  }
+  const effectiveKey = rawMaterial || INSECURE_DEV_FALLBACK_SECRET;
+  const derived = crypto.hkdfSync(
+    'sha256',
+    Buffer.from(effectiveKey, 'utf8'),
+    Buffer.from('cipherledger-mfa-secret-salt-v1', 'utf8'),
+    Buffer.from('cipherledger-mfa-aes-256-gcm-v1', 'utf8'),
+    32
+  );
+  return Buffer.from(derived);
+}
+
+/**
+ * Encrypts a Base32 TOTP secret at rest using AES-256-GCM.
+ */
+export function encryptMfaSecret(plainSecret: string): string {
+  if (!plainSecret) return '';
+  if (plainSecret.startsWith('enc:v1:')) return plainSecret;
+  const key = getMfaEncryptionKeyBytes();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainSecret, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('base64')}`;
+}
+
+/**
+ * Decrypts an AES-256-GCM encrypted MFA secret.
+ * Transparently passes through legacy unencrypted Base32 secrets until migrated.
+ */
+export function decryptMfaSecret(storedSecret: string): string {
+  if (!storedSecret) return '';
+  if (!storedSecret.startsWith('enc:v1:')) {
+    return storedSecret;
+  }
+  const parts = storedSecret.split(':');
+  if (parts.length !== 5) {
+    throw new Error('Malformed encrypted MFA secret envelope.');
+  }
+  const [, , ivHex, tagHex, cipherB64] = parts;
+  const key = getMfaEncryptionKeyBytes();
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(cipherB64, 'base64')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}
+
 const BASE32_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
-export function generateBase32Secret(length = 16): string {
+/**
+ * Generates an RFC 4648 Base32 TOTP secret.
+ * Defaults to 32 Base32 characters (160 bits of entropy, RFC 4226 recommended).
+ */
+export function generateBase32Secret(length = 32): string {
   let secret = '';
   const bytes = crypto.randomBytes(length);
   for (let i = 0; i < length; i++) {
-    secret += BASE32_CHARS[bytes[i] % 32];
+    secret += BASE32_CHARS[bytes[i] & 0x1f];
   }
   return secret;
 }
@@ -71,51 +306,107 @@ export function base32ToBuffer(base32: string): Buffer {
   return Buffer.from(bytes);
 }
 
+export function buildOtpAuthUri(email: string, secret: string, issuer = 'CipherLedger AI'): string {
+  const totp = new OTPAuth.TOTP({
+    issuer,
+    label: email,
+    algorithm: 'SHA1',
+    digits: 6,
+    period: 30,
+    secret: OTPAuth.Secret.fromBase32(secret),
+  });
+  return totp.toString();
+}
+
 export function generateTOTPCode(secret: string, time = Date.now(), step = 30): string {
-  const counter = Math.floor(time / 1000 / step);
-  const buffer = Buffer.alloc(8);
-  buffer.writeBigInt64BE(BigInt(counter));
+  const totp = new OTPAuth.TOTP({
+    algorithm: 'SHA1',
+    digits: 6,
+    period: step,
+    secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(secret)),
+  });
+  return totp.generate({ timestamp: time });
+}
 
-  const key = base32ToBuffer(secret);
-  const hmac = crypto.createHmac('sha1', key);
-  hmac.update(buffer);
-  const digest = hmac.digest();
+/**
+ * Standards-compliant RFC 6238 TOTP validation returning the matched 30-second
+ * time step counter for atomic replay protection.
+ */
+export function verifyTOTPWithStep(
+  token: string,
+  secret: string,
+  window = 1,
+  step = 30,
+  now = Date.now()
+): { valid: boolean; matchedStep?: number } {
+  if (!token || typeof token !== 'string') return { valid: false };
+  const cleanToken = token.trim();
+  if (!/^\d{6}$/.test(cleanToken)) return { valid: false };
 
-  const offset = digest[digest.length - 1] & 0x0f;
-  const binary =
-    ((digest[offset] & 0x7f) << 24) |
-    ((digest[offset + 1] & 0xff) << 16) |
-    ((digest[offset + 2] & 0xff) << 8) |
-    (digest[offset + 3] & 0xff);
+  try {
+    const plainSecret = decryptMfaSecret(secret);
+    const totp = new OTPAuth.TOTP({
+      algorithm: 'SHA1',
+      digits: 6,
+      period: step,
+      secret: OTPAuth.Secret.fromBase32(plainSecret),
+    });
 
-  const otp = binary % 1000000;
-  return otp.toString().padStart(6, '0');
+    const currentStep = Math.floor(now / 1000 / step);
+    const tokenBuf = Buffer.from(cleanToken, 'utf8');
+
+    for (let delta = -window; delta <= window; delta++) {
+      const candidateStep = currentStep + delta;
+      const expected = totp.generate({ timestamp: candidateStep * step * 1000 });
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      if (tokenBuf.length === expectedBuf.length && crypto.timingSafeEqual(tokenBuf, expectedBuf)) {
+        return { valid: true, matchedStep: candidateStep };
+      }
+    }
+    return { valid: false };
+  } catch {
+    return { valid: false };
+  }
 }
 
 export function verifyTOTP(token: string, secret: string, window = 1, step = 30): boolean {
-  if (!token || token.trim().length !== 6) return false;
-  const cleanToken = token.trim();
-  const now = Date.now();
-
-  for (let i = -window; i <= window; i++) {
-    const checkTime = now + i * step * 1000;
-    const expected = generateTOTPCode(secret, checkTime, step);
-    if (expected === cleanToken) {
-      return true;
-    }
-  }
-  return false;
+  return verifyTOTPWithStep(token, secret, window, step).valid;
 }
 
+// Unambiguous Crockford-like 32-char alphabet (excludes 0, O, 1, I, L)
+const RECOVERY_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+
+function normalizeRecoveryInput(code: string): string {
+  return code
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '');
+}
+
+export function hashRecoveryCode(rawCode: string): string {
+  const normalized = normalizeRecoveryInput(rawCode);
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${normalized}`, 'utf8').digest('hex');
+  return `rc:v1:${salt}:${digest}`;
+}
+
+/**
+ * Generates high-entropy single-use recovery codes (~80 bits entropy per 16-char code)
+ * stored as individually salted SHA-256 digests (`rc:v1:<salt>:<digest>`).
+ */
 export function generateRecoveryCodes(count = 8): { rawCodes: string[]; hashedCodes: string[] } {
   const rawCodes: string[] = [];
   const hashedCodes: string[] = [];
 
   for (let i = 0; i < count; i++) {
-    const raw = crypto.randomBytes(4).toString('hex').toUpperCase();
-    const formatted = `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    const bytes = crypto.randomBytes(16);
+    let chars = '';
+    for (let j = 0; j < 16; j++) {
+      chars += RECOVERY_ALPHABET[bytes[j] % RECOVERY_ALPHABET.length];
+    }
+    const formatted = `${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
     rawCodes.push(formatted);
-    hashedCodes.push(crypto.createHash('sha256').update(formatted).digest('hex'));
+    hashedCodes.push(hashRecoveryCode(formatted));
   }
 
   return { rawCodes, hashedCodes };
@@ -125,78 +416,62 @@ export function verifyAndConsumeRecoveryCode(
   inputCode: string,
   hashedCodesList: string[]
 ): { valid: boolean; remainingHashedCodes: string[] } {
-  const normalized = inputCode.trim().toUpperCase();
-  const inputHash = crypto.createHash('sha256').update(normalized).digest('hex');
-
-  const idx = hashedCodesList.indexOf(inputHash);
-  if (idx !== -1) {
-    const remaining = [...hashedCodesList];
-    remaining.splice(idx, 1);
-    return { valid: true, remainingHashedCodes: remaining };
-  }
-  return { valid: false, remainingHashedCodes: hashedCodesList };
-}
-
-export async function generateLocalQrDataUri(text: string): Promise<string> {
-  try {
-    const svg = await QRCode.toString(text, {
-      type: 'svg',
-      margin: 1,
-      errorCorrectionLevel: 'M',
-      color: {
-        dark: '#0f172a',
-        light: '#ffffff',
-      },
-    });
-    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-  } catch {
-    const fallbackSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200"><rect width="200" height="200" fill="#ffffff"/><text x="100" y="100" font-family="sans-serif" font-size="12" text-anchor="middle" fill="#0f172a">AegisFinance Authenticator</text></svg>`;
-    return `data:image/svg+xml;utf8,${encodeURIComponent(fallbackSvg)}`;
-  }
-}
-
-export function generateLocalQrDataUriSync(text: string): string {
-  const hash = crypto.createHash('sha256').update(text).digest();
-  const size = 25;
-  const cellSize = 8;
-  const totalSize = size * cellSize;
-
-  let rects = '';
-  function drawFinder(startX: number, startY: number) {
-    let out = '';
-    out += `<rect x="${startX * cellSize}" y="${startY * cellSize}" width="${7 * cellSize}" height="${7 * cellSize}" fill="#0f172a" rx="4"/>`;
-    out += `<rect x="${(startX + 1) * cellSize}" y="${(startY + 1) * cellSize}" width="${5 * cellSize}" height="${5 * cellSize}" fill="#ffffff" rx="2"/>`;
-    out += `<rect x="${(startX + 2) * cellSize}" y="${(startY + 2) * cellSize}" width="${3 * cellSize}" height="${3 * cellSize}" fill="#4f46e5" rx="2"/>`;
-    return out;
+  if (!inputCode || !Array.isArray(hashedCodesList) || hashedCodesList.length === 0) {
+    return { valid: false, remainingHashedCodes: hashedCodesList || [] };
   }
 
-  rects += drawFinder(1, 1);
-  rects += drawFinder(size - 8, 1);
-  rects += drawFinder(1, size - 8);
+  const trimmedUpper = inputCode.trim().toUpperCase();
+  const strippedUpper = normalizeRecoveryInput(inputCode);
+  const legacyDigestFormatted = crypto
+    .createHash('sha256')
+    .update(trimmedUpper, 'utf8')
+    .digest('hex');
 
-  for (let i = 8; i < size - 8; i++) {
-    if (i % 2 === 0) {
-      rects += `<rect x="${i * cellSize}" y="${6 * cellSize}" width="${cellSize}" height="${cellSize}" fill="#0f172a"/>`;
-      rects += `<rect x="${6 * cellSize}" y="${i * cellSize}" width="${cellSize}" height="${cellSize}" fill="#0f172a"/>`;
-    }
-  }
-
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if ((r < 9 && c < 9) || (r < 9 && c > size - 10) || (r > size - 10 && c < 9)) continue;
-      if (r === 6 || c === 6) continue;
-
-      const byteIdx = (r * size + c) % hash.length;
-      const bitIdx = (r + c) % 8;
-      const isDark = (hash[byteIdx] >> bitIdx) & 1;
-
-      if (isDark) {
-        rects += `<rect x="${c * cellSize}" y="${r * cellSize}" width="${cellSize}" height="${cellSize}" fill="#0f172a" rx="1.5"/>`;
+  for (let idx = 0; idx < hashedCodesList.length; idx++) {
+    const stored = hashedCodesList[idx];
+    if (stored.startsWith('rc:v1:')) {
+      const parts = stored.split(':');
+      if (parts.length !== 4) continue;
+      const [, , salt, expectedHex] = parts;
+      const computedHex = crypto
+        .createHash('sha256')
+        .update(`${salt}:${strippedUpper}`, 'utf8')
+        .digest('hex');
+      const a = Buffer.from(computedHex, 'hex');
+      const b = Buffer.from(expectedHex, 'hex');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        const remaining = [...hashedCodesList];
+        remaining.splice(idx, 1);
+        return { valid: true, remainingHashedCodes: remaining };
+      }
+    } else if (/^[0-9a-f]{64}$/i.test(stored)) {
+      // Legacy unsalted SHA-256 format compatibility
+      const a = Buffer.from(legacyDigestFormatted, 'hex');
+      const b = Buffer.from(stored, 'hex');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        const remaining = [...hashedCodesList];
+        remaining.splice(idx, 1);
+        return { valid: true, remainingHashedCodes: remaining };
       }
     }
   }
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalSize} ${totalSize}" width="200" height="200"><rect width="${totalSize}" height="${totalSize}" fill="#ffffff" rx="16"/>${rects}</svg>`;
+  return { valid: false, remainingHashedCodes: hashedCodesList };
+}
+
+/**
+ * Generates an ISO/IEC 18004 standards-compliant authenticator QR code data URI (SVG).
+ */
+export async function generateLocalQrDataUri(text: string): Promise<string> {
+  const svg = await QRCode.toString(text, {
+    type: 'svg',
+    margin: 2,
+    errorCorrectionLevel: 'M',
+    color: {
+      dark: '#0f172a',
+      light: '#ffffff',
+    },
+  });
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
@@ -229,7 +504,7 @@ export class RateLimiter {
     const now = Date.now();
     const record = this.requests.get(key) || { timestamps: [] };
 
-    record.timestamps = record.timestamps.filter(ts => now - ts < this.windowMs);
+    record.timestamps = record.timestamps.filter((ts) => now - ts < this.windowMs);
 
     if (record.timestamps.length >= this.maxRequests) {
       const oldest = record.timestamps[0];
@@ -265,7 +540,10 @@ export interface EncryptedPayloadContainer {
 
 const DEFAULT_BACKUP_SECRET = 'aegis-fintech-master-vault-encryption-key-2026';
 
-export function encryptAES256GCM(plainText: string, passphrase?: string): EncryptedPayloadContainer {
+export function encryptAES256GCM(
+  plainText: string,
+  passphrase?: string
+): EncryptedPayloadContainer {
   const salt = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
   const key = crypto.pbkdf2Sync(passphrase || DEFAULT_BACKUP_SECRET, salt, 100000, 32, 'sha512');
@@ -284,15 +562,32 @@ export function encryptAES256GCM(plainText: string, passphrase?: string): Encryp
   };
 }
 
-export function decryptAES256GCM(container: EncryptedPayloadContainer, passphrase?: string): string {
-  if (!container || !container.ciphertext || !container.iv || !container.salt || !container.authTag) {
-    throw new Error('Malformed AES-256-GCM encrypted container: missing required cryptographic components.');
+export function decryptAES256GCM(
+  container: EncryptedPayloadContainer,
+  passphrase?: string
+): string {
+  if (
+    !container ||
+    !container.ciphertext ||
+    !container.iv ||
+    !container.salt ||
+    !container.authTag
+  ) {
+    throw new Error(
+      'Malformed AES-256-GCM encrypted container: missing required cryptographic components.'
+    );
   }
 
   const salt = Buffer.from(container.salt, 'hex');
   const iv = Buffer.from(container.iv, 'hex');
   const authTag = Buffer.from(container.authTag, 'hex');
-  const key = crypto.pbkdf2Sync(passphrase || DEFAULT_BACKUP_SECRET, salt, container.iterations || 100000, 32, 'sha512');
+  const key = crypto.pbkdf2Sync(
+    passphrase || DEFAULT_BACKUP_SECRET,
+    salt,
+    container.iterations || 100000,
+    32,
+    'sha512'
+  );
 
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(authTag);
@@ -315,7 +610,10 @@ export function generateEd25519KeyPair(): { publicKeyPem: string; privateKeyPem:
 
 const serverAuthorityKeys = generateEd25519KeyPair();
 
-export function signEd25519(data: string, privateKeyPem?: string): { signatureHex: string; publicKeyPem: string } {
+export function signEd25519(
+  data: string,
+  privateKeyPem?: string
+): { signatureHex: string; publicKeyPem: string } {
   const key = privateKeyPem || serverAuthorityKeys.privateKeyPem;
   const pub = privateKeyPem ? undefined : serverAuthorityKeys.publicKeyPem;
   const signature = crypto.sign(null, Buffer.from(data, 'utf8'), key);

@@ -60,6 +60,7 @@ export const SecurityPrivacyView: React.FC = () => {
   const [mfaSetupData, setMfaSetupData] = useState<{ secret: string; qrCodeUri: string; recoveryCodes: string[] } | null>(null);
   const [mfaVerificationCode, setMfaVerificationCode] = useState<string>('');
   const [mfaDisablePassword, setMfaDisablePassword] = useState<string>('');
+  const [mfaDisableCode, setMfaDisableCode] = useState<string>('');
   const [mfaSubmitting, setMfaSubmitting] = useState<boolean>(false);
   const [mfaModalError, setMfaModalError] = useState<string | null>(null);
   const [mfaSecretCopied, setMfaSecretCopied] = useState<boolean>(false);
@@ -193,7 +194,7 @@ export const SecurityPrivacyView: React.FC = () => {
     try {
       setMfaSubmitting(true);
       setMfaModalError(null);
-      await api.verifyMfa(cleanCode, mfaSetupData?.secret, mfaSetupData?.recoveryCodes);
+      await api.verifyMfa(cleanCode);
       setIsMfaActive(true);
       await refreshProfile?.();
       setShowMfaSetupModal(false);
@@ -213,14 +214,19 @@ export const SecurityPrivacyView: React.FC = () => {
       notify('Please enter your current account password to disable MFA.', 'error');
       return;
     }
+    if (!mfaDisableCode.trim()) {
+      notify('Please enter your current 6-digit TOTP code or a single-use recovery code.', 'error');
+      return;
+    }
 
     try {
       setMfaSubmitting(true);
-      await api.disableMfa(mfaDisablePassword);
+      await api.disableMfa(mfaDisablePassword, mfaDisableCode.trim());
       setIsMfaActive(false);
       await refreshProfile?.();
       setShowMfaDisableModal(false);
       setMfaDisablePassword('');
+      setMfaDisableCode('');
       notify('Multi-Factor Authentication has been disabled.');
       loadSecurityData();
     } catch (err: any) {
@@ -564,11 +570,11 @@ export const SecurityPrivacyView: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Cryptographic Password Hashing</h3>
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    Stored using salted PBKDF2 with 100,000 iterations. Password age: 45 days.
+                    Stored using memory-hard Argon2id (19 MiB, RFC 9106) with automatic legacy upgrade on login.
                   </p>
                 </div>
               </div>
-              <div className="text-[11px] text-slate-400 font-mono">Algorithm: PBKDF2-HMAC-SHA256</div>
+              <div className="text-[11px] text-slate-400 font-mono">Algorithm: Argon2id (RFC 9106)</div>
             </div>
 
             <div className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs flex flex-col justify-between space-y-4">
@@ -1196,6 +1202,21 @@ export const SecurityPrivacyView: React.FC = () => {
                 </button>
               </div>
 
+              {mfaSetupData.recoveryCodes?.length > 0 && (
+                <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 space-y-2">
+                  <div className="text-[11px] font-bold text-amber-900">
+                    Save Single-Use Recovery Codes (shown once)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px] text-amber-950">
+                    {mfaSetupData.recoveryCodes.map((rc) => (
+                      <div key={rc} className="px-2 py-1 rounded bg-white border border-amber-200 text-center">
+                        {rc}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1.5">
                   Enter 6-Digit Verification Code
@@ -1249,7 +1270,7 @@ export const SecurityPrivacyView: React.FC = () => {
             </div>
 
             <form onSubmit={(e) => { e.preventDefault(); handleDisableMfa(); }} className="space-y-4 text-xs text-slate-600">
-              <p>For security, please enter your password to confirm disabling Multi-Factor Authentication:</p>
+              <p>For security, confirm both your account password and your current TOTP or recovery code to disable MFA:</p>
               <input
                 type="password"
                 autoFocus
@@ -1257,6 +1278,14 @@ export const SecurityPrivacyView: React.FC = () => {
                 onChange={(e) => setMfaDisablePassword(e.target.value)}
                 placeholder="Account password"
                 className="w-full p-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-500"
+              />
+              <input
+                type="text"
+                maxLength={24}
+                value={mfaDisableCode}
+                onChange={(e) => setMfaDisableCode(e.target.value)}
+                placeholder="6-digit TOTP code or single-use recovery code"
+                className="w-full p-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-500"
               />
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -1269,7 +1298,7 @@ export const SecurityPrivacyView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={mfaSubmitting || !mfaDisablePassword}
+                  disabled={mfaSubmitting || !mfaDisablePassword || !mfaDisableCode.trim()}
                   className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs disabled:opacity-50 transition-colors"
                 >
                   {mfaSubmitting ? 'Disabling...' : 'Confirm Disable'}

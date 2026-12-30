@@ -1,6 +1,7 @@
 import { getEnvConfig } from '../config/env.js';
 import { getDatabaseAdapter } from '../database.js';
 import { LATEST_MIGRATION_VERSION } from '../db/migrations/index.js';
+import { getEmailDeliveryStatus } from './emailService.js';
 
 export interface LivenessPayload {
   status: 'ok';
@@ -22,7 +23,7 @@ export class HealthService {
       service: 'cipherledger-api',
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
-      version: '3.0.0-phase02',
+      version: '3.0.0-phase03',
     };
   }
 
@@ -30,6 +31,7 @@ export class HealthService {
     const cfg = getEnvConfig();
     const adapter = getDatabaseAdapter();
     const provider = adapter.provider;
+    const emailDelivery = getEmailDeliveryStatus();
 
     if (cfg.isProduction && (!cfg.databaseUrl || provider !== 'postgresql')) {
       return {
@@ -40,10 +42,11 @@ export class HealthService {
           environment: 'production',
           database: 'disconnected',
           provider: 'none',
+          emailDelivery,
           error:
             'Missing DATABASE_URL configuration in production environment. A managed PostgreSQL database is required for durable persistence.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase02',
+          version: '3.0.0-phase03',
         },
       };
     }
@@ -59,9 +62,10 @@ export class HealthService {
             environment: cfg.isProduction ? 'production' : cfg.nodeEnv,
             database: 'disconnected',
             provider,
+            emailDelivery,
             error: 'Persistent database connectivity check failed.',
             timestamp: new Date().toISOString(),
-            version: '3.0.0-phase02',
+            version: '3.0.0-phase03',
           },
         };
       }
@@ -75,8 +79,9 @@ export class HealthService {
           database: 'connected',
           provider,
           migrationVersion: health.migrationVersion || LATEST_MIGRATION_VERSION,
+          emailDelivery,
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase02',
+          version: '3.0.0-phase03',
         },
       };
     } catch {
@@ -88,9 +93,10 @@ export class HealthService {
           environment: cfg.isProduction ? 'production' : cfg.nodeEnv,
           database: 'disconnected',
           provider,
+          emailDelivery,
           error: 'Persistent database health verification failed.',
           timestamp: new Date().toISOString(),
-          version: '3.0.0-phase02',
+          version: '3.0.0-phase03',
         },
       };
     }

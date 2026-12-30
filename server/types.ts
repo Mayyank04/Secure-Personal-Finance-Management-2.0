@@ -150,6 +150,11 @@ export interface User {
   mfaEnabled: boolean;
   mfaSecret?: string;
   mfaRecoveryCodes?: string[];
+  pendingMfaSecret?: string;
+  pendingMfaRecoveryCodes?: string[];
+  pendingMfaExpiresAt?: number;
+  mfaLastUsedStep?: number;
+  passwordChangedAt?: string;
   isEmailVerified?: boolean;
   sessionTimeoutMinutes?: number;
   createdAt: string;
@@ -680,6 +685,8 @@ export interface UserSession {
   lastActiveAt: string;
   expiresAt?: number;
   isCurrent: boolean;
+  revokedAt?: string;
+  rotatedFromSessionId?: string;
 }
 
 export type KycStatus = 'NOT_STARTED' | 'PENDING' | 'UNDER_REVIEW' | 'VERIFIED' | 'REJECTED';

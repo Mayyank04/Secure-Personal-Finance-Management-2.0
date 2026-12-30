@@ -56,6 +56,7 @@ export default tseslint.config(
       'server/validation/**/*.ts',
       'server/db/backupRestore.ts',
       'server/db/migrations/index.ts',
+      'server/security.ts',
       'tests/**/*.ts',
     ],
     rules: {

@@ -8,6 +8,13 @@ const envSchema = z.object({
   DATABASE_URL: z.string().trim().optional(),
   SESSION_SECRET: z.string().trim().optional(),
   AUTH_SECRET: z.string().trim().optional(),
+  MFA_ENCRYPTION_KEY: z.string().trim().optional(),
+  EMAIL_PROVIDER: z.enum(['resend', 'webhook', 'capture', 'disabled']).optional(),
+  RESEND_API_KEY: z.string().trim().optional(),
+  EMAIL_FROM: z.string().trim().optional(),
+  EMAIL_WEBHOOK_URL: z.string().trim().optional(),
+  EMAIL_WEBHOOK_SECRET: z.string().trim().optional(),
+  APP_PUBLIC_URL: z.string().trim().optional(),
   DEMO_MODE: z
     .enum(['true', 'false'])
     .optional()
@@ -21,6 +28,8 @@ const envSchema = z.object({
   IS_INTEGRATION_TEST: z.string().optional(),
 });
 
+export type EmailProviderMode = 'resend' | 'webhook' | 'capture' | 'disabled';
+
 export interface AppEnvConfig {
   nodeEnv: 'development' | 'test' | 'production';
   isProduction: boolean;
@@ -31,6 +40,13 @@ export interface AppEnvConfig {
   port: number;
   databaseUrl?: string;
   sessionSecret?: string;
+  mfaEncryptionKey?: string;
+  emailProvider: EmailProviderMode;
+  resendApiKey?: string;
+  emailFrom: string;
+  emailWebhookUrl?: string;
+  emailWebhookSecret?: string;
+  appPublicUrl: string;
   demoMode: boolean;
   geminiApiKey?: string;
   allowedOrigins: string[];
@@ -49,6 +65,13 @@ function computeEnvFingerprint(raw: NodeJS.ProcessEnv): string {
     raw.DATABASE_URL ?? '',
     raw.SESSION_SECRET ?? '',
     raw.AUTH_SECRET ?? '',
+    raw.MFA_ENCRYPTION_KEY ?? '',
+    raw.EMAIL_PROVIDER ?? '',
+    raw.RESEND_API_KEY ?? '',
+    raw.EMAIL_FROM ?? '',
+    raw.EMAIL_WEBHOOK_URL ?? '',
+    raw.EMAIL_WEBHOOK_SECRET ?? '',
+    raw.APP_PUBLIC_URL ?? '',
     raw.DEMO_MODE ?? '',
     raw.ALLOWED_ORIGINS ?? '',
     raw.LOG_LEVEL ?? '',
@@ -64,6 +87,19 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     DATABASE_URL: raw.DATABASE_URL,
     SESSION_SECRET: raw.SESSION_SECRET,
     AUTH_SECRET: raw.AUTH_SECRET,
+    MFA_ENCRYPTION_KEY: raw.MFA_ENCRYPTION_KEY,
+    EMAIL_PROVIDER:
+      raw.EMAIL_PROVIDER === 'resend' ||
+      raw.EMAIL_PROVIDER === 'webhook' ||
+      raw.EMAIL_PROVIDER === 'capture' ||
+      raw.EMAIL_PROVIDER === 'disabled'
+        ? raw.EMAIL_PROVIDER
+        : undefined,
+    RESEND_API_KEY: raw.RESEND_API_KEY,
+    EMAIL_FROM: raw.EMAIL_FROM,
+    EMAIL_WEBHOOK_URL: raw.EMAIL_WEBHOOK_URL,
+    EMAIL_WEBHOOK_SECRET: raw.EMAIL_WEBHOOK_SECRET,
+    APP_PUBLIC_URL: raw.APP_PUBLIC_URL,
     DEMO_MODE: raw.DEMO_MODE === 'true' || raw.DEMO_MODE === 'false' ? raw.DEMO_MODE : undefined,
     GEMINI_API_KEY: raw.GEMINI_API_KEY,
     ALLOWED_ORIGINS: raw.ALLOWED_ORIGINS,
@@ -98,6 +134,28 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
       ? data.GEMINI_API_KEY
       : undefined;
 
+  const resendApiKey =
+    data.RESEND_API_KEY && data.RESEND_API_KEY !== 're_your_api_key_here'
+      ? data.RESEND_API_KEY
+      : undefined;
+
+  const emailWebhookUrl = data.EMAIL_WEBHOOK_URL || undefined;
+
+  let emailProvider: EmailProviderMode;
+  if (data.EMAIL_PROVIDER) {
+    // Never allow development-only mail capture in production
+    emailProvider =
+      isProduction && data.EMAIL_PROVIDER === 'capture' ? 'disabled' : data.EMAIL_PROVIDER;
+  } else if (resendApiKey) {
+    emailProvider = 'resend';
+  } else if (emailWebhookUrl) {
+    emailProvider = 'webhook';
+  } else if (isProduction) {
+    emailProvider = 'disabled';
+  } else {
+    emailProvider = 'capture';
+  }
+
   const defaultLogLevel = isTest ? 'warn' : isProduction ? 'info' : 'debug';
 
   return {
@@ -110,6 +168,13 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): AppEnvConfig {
     port: data.PORT,
     databaseUrl: data.DATABASE_URL || undefined,
     sessionSecret: resolvedSecret || undefined,
+    mfaEncryptionKey: data.MFA_ENCRYPTION_KEY || undefined,
+    emailProvider,
+    resendApiKey,
+    emailFrom: data.EMAIL_FROM || 'CipherLedger AI <no-reply@cipherledger.local>',
+    emailWebhookUrl,
+    emailWebhookSecret: data.EMAIL_WEBHOOK_SECRET || undefined,
+    appPublicUrl: (data.APP_PUBLIC_URL || `http://localhost:${data.PORT}`).replace(/\/+$/, ''),
     demoMode: Boolean(data.DEMO_MODE),
     geminiApiKey: geminiKey,
     allowedOrigins,
@@ -177,6 +242,9 @@ export function getSafeEnvSummary(raw: NodeJS.ProcessEnv = process.env): Record<
     port: cfg.port,
     databaseTarget,
     sessionSecretConfigured: Boolean(cfg.sessionSecret && cfg.sessionSecret.length >= 32),
+    mfaEncryptionKeyDedicated: Boolean(cfg.mfaEncryptionKey && cfg.mfaEncryptionKey.length >= 32),
+    emailProvider: cfg.emailProvider,
+    emailConfigured: cfg.emailProvider === 'resend' || cfg.emailProvider === 'webhook',
     demoMode: cfg.demoMode,
     geminiConfigured: Boolean(cfg.geminiApiKey),
     allowedOriginsCount: cfg.allowedOrigins.length,

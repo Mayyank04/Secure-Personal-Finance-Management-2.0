@@ -20,6 +20,7 @@ export const mfaChallengeSchema = z.object({
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password and new password are required.'),
   newPassword: z.string().min(1, 'Current password and new password are required.'),
+  mfaCode: z.union([z.string(), z.number()]).optional(),
 });
 
 export const forgotPasswordSchema = z.object({
@@ -37,6 +38,7 @@ export const verifyEmailSchema = z.object({
 
 export const mfaDisableSchema = z.object({
   password: z.string().min(1, 'Password is required to disable Multi-Factor Authentication.'),
+  mfaCode: z.union([z.string(), z.number()]).optional(),
 });
 
 export const sessionTimeoutSchema = z.object({

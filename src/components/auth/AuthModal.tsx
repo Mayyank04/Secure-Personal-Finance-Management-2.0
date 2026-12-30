@@ -37,7 +37,9 @@ export const AuthModal: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [resetSuccess, setResetSuccess] = useState<boolean>(false);
-  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [resetTokenInput, setResetTokenInput] = useState<string>('');
+  const [newPasswordInput, setNewPasswordInput] = useState<string>('');
+  const [resetCompletedMessage, setResetCompletedMessage] = useState<string | null>(null);
 
   const switchToSignup = () => {
     setAuthModalMode('signup');
@@ -86,10 +88,8 @@ export const AuthModal: React.FC = () => {
       } else if (authModalMode === 'signup') {
         await register({ name, email, password, currency });
       } else if (authModalMode === 'forgot') {
-        const res = await api.forgotPassword(email);
-        if (res.resetToken) {
-          setResetToken(res.resetToken);
-        }
+        await api.forgotPassword(email);
+        setResetCompletedMessage(null);
         setResetSuccess(true);
       }
     } catch (err: any) {
@@ -146,20 +146,65 @@ export const AuthModal: React.FC = () => {
           )}
 
           {resetSuccess ? (
-            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs space-y-2">
+            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs space-y-3">
               <div className="flex items-center gap-2 font-semibold text-emerald-900">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Recovery Token Dispatched</span>
+                <span>Check Your Email</span>
               </div>
               <p className="text-emerald-700">
-                An encrypted password reset link has been dispatched to {email}. Follow the instructions to reset your vault credentials.
+                If an account exists for {email}, a single-use password reset link has been dispatched. Enter your reset token and new password below to complete recovery.
               </p>
+              {resetCompletedMessage ? (
+                <p className="font-semibold text-emerald-900">{resetCompletedMessage}</p>
+              ) : (
+                <div className="space-y-2 pt-1">
+                  <input
+                    type="text"
+                    value={resetTokenInput}
+                    onChange={(e) => setResetTokenInput(e.target.value)}
+                    placeholder="Paste single-use reset token from email"
+                    className="w-full bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono"
+                  />
+                  <input
+                    type="password"
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                    placeholder="New vault password (min 8 chars, mixed case, number, symbol)"
+                    className="w-full bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono"
+                  />
+                  <button
+                    type="button"
+                    disabled={isLoading || !resetTokenInput.trim() || !newPasswordInput}
+                    onClick={async () => {
+                      setError(null);
+                      setIsLoading(true);
+                      try {
+                        const result = await api.resetPassword({
+                          token: resetTokenInput.trim(),
+                          newPassword: newPasswordInput,
+                        });
+                        setResetCompletedMessage(result.message);
+                        setResetTokenInput('');
+                        setNewPasswordInput('');
+                      } catch (err: any) {
+                        setError(err.message || 'Password reset failed.');
+                      } finally {
+                        setIsLoading(false);
+                      }
+                    }}
+                    className="w-full py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs disabled:opacity-50"
+                  >
+                    Complete Password Reset
+                  </button>
+                </div>
+              )}
               <button
                 onClick={() => {
                   setAuthModalMode('login');
                   setResetSuccess(false);
+                  setResetCompletedMessage(null);
                 }}
-                className="mt-2 text-xs text-emerald-700 font-semibold underline"
+                className="mt-1 text-xs text-emerald-700 font-semibold underline"
               >
                 Back to Sign In
               </button>
@@ -269,14 +314,15 @@ export const AuthModal: React.FC = () => {
                     </span>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">6-Digit Security Token</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">6-Digit TOTP or Recovery Code</label>
                     <input
                       type="text"
-                      maxLength={6}
+                      maxLength={24}
                       disabled={isLoading}
                       value={mfaCode}
                       onChange={(e) => setMfaCode(e.target.value)}
-                      className="w-full text-center tracking-[0.5em] font-mono text-base font-bold bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-emerald-700 focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 disabled:opacity-60 disabled:cursor-not-allowed"
+                      placeholder="123456 or XXXX-XXXX-XXXX-XXXX"
+                      className="w-full text-center tracking-widest font-mono text-sm font-bold bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-emerald-700 focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
                 </div>

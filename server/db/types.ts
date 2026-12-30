@@ -225,8 +225,20 @@ export interface IDatabaseAdapter {
   createProfile(profile: UserProfile): Promise<void>;
   updateProfile(profile: Partial<UserProfile> & { userId: string }): Promise<void>;
   getSessionByToken(token: string): Promise<UserSession | null>;
+  getSessionsForUser(userId: string): Promise<UserSession[]>;
   createSession(session: UserSession): Promise<void>;
   updateSessionActivity(sessionId: string, lastActiveAt: string): Promise<void>;
+  revokeSessionByIdForUser(sessionId: string, userId: string, reason?: string): Promise<boolean>;
+  revokeAllSessionsForUser(
+    userId: string,
+    exceptSessionId?: string,
+    reason?: string
+  ): Promise<number>;
+  rotateSessionAtomic(
+    oldSessionId: string | undefined,
+    newSession: UserSession,
+    reason?: string
+  ): Promise<void>;
   isTokenRevoked(token: string): Promise<boolean>;
   revokeToken(token: string, userId?: string, reason?: string): Promise<void>;
 
@@ -235,18 +247,27 @@ export interface IDatabaseAdapter {
     token: string
   ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null>;
   consumeEmailVerificationToken(token: string): Promise<void>;
+  consumeEmailVerificationTokenAtomic(token: string): Promise<{ userId: string } | null>;
 
   savePasswordResetToken(token: string, userId: string, expiresAt: number): Promise<void>;
   getPasswordResetToken(
     token: string
   ): Promise<{ token: string; userId: string; expiresAt: number; used: boolean } | null>;
   consumePasswordResetToken(token: string): Promise<void>;
+  consumePasswordResetTokenAtomic(token: string): Promise<{ userId: string } | null>;
 
   saveMfaChallengeTicket(ticket: string, userId: string, expiresAt: number): Promise<void>;
   getMfaChallengeTicket(
     ticket: string
   ): Promise<{ ticket: string; userId: string; expiresAt: number } | null>;
   consumeMfaChallengeTicket(ticket: string): Promise<void>;
+  consumeMfaChallengeTicketAtomic(ticket: string): Promise<{ userId: string } | null>;
+
+  claimTotpTimeStepAtomic(userId: string, timeStep: number): Promise<boolean>;
+  consumeRecoveryCodeAtomic(
+    userId: string,
+    inputCode: string
+  ): Promise<{ valid: boolean; remainingCount: number }>;
 
   checkRateLimit(
     key: string,

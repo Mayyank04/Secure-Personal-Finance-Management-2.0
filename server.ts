@@ -21,6 +21,7 @@ import {
   corsMiddleware,
   securityHeadersMiddleware,
 } from './server/middleware/securityHeaders.js';
+import { csrfProtectionMiddleware } from './server/middleware/cookiesAndCsrf.js';
 import { authenticate, getSessionSecret } from './server/middleware/authenticate.js';
 import { notFoundApiHandler, errorHandler } from './server/middleware/errorHandler.js';
 
@@ -77,6 +78,7 @@ app.all(['/api/index', '/api/index.js'], (req, res, next) => {
 
 app.use(corsMiddleware);
 app.use(securityHeadersMiddleware);
+app.use(csrfProtectionMiddleware);
 
 // Health, readiness, liveness & exchange rate endpoints
 app.use(healthController);

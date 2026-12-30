@@ -89,6 +89,9 @@ jobs:
       - name: Run Phase 02 PostgreSQL integrity, RLS, concurrency & backup tests
         run: npm run test:db-integrity
 
+      - name: Run Phase 03 Authentication, MFA, recovery & CSRF security tests
+        run: npm run test:auth-security
+
       - name: Run PostgreSQL connectivity & migration tests
         run: npm run db:test
 

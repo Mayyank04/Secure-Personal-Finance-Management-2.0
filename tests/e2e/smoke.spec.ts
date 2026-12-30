@@ -34,6 +34,54 @@ test.describe('Phase 01 Production Build & API Smoke E2E', () => {
     expect(missingJson.code).toBe('API_ROUTE_NOT_FOUND');
   });
 
+  test('authenticates via HttpOnly cookies without storing session tokens in localStorage', async ({
+    page,
+    context,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /Create Account with MFA/i }).click();
+
+    const uniqueEmail = `e2e_cookie_${Date.now()}@cipherledger.test`;
+    await page.getByPlaceholder('e.g. Sarah Jenkins').fill('Cookie Auth E2E');
+    await page.getByPlaceholder('name@example.com').fill(uniqueEmail);
+    await page.getByPlaceholder('••••••••••••').fill('CookieVault!2026');
+    await page.getByRole('button', { name: /Initialize Cryptographic Vault/i }).click();
+
+    // Wait for registration & authenticated session cookie
+    await expect
+      .poll(async () => {
+        const cookies = await context.cookies();
+        return cookies.some((c) => c.name === 'cl_session' && c.httpOnly === true);
+      })
+      .toBe(true);
+
+    const cookies = await context.cookies();
+    const sessionCookie = cookies.find((c) => c.name === 'cl_session');
+    const csrfCookie = cookies.find((c) => c.name === 'cl_csrf');
+    expect(sessionCookie?.httpOnly).toBe(true);
+    expect(sessionCookie?.sameSite).toBe('Lax');
+    expect(csrfCookie?.httpOnly).toBe(false);
+
+    // Verify zero auth tokens written to localStorage
+    const storedToken = await page.evaluate(() =>
+      window.localStorage.getItem('fintech_session_token')
+    );
+    expect(storedToken).toBeNull();
+
+    // Reload page and confirm HttpOnly session persists seamlessly
+    await page.reload();
+    const sessionProbe = await page.evaluate(async () => {
+      const r = await fetch('/api/auth/session', { credentials: 'include' });
+      return r.json();
+    });
+    expect(sessionProbe.authenticated).toBe(true);
+    expect(sessionProbe.user.email).toBe(uniqueEmail);
+    expect(pageErrors).toEqual([]);
+  });
+
   test('does NOT expose backend server bundles, sourcemaps, or env files via HTTP', async ({
     request,
   }) => {
