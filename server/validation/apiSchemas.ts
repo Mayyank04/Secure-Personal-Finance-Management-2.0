@@ -60,6 +60,12 @@ export const anomalyActionSchema = z.object({
 
 export const chatMessageSchema = z.object({
   message: z.string().trim().min(1, 'Message query is required.').max(4000),
+  useExternalAi: z.boolean().optional().default(false),
+});
+
+export const chatConfirmActionSchema = z.object({
+  proposalId: z.string().trim().min(1, 'proposalId is required.').max(64),
+  confirmed: z.boolean(),
 });
 
 export const voiceParseSchema = z.object({
@@ -82,6 +88,7 @@ export const whatIfSimulateSchema = z.object({
 export const aiCategoryFeedbackSchema = z.object({
   description: z.string().trim().min(1).max(500),
   userCategory: z.string().trim().min(1).max(64),
+  originalPrediction: z.string().trim().max(64).optional(),
 });
 
 export const aiAnomalyFeedbackSchema = z.object({

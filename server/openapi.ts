@@ -1124,6 +1124,62 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
         responses: { 200: { description: 'Account purged and sessions revoked' }, 401: { description: 'Reauthentication failed' } },
       },
     },
+    '/api/ai/status': {
+      get: {
+        summary: 'Retrieve Non-Secret AI Provider Configuration, Consent Status & Learned Rules Count',
+        tags: ['AI Assistant'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'AI assistant privacy and provider status returned' } },
+      },
+    },
+    '/api/chat': {
+      post: {
+        summary: 'Query Grounded Privacy-Aware Financial Assistant (Deterministic + Optional Minimized Gemini)',
+        tags: ['AI Assistant'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Structured grounded response with metrics, references, uncertainty, and optional unexecuted action proposal' },
+          403: { description: 'AI personalization consent withdrawn' },
+          429: { description: 'Rate limit exceeded' },
+        },
+      },
+    },
+    '/api/chat/confirm-action': {
+      post: {
+        summary: 'Explicitly Confirm or Cancel an Assistant-Proposed Financial Mutation',
+        tags: ['AI Assistant'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: {
+          200: { description: 'Proposal cancelled or category updated' },
+          201: { description: 'Confirmed transaction created atomically' },
+          404: { description: 'Proposal not found for authenticated user' },
+          409: { description: 'Proposal already processed' },
+          410: { description: 'Proposal expired' },
+        },
+      },
+    },
+    '/api/ai/feedback/category': {
+      get: {
+        summary: 'List Authenticated User Learned Categorization Feedback Rules',
+        tags: ['AI Assistant'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Per-user categorization rules returned' } },
+      },
+      post: {
+        summary: 'Save a Per-User Transaction Categorization Correction Rule',
+        tags: ['AI Assistant'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 201: { description: 'Personal categorization rule persisted' } },
+      },
+    },
+    '/api/ai/feedback/category/{id}': {
+      delete: {
+        summary: 'Delete a Per-User Categorization Feedback Rule',
+        tags: ['AI Assistant'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Rule deleted' }, 404: { description: 'Rule not found' } },
+      },
+    },
   },
 };
 

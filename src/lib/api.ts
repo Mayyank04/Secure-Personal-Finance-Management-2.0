@@ -1,6 +1,7 @@
 import {
   DashboardData,
   Transaction,
+  TransactionCategory,
   Budget,
   GoalContributionRecord,
   SavingsGoal,
@@ -685,11 +686,145 @@ class ApiClient {
     return this.request<RecurringTelemetry>('/api/recurring');
   }
 
-  async sendChatMessage(message: string) {
-    return this.request<{ reply: string; citations: string[]; source: string }>('/api/chat', {
+  async getAiStatus() {
+    return this.request<{
+      externalProviderConfigured: boolean;
+      externalProviderName: string;
+      aiPersonalizationConsent: boolean;
+      dataSharingConsent: boolean;
+      learnedRulesCount: number;
+      localDeterministicEngineAvailable: boolean;
+    }>('/api/ai/status');
+  }
+
+  async sendChatMessage(message: string, useExternalAi: boolean = false) {
+    return this.request<{
+      reply: string;
+      citations: string[];
+      source: 'GEMINI_SERVER_AI' | 'LOCAL_GROUNDED_ENGINE' | 'GUARDRAIL_REFUSAL';
+      engineMode: 'DETERMINISTIC_LOCAL' | 'GEMINI_ENHANCED' | 'GUARDRAIL_BLOCKED';
+      providerStatus: string;
+      fallbackReason?: string;
+      privacyMinimized: boolean;
+      externalDataSentSummary: string;
+      uncertaintyLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+      uncertaintyReasons: string[];
+      structuredMetrics: Array<{ label: string; value: string; numericValue?: number }>;
+      sourceReferences: Array<{
+        type:
+          | 'ACCOUNT'
+          | 'TRANSACTION'
+          | 'BUDGET'
+          | 'GOAL'
+          | 'BILL'
+          | 'SUBSCRIPTION'
+          | 'LOAN'
+          | 'ANOMALY';
+        id?: string;
+        label: string;
+        amount?: number;
+        date?: string;
+      }>;
+      proposedAction?: {
+        id: string;
+        userId: string;
+        actionType: 'CREATE_TRANSACTION' | 'UPDATE_TRANSACTION_CATEGORY';
+        status: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'EXPIRED';
+        summary: string;
+        payload: Record<string, unknown>;
+        createdAt: string;
+        expiresAt: string;
+      };
+      disclaimer: string;
+    }>('/api/chat', {
       method: 'POST',
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, useExternalAi }),
     });
+  }
+
+  async confirmChatAction(proposalId: string, confirmed: boolean) {
+    return this.request<{
+      executed: boolean;
+      status: 'CONFIRMED' | 'CANCELLED';
+      proposalId: string;
+      transaction?: Transaction;
+      feedbackRule?: {
+        id: string;
+        description: string;
+        userCategory: TransactionCategory;
+        timestamp: string;
+      };
+      message: string;
+    }>('/api/chat/confirm-action', {
+      method: 'POST',
+      body: JSON.stringify({ proposalId, confirmed }),
+    });
+  }
+
+  async previewTransactionCategory(
+    description: string,
+    amount: number,
+    type: 'INCOME' | 'EXPENSE'
+  ) {
+    return this.request<{
+      cleanDescription: string;
+      extractedMerchant: string;
+      predictedCategory: TransactionCategory;
+      subcategory: string;
+      confidence: number;
+      isUncertain: boolean;
+      learnedFromUserFeedback: boolean;
+      feedbackMatchId?: string;
+      alternativeCategories: Array<{ category: TransactionCategory; confidence: number }>;
+      reasons: string[];
+      explanation: string;
+    }>('/api/transactions/categorize-preview', {
+      method: 'POST',
+      body: JSON.stringify({ description, amount, type }),
+    });
+  }
+
+  async getCategoryFeedbackRules() {
+    return this.request<{
+      rules: Array<{
+        id: string;
+        userId: string;
+        description: string;
+        originalPrediction?: TransactionCategory;
+        userCategory: TransactionCategory;
+        timestamp: string;
+      }>;
+      total: number;
+    }>('/api/ai/feedback/category');
+  }
+
+  async saveCategoryFeedbackRule(
+    description: string,
+    userCategory: TransactionCategory,
+    originalPrediction?: TransactionCategory
+  ) {
+    return this.request<{
+      success: boolean;
+      rule: {
+        id: string;
+        userId: string;
+        description: string;
+        originalPrediction?: TransactionCategory;
+        userCategory: TransactionCategory;
+        timestamp: string;
+      };
+      message: string;
+    }>('/api/ai/feedback/category', {
+      method: 'POST',
+      body: JSON.stringify({ description, userCategory, originalPrediction }),
+    });
+  }
+
+  async deleteCategoryFeedbackRule(id: string) {
+    return this.request<{ success: boolean; deletedId: string }>(
+      `/api/ai/feedback/category/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
   }
 
   async getBlockchainAudit() {

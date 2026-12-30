@@ -16,9 +16,23 @@ import {
   SavingsGoal,
   WhatIfSimulationResult,
   AiTestCaseItem,
+  CategoryFeedbackRecord,
 } from './types.js';
 
-const categoryFeedbackStore: { originalDesc: string; userCategory: TransactionCategory }[] = [];
+const categoryFeedbackStore: {
+  id?: string;
+  userId?: string;
+  originalDesc: string;
+  userCategory: TransactionCategory;
+}[] = [];
+
+function normalizeFeedbackTokens(text: string): string[] {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3);
+}
 
 export const categorySubcategories: Record<TransactionCategory, string[]> = {
   Food: [
@@ -475,11 +489,73 @@ export function cleanTransactionDescription(rawDesc: string): {
 export function predictTransactionCategory(
   description: string,
   amount: number,
-  type: 'INCOME' | 'EXPENSE'
+  type: 'INCOME' | 'EXPENSE',
+  userFeedback?: ReadonlyArray<CategoryFeedbackRecord>
 ): CategoryPredictionResult {
   const { cleaned, extractedMerchant } = cleanTransactionDescription(description);
   const descLower = description.toLowerCase();
   const cleanedLower = cleaned.toLowerCase();
+
+  // 1. Strictly evaluate authenticated user's own persisted feedback rules first (zero cross-user leakage)
+  if (userFeedback && userFeedback.length > 0 && cleanedLower.trim().length > 0) {
+    const queryTokens = new Set(normalizeFeedbackTokens(cleanedLower));
+    let bestFeedback: { record: CategoryFeedbackRecord; score: number } | null = null;
+
+    for (const fb of userFeedback) {
+      const fbClean = cleanTransactionDescription(fb.description).cleaned.toLowerCase();
+      if (!fbClean) continue;
+
+      if (cleanedLower === fbClean || descLower.trim() === fb.description.trim().toLowerCase()) {
+        bestFeedback = { record: fb, score: 100 };
+        break;
+      }
+
+      if (
+        (fbClean.length >= 4 && cleanedLower.includes(fbClean)) ||
+        (cleanedLower.length >= 4 && fbClean.includes(cleanedLower))
+      ) {
+        if (!bestFeedback || 92 > bestFeedback.score) {
+          bestFeedback = { record: fb, score: 92 };
+        }
+        continue;
+      }
+
+      const fbTokens = normalizeFeedbackTokens(fbClean);
+      if (fbTokens.length > 0 && queryTokens.size > 0) {
+        let overlap = 0;
+        for (const t of fbTokens) {
+          if (queryTokens.has(t)) overlap += 1;
+        }
+        const jaccard = overlap / (queryTokens.size + fbTokens.length - overlap);
+        if (overlap >= 1 && jaccard >= 0.5) {
+          const score = Math.round(80 + jaccard * 14);
+          if (!bestFeedback || score > bestFeedback.score) {
+            bestFeedback = { record: fb, score };
+          }
+        }
+      }
+    }
+
+    if (bestFeedback) {
+      const subcats = categorySubcategories[bestFeedback.record.userCategory] || ['General'];
+      return {
+        cleanDescription: cleaned,
+        extractedMerchant,
+        predictedCategory: bestFeedback.record.userCategory,
+        subcategory: subcats[0],
+        confidence: Math.min(98, Math.max(88, bestFeedback.score)),
+        isUncertain: false,
+        learnedFromUserFeedback: true,
+        feedbackMatchId: bestFeedback.record.id,
+        alternativeCategories: [],
+        reasons: [
+          `Matched your personal categorization rule for "${bestFeedback.record.description}" → ${bestFeedback.record.userCategory}.`,
+          'Applied strictly from your private user-scoped feedback history.',
+        ],
+        explanation: `Personal correction rule applied: mapped to ${bestFeedback.record.userCategory}.`,
+      };
+    }
+  }
 
   if (type === 'INCOME') {
     if (
@@ -494,10 +570,11 @@ export function predictTransactionCategory(
         subcategory: 'Monthly Corporate Salary',
         confidence: 98,
         isUncertain: false,
+        learnedFromUserFeedback: false,
+        alternativeCategories: [{ category: 'Freelance', confidence: 35 }],
         reasons: [
           'Direct match on corporate payroll keyword tokens (salary/payroll).',
-          'Transaction amount is consistent with recurring income baseline.',
-          'Source identified as direct employer credit channel.',
+          'Transaction structure is consistent with recurring income.',
         ],
         explanation:
           'Identified as primary Salary based on payroll keyword and income type structure.',
@@ -516,9 +593,11 @@ export function predictTransactionCategory(
         subcategory: 'Client Project Invoice',
         confidence: 94,
         isUncertain: false,
+        learnedFromUserFeedback: false,
+        alternativeCategories: [{ category: 'Salary', confidence: 38 }],
         reasons: [
           'Matched client/contract invoice descriptors.',
-          'Verified variable payout cadence typical of freelance consulting.',
+          'Income structure aligns with consulting or contract payouts.',
         ],
         explanation: 'Classified as Freelance based on invoice descriptor tokens.',
       };
@@ -536,6 +615,8 @@ export function predictTransactionCategory(
         subcategory: 'Fixed Deposits & Bonds',
         confidence: 91,
         isUncertain: false,
+        learnedFromUserFeedback: false,
+        alternativeCategories: [{ category: 'Other', confidence: 40 }],
         reasons: [
           'Matched financial interest/dividend distribution pattern.',
           'Identified capital asset return signal.',
@@ -550,6 +631,11 @@ export function predictTransactionCategory(
       subcategory: 'Miscellaneous Income',
       confidence: 65,
       isUncertain: true,
+      learnedFromUserFeedback: false,
+      alternativeCategories: [
+        { category: 'Freelance', confidence: 48 },
+        { category: 'Salary', confidence: 42 },
+      ],
       reasons: [
         'Generic income structure with no distinct payroll pattern.',
         'Manual classification recommended.',
@@ -558,51 +644,71 @@ export function predictTransactionCategory(
     };
   }
 
-  const learned = categoryFeedbackStore.find(
-    (f) =>
-      cleanedLower.includes(f.originalDesc.toLowerCase()) ||
-      f.originalDesc.toLowerCase().includes(cleanedLower)
-  );
-  if (learned) {
-    const subcats = categorySubcategories[learned.userCategory] || ['General'];
-    return {
-      cleanDescription: cleaned,
-      extractedMerchant,
-      predictedCategory: learned.userCategory,
-      subcategory: subcats[0],
-      confidence: 97,
-      isUncertain: false,
-      reasons: [
-        `User previously categorized "${learned.originalDesc}" as ${learned.userCategory}.`,
-        'Active machine learning weight applied from personal feedback store.',
-        'Merchant pattern matches your verified historical preferences.',
-      ],
-      explanation: `Prior user training feedback applied: mapped to ${learned.userCategory}.`,
-    };
+  // Only inspect in-memory feedback when explicitly omitted (legacy unit/bench callers)
+  if (userFeedback === undefined) {
+    const learned = categoryFeedbackStore.find(
+      (f) =>
+        !f.userId &&
+        cleanedLower.length > 0 &&
+        (cleanedLower.includes(f.originalDesc.toLowerCase()) ||
+          f.originalDesc.toLowerCase().includes(cleanedLower))
+    );
+    if (learned) {
+      const subcats = categorySubcategories[learned.userCategory] || ['General'];
+      return {
+        cleanDescription: cleaned,
+        extractedMerchant,
+        predictedCategory: learned.userCategory,
+        subcategory: subcats[0],
+        confidence: 97,
+        isUncertain: false,
+        learnedFromUserFeedback: true,
+        alternativeCategories: [],
+        reasons: [
+          `Prior categorization rule matched "${learned.originalDesc}" → ${learned.userCategory}.`,
+        ],
+        explanation: `Prior training feedback applied: mapped to ${learned.userCategory}.`,
+      };
+    }
   }
 
-  let bestCategory: TransactionCategory = 'Other';
-  let bestScore = 0;
-  let matchedKeyword = '';
+  const categoryScores: Array<{
+    category: TransactionCategory;
+    score: number;
+    matchedKeyword: string;
+  }> = [];
 
   for (const [category, keywords] of Object.entries(categoryKeywords) as [
     TransactionCategory,
     string[],
   ][]) {
+    let topKwScore = 0;
+    let topKw = '';
     for (const kw of keywords) {
       if (cleanedLower.includes(kw) || descLower.includes(kw)) {
         const score = kw.length * 12;
-        if (score > bestScore) {
-          bestScore = score;
-          bestCategory = category;
-          matchedKeyword = kw;
+        if (score > topKwScore) {
+          topKwScore = score;
+          topKw = kw;
         }
       }
     }
+    if (topKwScore > 0) {
+      categoryScores.push({ category, score: topKwScore, matchedKeyword: topKw });
+    }
   }
 
-  if (bestScore > 0) {
-    const confidence = Math.min(96, Math.max(78, 72 + Math.min(24, bestScore / 3)));
+  categoryScores.sort((a, b) => b.score - a.score);
+
+  const topMatch = categoryScores[0];
+  if (topMatch && topMatch.score > 0) {
+    const bestCategory = topMatch.category;
+    const matchedKeyword = topMatch.matchedKeyword;
+    const confidence = Math.min(96, Math.max(78, 72 + Math.min(24, Math.round(topMatch.score / 3))));
+    const alternativeCategories = categoryScores.slice(1, 3).map((alt) => ({
+      category: alt.category,
+      confidence: Math.min(confidence - 6, Math.max(45, 58 + Math.min(24, Math.round(alt.score / 4)))),
+    }));
     const subcats = categorySubcategories[bestCategory] || ['General'];
 
     let chosenSub = subcats[0];
@@ -666,12 +772,13 @@ export function predictTransactionCategory(
       subcategory: chosenSub,
       confidence,
       isUncertain: confidence < 75,
+      learnedFromUserFeedback: false,
+      alternativeCategories,
       reasons: [
-        `Merchant "${extractedMerchant}" matches historical ${bestCategory} transactions.`,
-        `Description contains verified keyword token "${matchedKeyword}".`,
-        `Historical spending patterns associate this merchant with ${bestCategory}.`,
+        `Merchant "${extractedMerchant}" matches deterministic ${bestCategory} keyword taxonomy.`,
+        `Description contains verified token "${matchedKeyword}".`,
       ],
-      explanation: `Merchant matches historical ${bestCategory} transactions. Description contains ${bestCategory.toLowerCase()}-related terms.`,
+      explanation: `Description matched ${bestCategory} taxonomy via "${matchedKeyword}".`,
     };
   }
 
@@ -681,14 +788,19 @@ export function predictTransactionCategory(
       extractedMerchant,
       predictedCategory: 'Rent',
       subcategory: 'Monthly Residential Rent',
-      confidence: 62,
+      confidence: 58,
       isUncertain: true,
-      reasons: [
-        `Large single outlay (₹${amount.toLocaleString()}) matches typical residential rent or major recurring payment magnitude.`,
-        'No direct merchant keyword token detected in raw string.',
-        'Manual review suggested to ensure accurate categorization.',
+      learnedFromUserFeedback: false,
+      alternativeCategories: [
+        { category: 'Other', confidence: 45 },
+        { category: 'Shopping', confidence: 35 },
       ],
-      explanation: 'High expense magnitude suggests Rent or Major Asset Purchase.',
+      reasons: [
+        `Large single outlay (${amount.toLocaleString()}) matches typical recurring housing or major payment magnitude.`,
+        'No direct merchant keyword token detected in description.',
+        'Manual review suggested to confirm category.',
+      ],
+      explanation: 'High expense magnitude without merchant keywords; manual confirmation advised.',
     };
   }
 
@@ -699,12 +811,16 @@ export function predictTransactionCategory(
     subcategory: 'Miscellaneous Expense',
     confidence: 45,
     isUncertain: true,
-    reasons: [
-      'No recognized merchant pattern or historical keyword in description.',
-      'Amount falls within general discretionary range.',
-      'Please select the appropriate category to train the model.',
+    learnedFromUserFeedback: false,
+    alternativeCategories: [
+      { category: 'Shopping', confidence: 32 },
+      { category: 'Food', confidence: 28 },
     ],
-    explanation: 'Category uncertain — please review. No distinctive merchant pattern found.',
+    reasons: [
+      'No recognized merchant pattern or personal rule matched this description.',
+      'Select your preferred category to save a private per-user categorization rule.',
+    ],
+    explanation: 'Category uncertain — please review and optionally save a personal rule.',
   };
 }
 
@@ -715,8 +831,12 @@ export const anomalyFeedbackStore: Array<{
   timestamp: string;
 }> = [];
 
-export function recordCategoryFeedback(originalDesc: string, userCategory: TransactionCategory) {
-  categoryFeedbackStore.push({ originalDesc, userCategory });
+export function recordCategoryFeedback(
+  originalDesc: string,
+  userCategory: TransactionCategory,
+  userId?: string
+) {
+  categoryFeedbackStore.push({ originalDesc, userCategory, userId });
 }
 
 export function recordAnomalyFeedback(anomalyId: string, decision: string, notes?: string) {

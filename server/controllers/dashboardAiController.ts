@@ -2,11 +2,10 @@ import crypto from 'crypto';
 import { Router, type Request } from 'express';
 import { db } from '../db.js';
 import { getDatabaseAdapter } from '../database.js';
+import { blockchainAdapter } from '../blockchain.js';
 import { createRequestLogger } from '../core/logger.js';
+import { roundMoney } from '../core/money.js';
 import {
-  cleanTransactionDescription,
-  predictTransactionCategory,
-  recordCategoryFeedback,
   recordAnomalyFeedback,
   detectAnomalies,
   generateMultiHorizonSpendingForecast,
@@ -15,20 +14,24 @@ import {
   generateBudgetRecommendations,
   generateGoalRecommendations,
   runAiTestBenchSuite,
-  queryFinancialAssistant,
   parseReceiptData,
   parseVoiceExpense,
   generateCashFlowForecast,
   calculateModelEvaluationMetrics,
 } from '../ai_ml.js';
+import {
+  isServerGeminiKeyConfigured,
+  runGroundedFinancialAssistant,
+  type AuthoritativeAssistantContext,
+} from '../services/aiAssistantService.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { validateBody } from '../middleware/validate.js';
 import { authRepository } from '../repositories/authRepository.js';
 import { buildAuthoritativeDashboard } from '../services/dashboardService.js';
 import {
-  categorizePreviewSchema,
   whatIfSimulateSchema,
   chatMessageSchema,
+  chatConfirmActionSchema,
   voiceParseSchema,
   recurringCreateSchema,
   recurringActionSchema,
@@ -36,7 +39,18 @@ import {
   aiCategoryFeedbackSchema,
   aiAnomalyFeedbackSchema,
 } from '../validation/apiSchemas.js';
-import type { Budget, TransactionCategory } from '../types.js';
+import type {
+  Bill,
+  BillFrequency,
+  BillStatus,
+  Budget,
+  CategoryFeedbackRecord,
+  PaymentMethod,
+  SavingsGoal,
+  Subscription,
+  Transaction,
+  TransactionCategory,
+} from '../types.js';
 
 interface AuthenticatedRequest extends Request {
   userId?: string;
@@ -63,30 +77,177 @@ async function getEffectivePrivacyConsent(userId: string) {
 
 export const dashboardAiController = Router();
 
-// Deny-by-default authentication for all dashboard, analytics, AI, and reporting routes
-dashboardAiController.post(
-  '/api/transactions/categorize-preview',
-  authenticate,
-  validateBody(categorizePreviewSchema),
-  (req, res) => {
-    const { description, amount, type } = req.body as {
-      description: string;
-      amount: number;
-      type: 'INCOME' | 'EXPENSE';
-    };
-    const { cleaned, extractedMerchant } = cleanTransactionDescription(description);
-    const prediction = predictTransactionCategory(cleaned, amount, type);
+const VALID_CATEGORIES = new Set<TransactionCategory>([
+  'Food',
+  'Groceries',
+  'Transport',
+  'Shopping',
+  'Entertainment',
+  'Bills',
+  'Utilities',
+  'Healthcare',
+  'Education',
+  'Travel',
+  'Subscriptions',
+  'Rent',
+  'Insurance',
+  'Investment',
+  'Salary',
+  'Freelance',
+  'Other',
+]);
 
-    return res.json({
-      cleanDescription: cleaned,
-      extractedMerchant,
-      predictedCategory: prediction.predictedCategory,
-      subcategory: prediction.subcategory,
-      confidence: prediction.confidence,
-      isUncertain: prediction.isUncertain,
-      reasons: prediction.reasons,
-      explanation: prediction.explanation,
-    });
+async function loadAuthoritativeAssistantContext(
+  userId: string
+): Promise<AuthoritativeAssistantContext> {
+  const adapter = getDatabaseAdapter();
+  const isPg = adapter.provider === 'postgresql';
+  const p1 = isPg ? '$1' : '?';
+
+  const [
+    profile,
+    accounts,
+    txPage,
+    budgetRows,
+    goalRows,
+    billRows,
+    subRows,
+    loans,
+    categoryFeedback,
+  ] = await Promise.all([
+    adapter.getProfileForUser(userId),
+    adapter.getAccountsForUser(userId),
+    adapter.queryTransactionsPaginated(userId, {
+      page: 1,
+      limit: 500,
+      sortBy: 'date',
+      sortOrder: 'desc',
+    }),
+    adapter.query<Record<string, unknown>>(
+      `SELECT * FROM budgets WHERE user_id = ${p1} ORDER BY month DESC;`,
+      [userId]
+    ),
+    adapter.query<Record<string, unknown>>(
+      `SELECT * FROM goals WHERE user_id = ${p1} ORDER BY created_at DESC;`,
+      [userId]
+    ),
+    adapter.query<Record<string, unknown>>(
+      `SELECT * FROM bills WHERE user_id = ${p1} ORDER BY due_date ASC;`,
+      [userId]
+    ),
+    adapter.query<Record<string, unknown>>(
+      `SELECT * FROM subscriptions WHERE user_id = ${p1} ORDER BY next_renewal_date ASC;`,
+      [userId]
+    ),
+    adapter.getLoansForUser(userId),
+    adapter.getCategoryFeedbackForUser(userId),
+  ]);
+
+  const budgets: Budget[] = budgetRows.map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    month: String(r.month),
+    totalBudget: Number(r.total_budget || 0),
+    categoryBudgets: r.category_budgets_json ? JSON.parse(String(r.category_budgets_json)) : [],
+    rolloverEnabled: Boolean(r.rollover_enabled),
+    alertThresholds: r.alert_thresholds_json
+      ? JSON.parse(String(r.alert_thresholds_json))
+      : { normal: 75, high: 90, exceeded: 100 },
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  }));
+
+  const goals: SavingsGoal[] = goalRows.map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    title: String(r.title),
+    targetAmount: Number(r.target_amount || 0),
+    currentAmount: Number(r.current_amount || 0),
+    targetDate: String(r.target_date || ''),
+    estimatedCompletionDate: String(r.estimated_completion_date || r.target_date || ''),
+    monthlyContribution: Number(r.monthly_contribution || 0),
+    priority: (String(r.priority || 'MEDIUM') as SavingsGoal['priority']) || 'MEDIUM',
+    category: r.category ? String(r.category) : undefined,
+    linkedAccountId: r.linked_account_id ? String(r.linked_account_id) : undefined,
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  }));
+
+  const bills: Bill[] = billRows.map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    accountId: r.account_id ? String(r.account_id) : undefined,
+    name: String(r.name),
+    merchant: String(r.merchant),
+    amount: Number(r.amount || 0),
+    category: String(r.category || 'Utilities') as TransactionCategory,
+    dueDate: String(r.due_date),
+    frequency: (String(r.frequency || 'MONTHLY') as BillFrequency) || 'MONTHLY',
+    status: String(r.status || 'UPCOMING') as BillStatus,
+    notes: r.notes ? String(r.notes) : undefined,
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  }));
+
+  const subscriptions: Subscription[] = subRows.map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    accountId: r.account_id ? String(r.account_id) : undefined,
+    name: String(r.name),
+    merchant: String(r.merchant),
+    category: String(r.category || 'Subscriptions') as TransactionCategory,
+    amount: Number(r.amount || 0),
+    frequency: (String(r.frequency || 'MONTHLY') as Subscription['frequency']) || 'MONTHLY',
+    nextBillingDate: String(r.next_renewal_date || ''),
+    nextRenewalDate: String(r.next_renewal_date || ''),
+    monthlyCost: Number(r.amount || 0),
+    annualCost: Number(r.amount || 0) * 12,
+    status: (String(r.status || 'ACTIVE') as Subscription['status']) || 'ACTIVE',
+    notes: r.notes ? String(r.notes) : undefined,
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  }));
+
+  const anomalies = detectAnomalies(txPage.transactions, userId);
+
+  return {
+    userId,
+    currency: (profile?.preferredCurrency || 'INR').toUpperCase(),
+    accounts,
+    transactions: txPage.transactions,
+    budgets,
+    goals,
+    bills,
+    subscriptions,
+    loans,
+    anomalies,
+    categoryFeedback,
+  };
+}
+
+// Deny-by-default authentication for all dashboard, analytics, AI, and reporting routes
+dashboardAiController.get(
+  '/api/ai/status',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const [consent, feedback] = await Promise.all([
+        getEffectivePrivacyConsent(userId),
+        getDatabaseAdapter().getCategoryFeedbackForUser(userId),
+      ]);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        externalProviderConfigured: isServerGeminiKeyConfigured(),
+        externalProviderName: 'Google Gemini (Server-Side Minimized Aggregates)',
+        aiPersonalizationConsent: consent.aiPersonalization,
+        dataSharingConsent: consent.dataSharing,
+        learnedRulesCount: feedback.length,
+        localDeterministicEngineAvailable: true,
+      });
+    } catch {
+      return res.status(500).json({ error: 'Unable to load AI assistant status.' });
+    }
   }
 );
 
@@ -291,37 +452,277 @@ dashboardAiController.post(
         });
       }
 
-      const { message } = req.body as { message: string };
-      const summary = db.getDashboardSummary(userId);
-      const user = db.users.get(userId);
-      const txs = db.getUserTransactions(userId);
-      const anomalies = detectAnomalies(txs, userId);
-      const goals = Array.from(db.goals.values()).filter((g) => g.userId === userId);
-
-      const contextData = {
-        userName: user?.name || 'Account Holder',
-        currency: summary.currency === 'INR' ? '₹' : '$',
-        totalBalance: summary.totalBalance,
-        monthlyIncome: summary.monthlyIncome,
-        monthlyExpenses: summary.monthlyExpenses,
-        budgetTotal: summary.totalBudget,
-        recentTransactions: txs,
-        anomalies,
-        topCategories: summary.categoryDistribution,
-        savingsGoals: goals.map((g) => ({
-          title: g.title,
-          current: g.currentAmount,
-          target: g.targetAmount,
-        })),
+      const { message, useExternalAi = false } = req.body as {
+        message: string;
+        useExternalAi?: boolean;
       };
 
-      const result = await queryFinancialAssistant(message, contextData, {
-        allowExternalAi: consent.aiPersonalization,
+      const context = await loadAuthoritativeAssistantContext(userId);
+      const result = await runGroundedFinancialAssistant({
+        query: message,
+        context,
+        allowExternalAi: consent.aiPersonalization && consent.dataSharing,
+        useExternalAiRequested: Boolean(useExternalAi),
       });
+
+      if (result.proposedAction) {
+        await adapter.saveAiActionProposal(result.proposedAction);
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
       return res.json(result);
     } catch (err: unknown) {
       reqLogger.error('AI chat assistant error', { err });
       return res.status(500).json({ error: 'Assistant error. Please try again.' });
+    }
+  }
+);
+
+dashboardAiController.post(
+  '/api/chat/confirm-action',
+  authenticate,
+  validateBody(chatConfirmActionSchema),
+  async (req: AuthenticatedRequest, res) => {
+    const reqLogger = createRequestLogger(String(res.locals.correlationId || 'chat-act'), 'ai');
+    try {
+      const userId = req.userId!;
+      const { proposalId, confirmed } = req.body as { proposalId: string; confirmed: boolean };
+      const adapter = getDatabaseAdapter();
+      const proposal = await adapter.getAiActionProposalForUser(proposalId, userId);
+
+      if (!proposal) {
+        return res.status(404).json({
+          error: 'Action proposal not found for this account.',
+          code: 'PROPOSAL_NOT_FOUND',
+        });
+      }
+
+      if (proposal.status !== 'PENDING') {
+        return res.status(409).json({
+          error: `This proposal has already been ${proposal.status.toLowerCase()}.`,
+          code: 'PROPOSAL_ALREADY_PROCESSED',
+          status: proposal.status,
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      if (Date.now() > Date.parse(proposal.expiresAt)) {
+        await adapter.updateAiActionProposalStatus(
+          proposal.id,
+          userId,
+          'EXPIRED',
+          undefined,
+          nowIso
+        );
+        return res.status(410).json({
+          error:
+            'This confirmation proposal has expired. Ask the assistant again to create a new one.',
+          code: 'PROPOSAL_EXPIRED',
+        });
+      }
+
+      if (!confirmed) {
+        await adapter.updateAiActionProposalStatus(
+          proposal.id,
+          userId,
+          'CANCELLED',
+          undefined,
+          nowIso
+        );
+        return res.json({
+          executed: false,
+          status: 'CANCELLED',
+          proposalId: proposal.id,
+          message: 'Proposed action cancelled. No financial records were changed.',
+        });
+      }
+
+      // Claim atomically before mutating ledger so concurrent duplicate clicks cannot execute twice
+      const claimed = await adapter.updateAiActionProposalStatus(
+        proposal.id,
+        userId,
+        'CONFIRMED',
+        undefined,
+        nowIso
+      );
+      if (!claimed) {
+        return res.status(409).json({
+          error: 'This proposal was already processed.',
+          code: 'PROPOSAL_ALREADY_PROCESSED',
+        });
+      }
+
+      if (proposal.actionType === 'CREATE_TRANSACTION') {
+        const p = proposal.payload;
+        const amount = roundMoney(Number(p.amount));
+        const txType =
+          String(p.type || 'EXPENSE').toUpperCase() === 'INCOME' ? 'INCOME' : 'EXPENSE';
+        const category = VALID_CATEGORIES.has(String(p.category) as TransactionCategory)
+          ? (String(p.category) as TransactionCategory)
+          : 'Other';
+        const description = String(p.description || 'Confirmed assistant entry').slice(0, 200);
+        const merchant = String(p.merchant || description).slice(0, 120);
+        const date = String(p.date || nowIso.slice(0, 10)).slice(0, 10);
+        const accountId = p.accountId ? String(p.accountId) : undefined;
+        const paymentMethod =
+          (String(p.paymentMethod || 'Debit Card') as PaymentMethod) || 'Debit Card';
+
+        const targetAccount = accountId ? await adapter.getAccountForUser(accountId, userId) : null;
+        if (targetAccount && targetAccount.status === 'CLOSED') {
+          return res.status(409).json({
+            error: 'Target account is archived and cannot receive new transactions.',
+            code: 'ACCOUNT_ARCHIVED',
+          });
+        }
+
+        const txId = 'tx-' + crypto.randomBytes(8).toString('hex');
+        const canonicalData = {
+          id: txId,
+          userId,
+          date,
+          amount,
+          type: txType,
+          category,
+          merchant,
+        };
+        const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
+        const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+
+        const newTx: Transaction = {
+          id: txId,
+          userId,
+          accountId: targetAccount?.id,
+          accountName: targetAccount?.name,
+          source: 'MANUAL',
+          date,
+          description,
+          cleanDescription: description,
+          amount,
+          type: txType,
+          category,
+          paymentMethod,
+          merchant,
+          notes: `Confirmed via AI Assistant proposal ${proposal.id}`,
+          aiConfidence: 100,
+          aiPredictedCategory: category,
+          userCorrected: false,
+          blockchainHash,
+          blockNumber: onChainRecord.blockNumber,
+          blockchainVerified: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        const atomicRes = await adapter.createTransactionAtomic({
+          transaction: newTx,
+          account: targetAccount || undefined,
+          auditEvent: {
+            id: 'aud-' + crypto.randomBytes(6).toString('hex'),
+            userId,
+            eventType: 'AI_CONFIRMED_TRANSACTION',
+            description: `User confirmed assistant-proposed ${txType} of ${amount} (${description}).`,
+            timestamp: nowIso,
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: String(req.headers['user-agent'] || 'Web Client').slice(0, 120),
+            blockchainTxId: blockchainHash,
+          },
+          ledgerRecord: onChainRecord,
+        });
+
+        await adapter.saveAiActionProposal({
+          ...proposal,
+          status: 'CONFIRMED',
+          executedRecordId: txId,
+          confirmedAt: nowIso,
+        });
+
+        if (targetAccount && atomicRes.updatedBalance !== undefined) {
+          targetAccount.currentBalance = atomicRes.updatedBalance;
+          targetAccount.availableBalance =
+            atomicRes.updatedAvailableBalance ?? atomicRes.updatedBalance;
+          db.accounts.set(targetAccount.id, targetAccount);
+        }
+        db.transactions.set(txId, newTx);
+
+        return res.status(201).json({
+          executed: true,
+          status: 'CONFIRMED',
+          proposalId: proposal.id,
+          transaction: newTx,
+          message: 'Confirmed transaction posted to your ledger and anchored on audit chain.',
+        });
+      }
+
+      // UPDATE_TRANSACTION_CATEGORY
+      const p = proposal.payload;
+      const newCategory = VALID_CATEGORIES.has(String(p.newCategory) as TransactionCategory)
+        ? (String(p.newCategory) as TransactionCategory)
+        : 'Other';
+      const desc = String(p.description || '').trim();
+      const txId = p.transactionId ? String(p.transactionId) : null;
+
+      let updatedTransaction: Transaction | null = null;
+      if (txId) {
+        const existingTx = await adapter.getTransactionForUser(txId, userId);
+        if (existingTx) {
+          existingTx.category = newCategory;
+          existingTx.userCorrected = true;
+          existingTx.updatedAt = nowIso;
+          const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash({
+            id: existingTx.id,
+            userId,
+            date: existingTx.date,
+            amount: existingTx.amount,
+            type: existingTx.type,
+            category: existingTx.category,
+            merchant: existingTx.merchant,
+          });
+          const ledgerRecord = blockchainAdapter.recordTransactionHash(
+            existingTx.id,
+            blockchainHash
+          );
+          existingTx.blockchainHash = blockchainHash;
+          existingTx.blockNumber = ledgerRecord.blockNumber;
+          await adapter.updateTransactionAtomic({
+            transaction: existingTx,
+            ledgerRecord,
+          });
+          db.transactions.set(existingTx.id, existingTx);
+          updatedTransaction = existingTx;
+        }
+      }
+
+      const fbRecord: CategoryFeedbackRecord = {
+        id: 'fb-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        description: desc || updatedTransaction?.description || 'Personal rule',
+        originalPrediction: p.previousCategory
+          ? (String(p.previousCategory) as TransactionCategory)
+          : undefined,
+        userCategory: newCategory,
+        timestamp: nowIso,
+      };
+      await adapter.saveCategoryFeedback(fbRecord);
+      await adapter.saveAiActionProposal({
+        ...proposal,
+        status: 'CONFIRMED',
+        executedRecordId: updatedTransaction?.id || fbRecord.id,
+        confirmedAt: nowIso,
+      });
+
+      return res.json({
+        executed: true,
+        status: 'CONFIRMED',
+        proposalId: proposal.id,
+        transaction: updatedTransaction,
+        feedbackRule: fbRecord,
+        message: updatedTransaction
+          ? `Category updated to ${newCategory} and personal rule saved.`
+          : `Personal categorization rule saved (${fbRecord.description} → ${newCategory}).`,
+      });
+    } catch (err: unknown) {
+      reqLogger.error('AI action confirmation failed', { err });
+      return res.status(500).json({ error: 'Unable to execute confirmed assistant action.' });
     }
   }
 );
@@ -495,14 +896,79 @@ dashboardAiController.get(
   }
 );
 
+dashboardAiController.get(
+  '/api/ai/feedback/category',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const rules = await getDatabaseAdapter().getCategoryFeedbackForUser(userId);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ rules, total: rules.length });
+    } catch {
+      return res.status(500).json({ error: 'Failed to retrieve categorization feedback rules.' });
+    }
+  }
+);
+
 dashboardAiController.post(
   '/api/ai/feedback/category',
   authenticate,
   validateBody(aiCategoryFeedbackSchema),
-  (req, res) => {
-    const { description, userCategory } = req.body as { description: string; userCategory: string };
-    recordCategoryFeedback(description, userCategory as TransactionCategory);
-    return res.json({ success: true, message: 'Category feedback recorded successfully.' });
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const { description, userCategory, originalPrediction } = req.body as {
+        description: string;
+        userCategory: string;
+        originalPrediction?: string;
+      };
+      if (!VALID_CATEGORIES.has(userCategory as TransactionCategory)) {
+        return res.status(400).json({
+          error: `Unsupported category "${userCategory}".`,
+          code: 'INVALID_CATEGORY',
+        });
+      }
+
+      const record: CategoryFeedbackRecord = {
+        id: 'fb-' + crypto.randomBytes(6).toString('hex'),
+        userId,
+        description: description.trim(),
+        originalPrediction:
+          originalPrediction && VALID_CATEGORIES.has(originalPrediction as TransactionCategory)
+            ? (originalPrediction as TransactionCategory)
+            : undefined,
+        userCategory: userCategory as TransactionCategory,
+        timestamp: new Date().toISOString(),
+      };
+      await getDatabaseAdapter().saveCategoryFeedback(record);
+
+      return res.status(201).json({
+        success: true,
+        rule: record,
+        message: 'Personal category feedback rule saved.',
+      });
+    } catch {
+      return res.status(500).json({ error: 'Failed to save category feedback rule.' });
+    }
+  }
+);
+
+dashboardAiController.delete(
+  '/api/ai/feedback/category/:id',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const id = String(req.params.id || '').trim();
+      const deleted = await getDatabaseAdapter().deleteCategoryFeedbackForUser(id, userId);
+      if (!deleted) {
+        return res.status(404).json({ error: 'Categorization rule not found.' });
+      }
+      return res.json({ success: true, deletedId: id });
+    } catch {
+      return res.status(500).json({ error: 'Failed to delete categorization rule.' });
+    }
   }
 );
 

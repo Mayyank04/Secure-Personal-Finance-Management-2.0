@@ -302,6 +302,31 @@ export interface ExchangeRateRecord {
   expiresAt: string;
 }
 
+export interface CategoryFeedbackRecord {
+  id: string;
+  userId: string;
+  description: string;
+  originalPrediction?: TransactionCategory;
+  userCategory: TransactionCategory;
+  timestamp: string;
+}
+
+export type AiActionProposalType = 'CREATE_TRANSACTION' | 'UPDATE_TRANSACTION_CATEGORY';
+export type AiActionProposalStatus = 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'EXPIRED';
+
+export interface AiActionProposal {
+  id: string;
+  userId: string;
+  actionType: AiActionProposalType;
+  status: AiActionProposalStatus;
+  summary: string;
+  payload: Record<string, unknown>;
+  executedRecordId?: string;
+  createdAt: string;
+  expiresAt: string;
+  confirmedAt?: string;
+}
+
 export interface Budget {
   id: string;
   userId: string;
@@ -541,6 +566,9 @@ export interface CategoryPredictionResult {
   subcategory: string;
   confidence: number;
   isUncertain: boolean;
+  learnedFromUserFeedback?: boolean;
+  feedbackMatchId?: string;
+  alternativeCategories?: Array<{ category: TransactionCategory; confidence: number }>;
   reasons: string[];
   explanation: string;
 }

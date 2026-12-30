@@ -20,6 +20,9 @@ import {
   KycRecord,
   ImportBatchRecord,
   ExchangeRateRecord,
+  CategoryFeedbackRecord,
+  AiActionProposal,
+  AiActionProposalStatus,
   BlockchainBlock,
   BlockchainRecord,
 } from '../types.js';
@@ -423,4 +426,18 @@ export interface IDatabaseAdapter {
   saveExchangeRatesBatch(records: ExchangeRateRecord[]): Promise<void>;
   getExchangeRates(baseCurrency: string): Promise<ExchangeRateRecord[]>;
   clearExchangeRates(baseCurrency?: string): Promise<void>;
+
+  saveCategoryFeedback(record: CategoryFeedbackRecord): Promise<void>;
+  getCategoryFeedbackForUser(userId: string): Promise<CategoryFeedbackRecord[]>;
+  deleteCategoryFeedbackForUser(id: string, userId: string): Promise<boolean>;
+
+  saveAiActionProposal(proposal: AiActionProposal): Promise<void>;
+  getAiActionProposalForUser(id: string, userId: string): Promise<AiActionProposal | null>;
+  updateAiActionProposalStatus(
+    id: string,
+    userId: string,
+    status: AiActionProposalStatus,
+    executedRecordId?: string,
+    confirmedAt?: string
+  ): Promise<boolean>;
 }

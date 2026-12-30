@@ -612,6 +612,9 @@ export interface CategoryPredictionResult {
   subcategory: string;
   confidence: number;
   isUncertain: boolean;
+  learnedFromUserFeedback?: boolean;
+  feedbackMatchId?: string;
+  alternativeCategories?: Array<{ category: TransactionCategory; confidence: number }>;
   reasons: string[];
   explanation: string;
 }

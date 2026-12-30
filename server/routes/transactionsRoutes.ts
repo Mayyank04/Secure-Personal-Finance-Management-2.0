@@ -6,7 +6,6 @@ import { blockchainAdapter } from '../blockchain.js';
 import {
   cleanTransactionDescription,
   predictTransactionCategory,
-  recordCategoryFeedback,
 } from '../ai_ml.js';
 import { uploadRateLimiter } from '../security.js';
 import {
@@ -41,25 +40,35 @@ const SINGLE_LEG_TYPES = new Set<TransactionType>(['INCOME', 'EXPENSE', 'REFUND'
 
 export const transactionsRouter = Router();
 
-transactionsRouter.post('/categorize-preview', (req: Request, res: Response) => {
-  const { description = '', amount = 0, type = 'EXPENSE' } = req.body || {};
-  const { cleaned, extractedMerchant } = cleanTransactionDescription(description);
-  const prediction = predictTransactionCategory(
-    cleaned,
-    Number(amount),
-    String(type).toUpperCase() === 'INCOME' ? 'INCOME' : 'EXPENSE'
-  );
+transactionsRouter.post('/categorize-preview', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = req.userId!;
+    const { description = '', amount = 0, type = 'EXPENSE' } = req.body || {};
+    const userFeedback = await getDatabaseAdapter().getCategoryFeedbackForUser(userId);
+    const { cleaned, extractedMerchant } = cleanTransactionDescription(String(description));
+    const prediction = predictTransactionCategory(
+      cleaned,
+      Number(amount) || 0,
+      String(type).toUpperCase() === 'INCOME' ? 'INCOME' : 'EXPENSE',
+      userFeedback
+    );
 
-  return res.json({
-    cleanDescription: cleaned,
-    extractedMerchant,
-    predictedCategory: prediction.predictedCategory,
-    subcategory: prediction.subcategory,
-    confidence: prediction.confidence,
-    isUncertain: prediction.isUncertain,
-    reasons: prediction.reasons,
-    explanation: prediction.explanation,
-  });
+    return res.json({
+      cleanDescription: cleaned,
+      extractedMerchant,
+      predictedCategory: prediction.predictedCategory,
+      subcategory: prediction.subcategory,
+      confidence: prediction.confidence,
+      isUncertain: prediction.isUncertain,
+      learnedFromUserFeedback: Boolean(prediction.learnedFromUserFeedback),
+      feedbackMatchId: prediction.feedbackMatchId,
+      alternativeCategories: prediction.alternativeCategories || [],
+      reasons: prediction.reasons,
+      explanation: prediction.explanation,
+    });
+  } catch {
+    return sendError(res, 500, 'CATEGORIZE_PREVIEW_ERROR', 'Failed to preview category.');
+  }
 });
 
 transactionsRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
@@ -597,10 +606,12 @@ transactionsRouter.post(
       }
 
       const { cleaned, extractedMerchant } = cleanTransactionDescription(description);
+      const userFeedback = await adapter.getCategoryFeedbackForUser(userId);
       const prediction = predictTransactionCategory(
         cleaned,
         parsedAmount.value,
-        upperType === 'INCOME' ? 'INCOME' : 'EXPENSE'
+        upperType === 'INCOME' ? 'INCOME' : 'EXPENSE',
+        userFeedback
       );
       const finalCategory: TransactionCategory = manualCategory || prediction.predictedCategory;
       const finalMerchant = merchant ? String(merchant).trim() : extractedMerchant;
@@ -702,7 +713,16 @@ transactionsRouter.post(
       }
 
       if (manualCategory && manualCategory !== prediction.predictedCategory) {
-        recordCategoryFeedback(description, manualCategory);
+        await adapter
+          .saveCategoryFeedback({
+            id: 'fb-' + crypto.randomBytes(6).toString('hex'),
+            userId,
+            description: description.trim(),
+            originalPrediction: prediction.predictedCategory,
+            userCategory: manualCategory,
+            timestamp: now,
+          })
+          .catch(() => {});
       }
 
       return sendSuccess(
@@ -1092,7 +1112,16 @@ async function handleUpdateTransaction(req: AuthenticatedRequest, res: Response)
     }
 
     if (category && category !== tx.category) {
-      recordCategoryFeedback(tx.description, category);
+      await adapter
+        .saveCategoryFeedback({
+          id: 'fb-' + crypto.randomBytes(6).toString('hex'),
+          userId,
+          description: tx.description,
+          originalPrediction: tx.category,
+          userCategory: category,
+          timestamp: new Date().toISOString(),
+        })
+        .catch(() => {});
       tx.category = category;
       tx.userCorrected = true;
     }

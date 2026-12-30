@@ -33,6 +33,10 @@ import {
   LoanStatus,
   ReceiptRecord,
   ExchangeRateRecord,
+  CategoryFeedbackRecord,
+  AiActionProposal,
+  AiActionProposalStatus,
+  TransactionCategory,
   NotificationItem,
   AuditEvent,
   UserSession,
@@ -3603,6 +3607,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
       deleted += await tx.execute(`DELETE FROM ai_recommendation_history WHERE user_id = $1;`, [
         userId,
       ]);
+      deleted += await tx.execute(`DELETE FROM ai_action_proposals WHERE user_id = $1;`, [userId]);
       deleted += await tx.execute(`DELETE FROM email_verification_tokens WHERE user_id = $1;`, [
         userId,
       ]);
@@ -4981,5 +4986,118 @@ export class PostgresAdapter implements IDatabaseAdapter {
     } else {
       await this.execute(`DELETE FROM exchange_rates;`);
     }
+  }
+
+  public async saveCategoryFeedback(record: CategoryFeedbackRecord): Promise<void> {
+    await this.execute(
+      `INSERT INTO ai_category_feedback (id, user_id, description, original_prediction, user_category, timestamp)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         description = EXCLUDED.description,
+         original_prediction = EXCLUDED.original_prediction,
+         user_category = EXCLUDED.user_category,
+         timestamp = EXCLUDED.timestamp;`,
+      [
+        record.id,
+        record.userId,
+        record.description,
+        record.originalPrediction || null,
+        record.userCategory,
+        record.timestamp,
+      ]
+    );
+  }
+
+  public async getCategoryFeedbackForUser(userId: string): Promise<CategoryFeedbackRecord[]> {
+    const rows = await this.query(
+      `SELECT id, user_id, description, original_prediction, user_category, timestamp
+       FROM ai_category_feedback
+       WHERE user_id = $1
+       ORDER BY timestamp DESC;`,
+      [userId]
+    );
+    return rows.map((r: any) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      description: String(r.description),
+      originalPrediction: r.original_prediction
+        ? (String(r.original_prediction) as TransactionCategory)
+        : undefined,
+      userCategory: String(r.user_category) as TransactionCategory,
+      timestamp: String(r.timestamp),
+    }));
+  }
+
+  public async deleteCategoryFeedbackForUser(id: string, userId: string): Promise<boolean> {
+    const count = await this.execute(
+      `DELETE FROM ai_category_feedback WHERE id = $1 AND user_id = $2;`,
+      [id, userId]
+    );
+    return count > 0;
+  }
+
+  public async saveAiActionProposal(proposal: AiActionProposal): Promise<void> {
+    await this.execute(
+      `INSERT INTO ai_action_proposals (id, user_id, action_type, status, summary, payload_json, executed_record_id, created_at, expires_at, confirmed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (id) DO UPDATE SET
+         status = EXCLUDED.status,
+         executed_record_id = EXCLUDED.executed_record_id,
+         confirmed_at = EXCLUDED.confirmed_at;`,
+      [
+        proposal.id,
+        proposal.userId,
+        proposal.actionType,
+        proposal.status,
+        proposal.summary,
+        JSON.stringify(proposal.payload),
+        proposal.executedRecordId || null,
+        proposal.createdAt,
+        proposal.expiresAt,
+        proposal.confirmedAt || null,
+      ]
+    );
+  }
+
+  public async getAiActionProposalForUser(
+    id: string,
+    userId: string
+  ): Promise<AiActionProposal | null> {
+    const rows = await this.query(
+      `SELECT * FROM ai_action_proposals WHERE id = $1 AND user_id = $2;`,
+      [id, userId]
+    );
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    return {
+      id: String(r.id),
+      userId: String(r.user_id),
+      actionType: r.action_type,
+      status: r.status,
+      summary: String(r.summary),
+      payload: r.payload_json ? JSON.parse(String(r.payload_json)) : {},
+      executedRecordId: r.executed_record_id ? String(r.executed_record_id) : undefined,
+      createdAt: String(r.created_at),
+      expiresAt: String(r.expires_at),
+      confirmedAt: r.confirmed_at ? String(r.confirmed_at) : undefined,
+    };
+  }
+
+  public async updateAiActionProposalStatus(
+    id: string,
+    userId: string,
+    status: AiActionProposalStatus,
+    executedRecordId?: string,
+    confirmedAt?: string
+  ): Promise<boolean> {
+    const count = await this.execute(
+      `UPDATE ai_action_proposals
+       SET status = $1,
+           executed_record_id = COALESCE($2, executed_record_id),
+           confirmed_at = COALESCE($3, confirmed_at)
+       WHERE id = $4 AND user_id = $5 AND status = 'PENDING';`,
+      [status, executedRecordId || null, confirmedAt || null, id, userId]
+    );
+    return count > 0;
   }
 }
