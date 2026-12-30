@@ -2,6 +2,7 @@ import {
   DashboardData,
   Transaction,
   Budget,
+  GoalContributionRecord,
   SavingsGoal,
   AIInsight,
   Anomaly,
@@ -453,7 +454,7 @@ class ApiClient {
   }
 
   async getBudgets() {
-    return this.request<{ budgets: Budget[] }>('/api/budgets');
+    return this.request<{ currency?: string; budgets: Budget[] }>('/api/budgets');
   }
 
   async updateBudget(id: string, data: Partial<Budget>) {
@@ -463,28 +464,111 @@ class ApiClient {
     });
   }
 
-  async createBudget(data: Partial<Budget>) {
+  async createBudget(data: Partial<Budget>, idempotencyKey?: string) {
     return this.request<{ message: string; budget: Budget }>('/api/budgets', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
+    });
+  }
+
+  async deleteBudget(id: string) {
+    return this.request<{ message: string; id: string }>(`/api/budgets/${id}`, {
+      method: 'DELETE',
     });
   }
 
   async getGoals() {
-    return this.request<{ goals: SavingsGoal[] }>('/api/goals');
+    return this.request<{
+      goals: SavingsGoal[];
+      summary?: {
+        totalSaved: number;
+        totalTarget: number;
+        totalRemaining: number;
+        overallProgressPercent: number;
+        completedCount: number;
+        activeCount: number;
+        totalMonthlyCommitment: number;
+        doubleCountingProtected: boolean;
+        netWorthAccountingNote: string;
+        overallocatedAccounts: Array<{
+          accountId: string;
+          accountName: string;
+          accountBalance: number;
+          earmarkedTotal: number;
+        }>;
+      };
+    }>('/api/goals');
   }
 
-  async createGoal(data: Partial<SavingsGoal>) {
+  async getGoal(id: string) {
+    return this.request<{ goal: SavingsGoal; contributions: GoalContributionRecord[] }>(
+      `/api/goals/${id}`
+    );
+  }
+
+  async createGoal(data: Partial<SavingsGoal>, idempotencyKey?: string) {
     return this.request<{ message: string; goal: SavingsGoal }>('/api/goals', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   }
 
-  async contributeToGoal(id: string, amount: number) {
-    return this.request<{ message: string; goal: SavingsGoal }>(`/api/goals/${id}/contribute`, {
+  async updateGoal(id: string, data: Partial<SavingsGoal>) {
+    return this.request<{ message: string; goal: SavingsGoal }>(`/api/goals/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deleteGoal(id: string) {
+    return this.request<{ message: string; id: string }>(`/api/goals/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async contributeToGoal(
+    id: string,
+    amount: number,
+    options?: { accountId?: string; notes?: string; date?: string; idempotencyKey?: string }
+  ) {
+    return this.request<{
+      message: string;
+      goal: SavingsGoal;
+      contributionId?: string;
+      updatedAccountBalance?: number;
+    }>(`/api/goals/${id}/contribute`, {
       method: 'POST',
-      body: JSON.stringify({ amount }),
+      headers: options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+      body: JSON.stringify({
+        amount,
+        accountId: options?.accountId || undefined,
+        notes: options?.notes || undefined,
+        date: options?.date || undefined,
+      }),
+    });
+  }
+
+  async withdrawFromGoal(
+    id: string,
+    amount: number,
+    options?: { accountId?: string; notes?: string; date?: string; idempotencyKey?: string }
+  ) {
+    return this.request<{
+      message: string;
+      goal: SavingsGoal;
+      withdrawalId?: string;
+      updatedAccountBalance?: number;
+    }>(`/api/goals/${id}/withdraw`, {
+      method: 'POST',
+      headers: options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+      body: JSON.stringify({
+        amount,
+        accountId: options?.accountId || undefined,
+        notes: options?.notes || undefined,
+        date: options?.date || undefined,
+      }),
     });
   }
 

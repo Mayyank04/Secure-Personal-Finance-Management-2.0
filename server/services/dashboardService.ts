@@ -518,11 +518,23 @@ export function computeDashboardOverview(input: DashboardComputationInput) {
   const hasBudget = Boolean(matchedBudget && matchedBudget.totalBudget > 0);
   const budgetMonthTxs = matchedBudget
     ? accountScopedTxs.filter(
-        (t) => t.type === 'EXPENSE' && String(t.date || '').startsWith(matchedBudget.month)
+        (t) =>
+          (t.type === 'EXPENSE' || t.type === 'REFUND') &&
+          String(t.date || '').startsWith(matchedBudget.month)
       )
     : [];
+  const budgetExpRawMinor = matchedBudget
+    ? budgetMonthTxs
+        .filter((t) => t.type === 'EXPENSE')
+        .reduce((sum, t) => sum + toMinorUnits(Math.abs(t.amount || 0)), 0)
+    : 0;
+  const budgetRefMinor = matchedBudget
+    ? budgetMonthTxs
+        .filter((t) => t.type === 'REFUND')
+        .reduce((sum, t) => sum + toMinorUnits(Math.abs(t.amount || 0)), 0)
+    : 0;
   const budgetSpentMinor = matchedBudget
-    ? budgetMonthTxs.reduce((sum, t) => sum + toMinorUnits(Math.abs(t.amount || 0)), 0)
+    ? Math.max(0, budgetExpRawMinor - budgetRefMinor)
     : periodExpensesMinor;
   const totalBudgetMinor = matchedBudget ? toMinorUnits(Math.max(0, matchedBudget.totalBudget)) : 0;
   const budgetSpent = fromMinorUnits(budgetSpentMinor);
@@ -545,9 +557,16 @@ export function computeDashboardOverview(input: DashboardComputationInput) {
             Number(cb.allocatedAmount || (cb as unknown as { allocated?: number }).allocated || 0)
           )
         );
-        const catSpentMinor = budgetMonthTxs
-          .filter((t) => t.category.toLowerCase() === String(cb.category).toLowerCase())
+        const catTxs = budgetMonthTxs.filter(
+          (t) => t.category.toLowerCase() === String(cb.category).toLowerCase()
+        );
+        const catExpRaw = catTxs
+          .filter((t) => t.type === 'EXPENSE')
           .reduce((sum, t) => sum + toMinorUnits(Math.abs(t.amount || 0)), 0);
+        const catRef = catTxs
+          .filter((t) => t.type === 'REFUND')
+          .reduce((sum, t) => sum + toMinorUnits(Math.abs(t.amount || 0)), 0);
+        const catSpentMinor = Math.max(0, catExpRaw - catRef);
         return {
           category: cb.category,
           allocated: fromMinorUnits(allocatedMinor),

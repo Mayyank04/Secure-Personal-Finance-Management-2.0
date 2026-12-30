@@ -282,9 +282,23 @@ export interface SavingsGoal {
   monthlyContribution: number;
   priority: GoalPriority;
   category?: string;
+  linkedAccountId?: string;
+  linkedAccountName?: string;
   estimatedCompletionDate: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface GoalContributionRecord {
+  id: string;
+  goalId: string;
+  userId: string;
+  transactionId?: string;
+  entryType: 'CONTRIBUTION' | 'WITHDRAWAL';
+  amount: number;
+  date: string;
+  notes?: string;
+  createdAt: string;
 }
 
 export interface RecurringPayment {

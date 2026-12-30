@@ -20,6 +20,7 @@ import {
   FinancialAccount,
   Transaction,
   Budget,
+  GoalContributionRecord,
   SavingsGoal,
   Bill,
   Subscription,
@@ -255,6 +256,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         monthly_contribution REAL NOT NULL DEFAULT 0,
         priority TEXT NOT NULL DEFAULT 'MEDIUM',
         category TEXT,
+        linked_account_id TEXT,
         estimated_completion_date TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -266,6 +268,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         goal_id TEXT NOT NULL,
         user_id TEXT NOT NULL,
         transaction_id TEXT,
+        entry_type TEXT NOT NULL DEFAULT 'CONTRIBUTION',
         amount REAL NOT NULL,
         date TEXT NOT NULL,
         notes TEXT,
@@ -563,6 +566,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
       `ALTER TABLE transactions ADD COLUMN adjustment_direction TEXT;`,
       `ALTER TABLE transactions ADD COLUMN reversed_transaction_id TEXT;`,
       `ALTER TABLE transactions ADD COLUMN is_reversed INTEGER NOT NULL DEFAULT 0;`,
+      `ALTER TABLE goals ADD COLUMN linked_account_id TEXT;`,
+      `ALTER TABLE goal_contributions ADD COLUMN entry_type TEXT NOT NULL DEFAULT 'CONTRIBUTION';`,
     ];
     for (const stmt of alterStatements) {
       try {
@@ -1112,10 +1117,38 @@ export class SqliteAdapter implements IDatabaseAdapter {
       monthlyContribution: Number(r.monthly_contribution || 0),
       priority: r.priority,
       category: r.category || undefined,
+      linkedAccountId: r.linked_account_id || undefined,
       estimatedCompletionDate: r.estimated_completion_date || undefined,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
+  }
+
+  public async getGoalContributionsForUser(
+    goalId: string,
+    userId: string
+  ): Promise<GoalContributionRecord[]> {
+    const rows = await this.query(
+      `SELECT id, goal_id, user_id, transaction_id, COALESCE(entry_type, 'CONTRIBUTION') AS entry_type, amount, date, notes, created_at
+       FROM goal_contributions
+       WHERE goal_id = ? AND user_id = ?
+       ORDER BY date DESC, created_at DESC;`,
+      [goalId, userId]
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      goalId: String(r.goal_id),
+      userId: String(r.user_id),
+      transactionId: r.transaction_id ? String(r.transaction_id) : undefined,
+      entryType:
+        String(r.entry_type || 'CONTRIBUTION').toUpperCase() === 'WITHDRAWAL'
+          ? 'WITHDRAWAL'
+          : 'CONTRIBUTION',
+      amount: Number(r.amount),
+      date: String(r.date),
+      notes: r.notes ? String(r.notes) : undefined,
+      createdAt: String(r.created_at),
+    }));
   }
 
   public async getLoanForUser(loanId: string, userId: string): Promise<Loan | null> {
@@ -1337,8 +1370,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async saveGoal(g: SavingsGoal): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO goals (id, user_id, title, target_amount, current_amount, target_date, monthly_contribution, priority, category, estimated_completion_date, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO goals (id, user_id, title, target_amount, current_amount, target_date, monthly_contribution, priority, category, linked_account_id, estimated_completion_date, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         g.id,
         g.userId,
@@ -1349,6 +1382,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         g.monthlyContribution || 0,
         g.priority || 'MEDIUM',
         g.category || null,
+        g.linkedAccountId || null,
         g.estimatedCompletionDate || null,
         g.createdAt,
         g.updatedAt,
@@ -2387,6 +2421,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       if (data.account && data.transaction) {
         const acc = await tx.getAccountForUser(data.account.id, data.userId);
         if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        if (acc.status === 'CLOSED') throw new Error('ACCOUNT_ARCHIVED');
         updatedBalance = subtractMoney(acc.currentBalance, contribution);
         updatedAvailableBalance =
           acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
@@ -2395,8 +2430,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
         const t = data.transaction;
         await tx.execute(
-          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, adjustment_direction, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           [
             t.id,
             t.userId,
@@ -2418,6 +2453,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
             100,
             t.category,
             0,
+            t.adjustmentDirection || (t.type === 'ADJUSTMENT' ? 'DEBIT' : null),
             t.blockchainHash,
             t.blockNumber || 0,
             1,
@@ -2437,14 +2473,141 @@ export class SqliteAdapter implements IDatabaseAdapter {
       );
 
       await tx.execute(
-        `INSERT INTO goal_contributions (id, goal_id, user_id, transaction_id, amount, date, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+        `INSERT INTO goal_contributions (id, goal_id, user_id, transaction_id, entry_type, amount, date, notes, created_at)
+         VALUES (?, ?, ?, ?, 'CONTRIBUTION', ?, ?, ?, ?);`,
         [
           data.contributionId,
           data.goalId,
           data.userId,
           data.transaction?.id || null,
           contribution,
+          data.date,
+          data.notes || null,
+          nowIso,
+        ]
+      );
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
+        );
+      }
+
+      if (data.ledgerRecord) {
+        await tx.saveBlockchainRecord(data.ledgerRecord);
+      }
+
+      return { success: true, updatedGoalAmount, updatedBalance, updatedAvailableBalance };
+    });
+  }
+
+  public async withdrawGoalAtomic(data: {
+    goalId: string;
+    userId: string;
+    amount: number;
+    contributionId: string;
+    date: string;
+    notes?: string;
+    transaction?: Transaction;
+    account?: FinancialAccount;
+    auditEvent?: AuditEvent;
+    ledgerRecord?: BlockchainRecord;
+  }): Promise<{
+    success: boolean;
+    updatedGoalAmount: number;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      const existingGoal = await tx.getGoalForUser(data.goalId, data.userId);
+      if (!existingGoal) throw new Error('GOAL_NOT_FOUND');
+
+      const withdrawal = roundMoney(data.amount);
+      if (withdrawal > existingGoal.currentAmount) {
+        throw new Error('INSUFFICIENT_GOAL_BALANCE');
+      }
+
+      const updatedGoalAmount = subtractMoney(existingGoal.currentAmount, withdrawal);
+      const nowIso = new Date().toISOString();
+
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+
+      if (data.account && data.transaction) {
+        const acc = await tx.getAccountForUser(data.account.id, data.userId);
+        if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        if (acc.status === 'CLOSED') throw new Error('ACCOUNT_ARCHIVED');
+        updatedBalance = addMoney(acc.currentBalance, withdrawal);
+        updatedAvailableBalance =
+          acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+            ? Math.max(0, addMoney(acc.creditLimit, updatedBalance))
+            : updatedBalance;
+
+        const t = data.transaction;
+        await tx.execute(
+          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, adjustment_direction, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            t.id,
+            t.userId,
+            data.account.id,
+            null,
+            null,
+            t.source || 'MANUAL',
+            t.date,
+            t.description,
+            t.cleanDescription || t.description,
+            withdrawal,
+            t.type,
+            t.category,
+            t.paymentMethod,
+            t.merchant,
+            t.notes || null,
+            0,
+            null,
+            100,
+            t.category,
+            0,
+            t.adjustmentDirection || 'CREDIT',
+            t.blockchainHash,
+            t.blockNumber || 0,
+            1,
+            t.createdAt,
+            t.updatedAt,
+          ]
+        );
+        await tx.execute(
+          `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [updatedBalance, updatedAvailableBalance, nowIso, data.account.id, data.userId]
+        );
+      }
+
+      await tx.execute(
+        `UPDATE goals SET current_amount = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+        [updatedGoalAmount, nowIso, data.goalId, data.userId]
+      );
+
+      await tx.execute(
+        `INSERT INTO goal_contributions (id, goal_id, user_id, transaction_id, entry_type, amount, date, notes, created_at)
+         VALUES (?, ?, ?, ?, 'WITHDRAWAL', ?, ?, ?, ?);`,
+        [
+          data.contributionId,
+          data.goalId,
+          data.userId,
+          data.transaction?.id || null,
+          withdrawal,
           data.date,
           data.notes || null,
           nowIso,

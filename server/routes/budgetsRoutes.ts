@@ -3,122 +3,193 @@ import crypto from 'crypto';
 import { db } from '../db.js';
 import { getDatabaseAdapter } from '../db/index.js';
 import { sendSuccess, sendError, parseNonNegativeAmount } from '../apiResponse.js';
-import { Budget, TransactionCategory } from '../types.js';
+import { idempotencyMiddleware } from '../middleware/idempotency.js';
+import { normalizeCurrency, roundMoney } from '../core/money.js';
+import { computeBudgetsWithRollover, normalizeCategoryBudgets } from '../services/budgetService.js';
+import type { Budget, Transaction } from '../types.js';
+
+interface AuthenticatedRequest extends Request {
+  userId?: string;
+}
 
 export const budgetsRouter = Router();
 
-function computeBudgetProgress(budget: Budget, userId: string): Budget & { spentAmount: number; remainingAmount: number; progressPercent: number } {
-  const [year, month] = budget.month.split('-');
-  const txList = db.getUserTransactions(userId).filter(t => {
-    if (t.type !== 'EXPENSE') return false;
-    const [tYear, tMonth] = t.date.split('-');
-    return tYear === year && tMonth === month;
-  });
-
-  const spentAmount = txList.reduce((acc, t) => acc + t.amount, 0);
-  const remainingAmount = Math.max(0, budget.totalBudget - spentAmount);
-  const progressPercent = budget.totalBudget > 0 ? Math.round((spentAmount / budget.totalBudget) * 100) : 0;
-
-  const enrichedCategoryBudgets = Array.isArray(budget.categoryBudgets)
-    ? budget.categoryBudgets.map((item: any) => {
-        const catSpent = txList
-          .filter(t => t.category.toLowerCase() === String(item.category).toLowerCase())
-          .reduce((sum, t) => sum + t.amount, 0);
-        return {
-          ...item,
-          spent: catSpent,
-          remaining: Math.max(0, (Number(item.allocated) || Number(item.amount) || 0) - catSpent),
-        };
-      })
-    : budget.categoryBudgets;
-
+function mapBudgetRow(r: Record<string, unknown>): Budget {
+  let rawCats: unknown = [];
+  if (r.category_budgets_json) {
+    try {
+      rawCats = JSON.parse(String(r.category_budgets_json));
+    } catch {
+      rawCats = [];
+    }
+  }
+  let thresholds = { normal: 80, high: 90, exceeded: 100 };
+  if (r.alert_thresholds_json) {
+    try {
+      const parsed = JSON.parse(String(r.alert_thresholds_json));
+      thresholds = {
+        normal: Number(parsed?.normal ?? 80),
+        high: Number(parsed?.high ?? 90),
+        exceeded: Number(parsed?.exceeded ?? 100),
+      };
+    } catch {
+      // default thresholds
+    }
+  }
   return {
-    ...budget,
-    categoryBudgets: enrichedCategoryBudgets,
-    spentAmount,
-    remainingAmount,
-    progressPercent,
+    id: String(r.id),
+    userId: String(r.user_id),
+    month: String(r.month),
+    totalBudget: Number(r.total_budget || 0),
+    categoryBudgets: normalizeCategoryBudgets(rawCats),
+    rolloverEnabled: Boolean(r.rollover_enabled),
+    alertThresholds: thresholds,
+    createdAt: String(r.created_at || new Date().toISOString()),
+    updatedAt: String(r.updated_at || new Date().toISOString()),
   };
 }
 
-budgetsRouter.get('/', async (req: Request, res: Response) => {
+function mapTransactionRow(r: Record<string, unknown>): Transaction {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    accountId: r.account_id ? String(r.account_id) : undefined,
+    date: String(r.date),
+    description: String(r.description || ''),
+    amount: Number(r.amount || 0),
+    type: String(r.type || 'EXPENSE') as Transaction['type'],
+    category: String(r.category || 'Other') as Transaction['category'],
+    paymentMethod: String(r.payment_method || 'Bank Transfer') as Transaction['paymentMethod'],
+    merchant: String(r.merchant || ''),
+    aiConfidence: Number(r.ai_confidence ?? 95),
+    transferGroupId: r.transfer_group_id ? String(r.transfer_group_id) : undefined,
+    transferDirection: r.transfer_direction
+      ? (String(r.transfer_direction) as 'OUT' | 'IN')
+      : undefined,
+    adjustmentDirection: r.adjustment_direction
+      ? (String(r.adjustment_direction) as 'CREDIT' | 'DEBIT')
+      : undefined,
+    isReversed: Boolean(r.is_reversed),
+    blockchainHash: String(r.blockchain_hash || ''),
+    blockNumber: Number(r.block_number || 0),
+    blockchainVerified: Boolean(r.blockchain_verified ?? true),
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  };
+}
+
+async function loadAuthoritativeEnrichedBudgets(userId: string) {
+  const adapter = getDatabaseAdapter();
+  const [budgetRows, txRows, accounts, profile] = await Promise.all([
+    adapter.query(`SELECT * FROM budgets WHERE user_id = $1 ORDER BY month DESC;`, [userId]),
+    adapter.query(`SELECT * FROM transactions WHERE user_id = $1 ORDER BY date DESC;`, [userId]),
+    adapter.getAccountsForUser(userId),
+    adapter.getProfileForUser(userId),
+  ]);
+
+  const budgets = budgetRows.map(mapBudgetRow);
+  const transactions = txRows.map(mapTransactionRow);
+  const preferredCurrency = normalizeCurrency(profile?.preferredCurrency || 'INR', 'INR');
+
+  return {
+    preferredCurrency,
+    enrichedBudgets: computeBudgetsWithRollover({
+      budgets,
+      transactions,
+      accounts,
+      preferredCurrency,
+    }),
+  };
+}
+
+function validateAlertThresholds(
+  raw: unknown
+):
+  | { ok: true; value: { normal: number; high: number; exceeded: number } }
+  | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: true, value: { normal: 80, high: 90, exceeded: 100 } };
+  }
+  const obj = raw as Record<string, unknown>;
+  const normal = Number(obj.normal ?? 80);
+  const high = Number(obj.high ?? 90);
+  const exceeded = Number(obj.exceeded ?? 100);
+  if (
+    !Number.isFinite(normal) ||
+    !Number.isFinite(high) ||
+    !Number.isFinite(exceeded) ||
+    normal <= 0 ||
+    high <= normal ||
+    exceeded < high ||
+    exceeded > 200
+  ) {
+    return {
+      ok: false,
+      error: 'Alert thresholds must satisfy 0 < normal < high <= exceeded (e.g., 80 / 90 / 100).',
+    };
+  }
+  return { ok: true, value: { normal, high, exceeded } };
+}
+
+budgetsRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = (req as any).userId;
-    const adapter = getDatabaseAdapter();
-
-    let list: Budget[] = [];
-    try {
-      const rows = await adapter.query(`SELECT * FROM budgets WHERE user_id = $1 ORDER BY month DESC;`, [userId]);
-      list = rows.map((r: any) => ({
-        id: r.id,
-        userId: r.user_id,
-        month: r.month,
-        totalBudget: Number(r.total_budget),
-        categoryBudgets: r.category_budgets_json ? JSON.parse(r.category_budgets_json) : {},
-        rolloverEnabled: Boolean(r.rollover_enabled),
-        alertThresholds: r.alert_thresholds_json ? JSON.parse(r.alert_thresholds_json) : { normal: 70, high: 90, exceeded: 100 },
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      }));
-    } catch {
-      list = Array.from(db.budgets.values()).filter(b => b.userId === userId);
-    }
-
-    if (list.length === 0) {
-      list = Array.from(db.budgets.values()).filter(b => b.userId === userId);
-    }
-
-    const budgetsWithProgress = list.map(b => computeBudgetProgress(b, userId));
-    return sendSuccess(res, 200, { budgets: budgetsWithProgress });
-  } catch (err: any) {
+    const userId = req.userId!;
+    const { enrichedBudgets, preferredCurrency } = await loadAuthoritativeEnrichedBudgets(userId);
+    return sendSuccess(res, 200, {
+      currency: preferredCurrency,
+      budgets: enrichedBudgets,
+    });
+  } catch {
     return sendError(res, 500, 'BUDGET_FETCH_ERROR', 'Failed to retrieve budgets.');
   }
 });
 
-budgetsRouter.get('/:id', async (req: Request, res: Response) => {
+budgetsRouter.get('/:id', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = (req as any).userId;
+    const userId = req.userId!;
     const budgetId = req.params.id;
-    const adapter = getDatabaseAdapter();
-
-    let budget = await adapter.getBudgetForUser(budgetId, userId);
-    if (!budget) {
-      const memBudget = db.budgets.get(budgetId);
-      if (memBudget && memBudget.userId === userId) {
-        budget = memBudget;
-      }
-    }
+    const { enrichedBudgets } = await loadAuthoritativeEnrichedBudgets(userId);
+    const budget = enrichedBudgets.find((b) => b.id === budgetId);
 
     if (!budget) {
       return sendError(res, 404, 'BUDGET_NOT_FOUND', 'Budget not found or inaccessible.');
     }
 
-    const budgetWithProgress = computeBudgetProgress(budget, userId);
-    return sendSuccess(res, 200, { budget: budgetWithProgress });
-  } catch (err: any) {
+    return sendSuccess(res, 200, { budget });
+  } catch {
     return sendError(res, 500, 'BUDGET_FETCH_ERROR', 'Failed to retrieve budget.');
   }
 });
 
-budgetsRouter.post('/', async (req: Request, res: Response) => {
+budgetsRouter.post('/', idempotencyMiddleware, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = (req as any).userId;
+    const userId = req.userId!;
     const {
       month = new Date().toISOString().slice(0, 7),
       totalBudget,
-      categoryBudgets = {},
+      categoryBudgets = [],
       rolloverEnabled = true,
       alertThresholds,
-    } = req.body;
+    } = req.body || {};
 
     const parsedTotal = parseNonNegativeAmount(totalBudget, 'Total budget');
     if (parsedTotal.error) {
       return sendError(res, 400, 'VALIDATION_ERROR', parsedTotal.error);
     }
 
-    if (!/^\d{4}-\d{2}$/.test(month)) {
-      return sendError(res, 400, 'VALIDATION_ERROR', 'Month must be in YYYY-MM format.');
+    if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      return sendError(res, 400, 'VALIDATION_ERROR', 'Month must be a valid YYYY-MM period.');
     }
+
+    const parsedThresholds = validateAlertThresholds(alertThresholds);
+    if (!parsedThresholds.ok) {
+      return sendError(res, 400, 'VALIDATION_ERROR', parsedThresholds.error);
+    }
+
+    const normalizedCategories = normalizeCategoryBudgets(categoryBudgets);
+    const adapter = getDatabaseAdapter();
+    const profile = await adapter.getProfileForUser(userId);
+    const curr = normalizeCurrency(profile?.preferredCurrency || 'INR', 'INR');
 
     const budgetId = 'bgt-' + crypto.randomBytes(6).toString('hex');
     const now = new Date().toISOString();
@@ -127,94 +198,94 @@ budgetsRouter.post('/', async (req: Request, res: Response) => {
       id: budgetId,
       userId,
       month,
-      totalBudget: parsedTotal.value,
-      categoryBudgets: typeof categoryBudgets === 'object' ? categoryBudgets : {},
+      totalBudget: roundMoney(parsedTotal.value),
+      categoryBudgets: normalizedCategories,
       rolloverEnabled: Boolean(rolloverEnabled),
-      alertThresholds: alertThresholds || { normal: 70, high: 90, exceeded: 100 },
+      alertThresholds: parsedThresholds.value,
       createdAt: now,
       updatedAt: now,
     };
 
-    const adapter = getDatabaseAdapter();
     await adapter.saveBudget(newBudget);
-
     db.budgets.set(budgetId, newBudget);
 
     db.recordAuditEvent({
       userId,
       eventType: 'BUDGET_CREATED',
-      description: `Configured budget for ${month} with limit of ₹${newBudget.totalBudget}.`,
+      description: `Configured budget for ${month} with limit of ${newBudget.totalBudget} ${curr}.`,
     });
 
-    const budgetWithProgress = computeBudgetProgress(newBudget, userId);
-    return sendSuccess(res, 201, { budget: budgetWithProgress }, 'Budget configured successfully.');
-  } catch (err: any) {
+    const { enrichedBudgets } = await loadAuthoritativeEnrichedBudgets(userId);
+    const enriched = enrichedBudgets.find((b) => b.id === budgetId) || newBudget;
+    return sendSuccess(res, 201, { budget: enriched }, 'Budget configured successfully.');
+  } catch {
     return sendError(res, 500, 'BUDGET_CREATE_ERROR', 'Failed to configure budget.');
   }
 });
 
-async function handleUpdateBudget(req: Request, res: Response) {
+async function handleUpdateBudget(req: AuthenticatedRequest, res: Response) {
   try {
-    const userId = (req as any).userId;
+    const userId = req.userId!;
     const budgetId = req.params.id;
     const adapter = getDatabaseAdapter();
 
-    let budget = await adapter.getBudgetForUser(budgetId, userId);
-    if (!budget) {
-      const memBudget = db.budgets.get(budgetId);
-      if (memBudget && memBudget.userId === userId) {
-        budget = memBudget;
-      }
-    }
-
+    const budget = await adapter.getBudgetForUser(budgetId, userId);
     if (!budget) {
       return sendError(res, 404, 'BUDGET_NOT_FOUND', 'Budget not found or inaccessible.');
     }
 
-    const { totalBudget, categoryBudgets, rolloverEnabled, alertThresholds, month } = req.body;
+    const { totalBudget, categoryBudgets, rolloverEnabled, alertThresholds, month } =
+      req.body || {};
 
     if (totalBudget !== undefined) {
       const parsed = parseNonNegativeAmount(totalBudget, 'Total budget');
       if (parsed.error) {
         return sendError(res, 400, 'VALIDATION_ERROR', parsed.error);
       }
-      budget.totalBudget = parsed.value;
+      budget.totalBudget = roundMoney(parsed.value);
     }
 
     if (month !== undefined) {
-      if (!/^\d{4}-\d{2}$/.test(month)) {
-        return sendError(res, 400, 'VALIDATION_ERROR', 'Month must be in YYYY-MM format.');
+      if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+        return sendError(res, 400, 'VALIDATION_ERROR', 'Month must be a valid YYYY-MM period.');
       }
       budget.month = month;
     }
 
-    if (categoryBudgets !== undefined && typeof categoryBudgets === 'object') {
-      budget.categoryBudgets = categoryBudgets;
+    if (categoryBudgets !== undefined) {
+      budget.categoryBudgets = normalizeCategoryBudgets(categoryBudgets);
     }
 
     if (rolloverEnabled !== undefined) {
       budget.rolloverEnabled = Boolean(rolloverEnabled);
     }
 
-    if (alertThresholds !== undefined && typeof alertThresholds === 'object') {
-      budget.alertThresholds = alertThresholds;
+    if (alertThresholds !== undefined) {
+      const parsedThresholds = validateAlertThresholds(alertThresholds);
+      if (!parsedThresholds.ok) {
+        return sendError(res, 400, 'VALIDATION_ERROR', parsedThresholds.error);
+      }
+      budget.alertThresholds = parsedThresholds.value;
     }
 
-    budget.updatedAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    budget.updatedAt = now;
 
     await adapter.saveBudget(budget);
-
     db.budgets.set(budgetId, budget);
 
+    const profile = await adapter.getProfileForUser(userId);
+    const curr = normalizeCurrency(profile?.preferredCurrency || 'INR', 'INR');
     db.recordAuditEvent({
       userId,
       eventType: 'BUDGET_UPDATED',
-      description: `Updated budget for ${budget.month} (Total: ₹${budget.totalBudget}).`,
+      description: `Updated budget for ${budget.month} (Total: ${budget.totalBudget} ${curr}).`,
     });
 
-    const budgetWithProgress = computeBudgetProgress(budget, userId);
-    return sendSuccess(res, 200, { budget: budgetWithProgress }, 'Budget updated successfully.');
-  } catch (err: any) {
+    const { enrichedBudgets } = await loadAuthoritativeEnrichedBudgets(userId);
+    const enriched = enrichedBudgets.find((b) => b.id === budgetId) || budget;
+    return sendSuccess(res, 200, { budget: enriched }, 'Budget updated successfully.');
+  } catch {
     return sendError(res, 500, 'BUDGET_UPDATE_ERROR', 'Failed to update budget.');
   }
 }
@@ -222,20 +293,13 @@ async function handleUpdateBudget(req: Request, res: Response) {
 budgetsRouter.patch('/:id', handleUpdateBudget);
 budgetsRouter.put('/:id', handleUpdateBudget);
 
-budgetsRouter.delete('/:id', async (req: Request, res: Response) => {
+budgetsRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = (req as any).userId;
+    const userId = req.userId!;
     const budgetId = req.params.id;
     const adapter = getDatabaseAdapter();
 
-    let budget = await adapter.getBudgetForUser(budgetId, userId);
-    if (!budget) {
-      const memBudget = db.budgets.get(budgetId);
-      if (memBudget && memBudget.userId === userId) {
-        budget = memBudget;
-      }
-    }
-
+    const budget = await adapter.getBudgetForUser(budgetId, userId);
     if (!budget) {
       return sendError(res, 404, 'BUDGET_NOT_FOUND', 'Budget not found or inaccessible.');
     }
@@ -250,7 +314,7 @@ budgetsRouter.delete('/:id', async (req: Request, res: Response) => {
     });
 
     return sendSuccess(res, 200, { id: budgetId }, 'Budget removed successfully.');
-  } catch (err: any) {
+  } catch {
     return sendError(res, 500, 'BUDGET_DELETE_ERROR', 'Failed to delete budget.');
   }
 });

@@ -4,6 +4,7 @@ import {
   FinancialAccount,
   Transaction,
   Budget,
+  GoalContributionRecord,
   SavingsGoal,
   Bill,
   Subscription,
@@ -71,6 +72,7 @@ export interface IDatabaseAdapter {
   getBudgetForUser(budgetId: string, userId: string): Promise<Budget | null>;
   getBillForUser(billId: string, userId: string): Promise<Bill | null>;
   getGoalForUser(goalId: string, userId: string): Promise<SavingsGoal | null>;
+  getGoalContributionsForUser(goalId: string, userId: string): Promise<GoalContributionRecord[]>;
   getLoanForUser(loanId: string, userId: string): Promise<Loan | null>;
   getSubscriptionForUser(subscriptionId: string, userId: string): Promise<Subscription | null>;
   getReceiptForUser(receiptId: string, userId: string): Promise<ReceiptRecord | null>;
@@ -217,6 +219,24 @@ export interface IDatabaseAdapter {
   }>;
 
   contributeGoalAtomic(data: {
+    goalId: string;
+    userId: string;
+    amount: number;
+    contributionId: string;
+    date: string;
+    notes?: string;
+    transaction?: Transaction;
+    account?: FinancialAccount;
+    auditEvent?: AuditEvent;
+    ledgerRecord?: BlockchainRecord;
+  }): Promise<{
+    success: boolean;
+    updatedGoalAmount: number;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }>;
+
+  withdrawGoalAtomic(data: {
     goalId: string;
     userId: string;
     amount: number;

@@ -225,23 +225,79 @@ export interface ReceiptRecord {
   updatedAt: string;
 }
 
+export interface BudgetAlertItem {
+  scope: 'OVERALL' | 'CATEGORY';
+  category?: string;
+  severity: 'CAUTION' | 'CRITICAL' | 'EXCEEDED';
+  utilizationPct: number;
+  spent: number;
+  limit: number;
+  overage: number;
+  message: string;
+}
+
+export interface BudgetCategoryProgress {
+  category: TransactionCategory;
+  allocatedAmount: number;
+  allocated?: number;
+  spent: number;
+  remaining: number;
+  overage: number;
+  utilizationPct: number;
+  status: 'ZERO_BUDGET' | 'ON_TRACK' | 'CAUTION' | 'CRITICAL' | 'EXCEEDED';
+}
+
 export interface Budget {
   id: string;
   userId: string;
   month: string;
   totalBudget: number;
-  categoryBudgets: {
-    category: TransactionCategory;
-    allocatedAmount: number;
-  }[];
+  categoryBudgets: BudgetCategoryProgress[];
   rolloverEnabled: boolean;
   alertThresholds: {
     normal: number;
     high: number;
     exceeded: number;
   };
+  currency?: string;
+  rolloverCarryIn?: number;
+  effectiveBudget?: number;
+  spentAmount?: number;
+  remainingAmount?: number;
+  overspendAmount?: number;
+  progressPercent?: number;
+  status?: 'ZERO_BUDGET' | 'ON_TRACK' | 'CAUTION' | 'CRITICAL' | 'EXCEEDED';
+  alerts?: BudgetAlertItem[];
+  allocationTotal?: number;
+  isAllocationOverCap?: boolean;
+  excludedForeignCurrency?: {
+    count: number;
+    currencies: string[];
+    totalByCurrency: Record<string, number>;
+  };
+  projection?: {
+    daysElapsed: number;
+    daysInMonth: number;
+    daysRemaining: number;
+    dailyBurnRate: number;
+    projectedMonthEndTotal: number;
+    projectedVariance: number;
+    isCurrentMonth: boolean;
+  };
   createdAt: string;
   updatedAt: string;
+}
+
+export interface GoalContributionRecord {
+  id: string;
+  goalId: string;
+  userId: string;
+  transactionId?: string;
+  entryType: 'CONTRIBUTION' | 'WITHDRAWAL';
+  amount: number;
+  date: string;
+  notes?: string;
+  createdAt: string;
 }
 
 export interface SavingsGoal {
@@ -254,7 +310,15 @@ export interface SavingsGoal {
   monthlyContribution: number;
   priority: 'LOW' | 'MEDIUM' | 'HIGH';
   category?: string;
+  linkedAccountId?: string;
+  linkedAccountName?: string;
   estimatedCompletionDate: string;
+  progressPercent?: number;
+  remainingAmount?: number;
+  isCompleted?: boolean;
+  status?: 'COMPLETED' | 'ON_TRACK' | 'BEHIND' | 'NO_TARGET_DATE';
+  requiredMonthlyPace?: number;
+  daysRemaining?: number;
   createdAt: string;
   updatedAt: string;
 }

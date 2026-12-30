@@ -7,7 +7,7 @@ export interface MigrationFile {
 }
 
 export const MIGRATION_ADVISORY_LOCK_KEY = 7248192043;
-export const LATEST_MIGRATION_VERSION = '010';
+export const LATEST_MIGRATION_VERSION = '011';
 
 export const EMBEDDED_MIGRATIONS: MigrationFile[] = [
   {
@@ -824,6 +824,33 @@ export const EMBEDDED_MIGRATIONS: MigrationFile[] = [
       CREATE INDEX IF NOT EXISTS idx_tx_user_reversed_ref
         ON transactions(user_id, reversed_transaction_id)
         WHERE reversed_transaction_id IS NOT NULL;
+    `,
+  },
+  {
+    version: '011',
+    name: '011_budgets_and_goals_integrity',
+    sql: `
+      ALTER TABLE goal_contributions
+        ADD COLUMN IF NOT EXISTS entry_type VARCHAR(16) NOT NULL DEFAULT 'CONTRIBUTION';
+
+      ALTER TABLE goals
+        ADD COLUMN IF NOT EXISTS linked_account_id VARCHAR(64);
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_goal_contrib_entry_type') THEN
+          ALTER TABLE goal_contributions
+            ADD CONSTRAINT chk_goal_contrib_entry_type
+            CHECK (entry_type IN ('CONTRIBUTION', 'WITHDRAWAL'));
+        END IF;
+      END $$;
+
+      CREATE INDEX IF NOT EXISTS idx_budgets_user_month
+        ON budgets(user_id, month DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_goals_user_linked_account
+        ON goals(user_id, linked_account_id)
+        WHERE linked_account_id IS NOT NULL;
     `,
   },
 ];
