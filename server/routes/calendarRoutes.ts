@@ -1,181 +1,204 @@
 import { Router, Request, Response } from 'express';
-import { db } from '../db.js';
+import { getDatabaseAdapter } from '../db/index.js';
+import { sendError } from '../apiResponse.js';
+import { createRequestLogger } from '../core/logger.js';
+import {
+  assertValidMonth,
+  assertValidTimeZone,
+  buildCalendarMonthSchedule,
+  buildFinancialCalendarIcs,
+  CalendarServiceError,
+} from '../services/calendarService.js';
+import type { Bill, BillFrequency, BillStatus, Subscription, TransactionCategory } from '../types.js';
+
+interface AuthenticatedRequest extends Request {
+  userId?: string;
+}
 
 export const calendarRouter = Router();
 
-export interface CalendarEvent {
-  id: string;
-  title: string;
-  category: 'BILL' | 'SUBSCRIPTION' | 'LOAN_EMI' | 'SALARY' | 'BUDGET_RESET';
-  amount: number;
-  date: string;
-  status: 'UPCOMING' | 'DUE_SOON' | 'OVERDUE' | 'PAID' | 'COMPLETED';
-  entityId: string;
-  accountName?: string;
-  notes?: string;
+function mapBillRow(r: Record<string, unknown>): Bill {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    accountId: r.account_id ? String(r.account_id) : undefined,
+    name: String(r.name),
+    merchant: String(r.merchant),
+    amount: Number(r.amount || 0),
+    category: String(r.category || 'Utilities') as TransactionCategory,
+    dueDate: String(r.due_date),
+    frequency: (String(r.frequency || 'MONTHLY') as BillFrequency) || 'MONTHLY',
+    anchorDay:
+      r.anchor_day !== null && r.anchor_day !== undefined ? Number(r.anchor_day) : undefined,
+    timezone: r.timezone ? String(r.timezone) : 'UTC',
+    reminderDaysBefore:
+      r.reminder_days_before !== null && r.reminder_days_before !== undefined
+        ? Number(r.reminder_days_before)
+        : 3,
+    autoPaid: Boolean(r.auto_paid),
+    status: String(r.status || 'UPCOMING') as BillStatus,
+    linkedTransactionId: r.linked_transaction_id ? String(r.linked_transaction_id) : undefined,
+    notes: r.notes ? String(r.notes) : undefined,
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  };
 }
 
-function calculateDateStatus(dateStr: string, currentStatus?: string): 'UPCOMING' | 'DUE_SOON' | 'OVERDUE' | 'PAID' | 'COMPLETED' {
-  if (currentStatus === 'PAID' || currentStatus === 'COMPLETED') return currentStatus;
-  const today = new Date().toISOString().split('T')[0];
-  const diffDays = Math.ceil((new Date(dateStr).getTime() - new Date(today).getTime()) / 86400000);
-  if (diffDays < 0) return 'OVERDUE';
-  if (diffDays <= 3) return 'DUE_SOON';
-  return 'UPCOMING';
+function mapSubRow(r: Record<string, unknown>): Subscription {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    accountId: r.account_id ? String(r.account_id) : undefined,
+    name: String(r.name),
+    merchant: String(r.merchant),
+    amount: Number(r.amount || 0),
+    frequency: String(r.frequency || 'MONTHLY') as Subscription['frequency'],
+    anchorDay:
+      r.anchor_day !== null && r.anchor_day !== undefined ? Number(r.anchor_day) : undefined,
+    timezone: r.timezone ? String(r.timezone) : 'UTC',
+    reminderDaysBefore:
+      r.reminder_days_before !== null && r.reminder_days_before !== undefined
+        ? Number(r.reminder_days_before)
+        : 3,
+    category: String(r.category || 'Subscriptions') as TransactionCategory,
+    nextBillingDate: String(r.next_renewal_date || ''),
+    nextRenewalDate: String(r.next_renewal_date || ''),
+    monthlyCost: Number(r.amount || 0),
+    annualCost: Number(r.amount || 0) * 12,
+    previousAmount:
+      r.previous_amount !== null && r.previous_amount !== undefined
+        ? Number(r.previous_amount)
+        : undefined,
+    priceChangeDetected: Boolean(r.price_change_detected),
+    status: String(r.status || 'ACTIVE') as Subscription['status'],
+    linkedTransactionId: r.linked_transaction_id ? String(r.linked_transaction_id) : undefined,
+    notes: r.notes ? String(r.notes) : undefined,
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+  };
 }
 
-calendarRouter.get('/events', (req: Request, res: Response) => {
+async function loadAuthoritativeCalendarEntities(userId: string) {
+  const adapter = getDatabaseAdapter();
+  const isPg = adapter.provider === 'postgresql';
+  const param = isPg ? '$1' : '?';
+
+  const [profile, billRows, subRows, loans, occurrences, accounts] = await Promise.all([
+    adapter.getProfileForUser(userId),
+    adapter.query<Record<string, unknown>>(
+      `SELECT * FROM bills WHERE user_id = ${param} ORDER BY due_date ASC;`,
+      [userId]
+    ),
+    adapter.query<Record<string, unknown>>(
+      `SELECT * FROM subscriptions WHERE user_id = ${param} ORDER BY next_renewal_date ASC;`,
+      [userId]
+    ),
+    adapter.getLoansForUser(userId),
+    adapter.getRecurringOccurrencesForUser(userId),
+    adapter.getAccountsForUser(userId),
+  ]);
+
+  const accountNameById = new Map<string, string>(accounts.map((a) => [a.id, a.name]));
+  const currency = (profile?.preferredCurrency || 'INR').toUpperCase();
+
+  return {
+    currency,
+    bills: billRows.map(mapBillRow),
+    subscriptions: subRows.map(mapSubRow),
+    loans,
+    occurrences,
+    accountNameById,
+  };
+}
+
+calendarRouter.get('/events', async (req: AuthenticatedRequest, res: Response) => {
+  const reqLogger = createRequestLogger(String(res.locals.correlationId || 'cal'), 'calendar');
   try {
-    const userId = (req as any).userId;
-    const rawMonth = String(req.query.month || '2026-08').trim();
-    if (!/^\d{4}-\d{2}$/.test(rawMonth)) {
-      return res.status(400).json({ error: 'Invalid month parameter. Expected YYYY-MM format.' });
-    }
-    const month = rawMonth;
-
-    const events: CalendarEvent[] = [];
-
-    const bills = db.getUserBills(userId);
-    for (const b of bills) {
-      events.push({
-        id: `evt-bill-${b.id}`,
-        title: `${b.name} (Bill Due)`,
-        category: 'BILL',
-        amount: b.amount,
-        date: b.dueDate,
-        status: calculateDateStatus(b.dueDate, b.status),
-        entityId: b.id,
-        notes: b.notes,
-      });
+    const userId = req.userId;
+    if (!userId) {
+      return sendError(res, 401, 'UNAUTHORIZED', 'Authentication required.');
     }
 
-    const subs = db.getUserSubscriptions(userId);
-    for (const s of subs) {
-      events.push({
-        id: `evt-sub-${s.id}`,
-        title: `${s.name} (Renewal)`,
-        category: 'SUBSCRIPTION',
-        amount: s.amount,
-        date: s.nextBillingDate,
-        status: calculateDateStatus(s.nextBillingDate, s.status === 'CANCELLED' ? 'COMPLETED' : undefined),
-        entityId: s.id,
-        notes: s.notes,
-      });
-    }
+    const tz = assertValidTimeZone(req.query.tz ? String(req.query.tz) : undefined);
+    const month = assertValidMonth(req.query.month ? String(req.query.month) : undefined, tz);
 
-    const loans = db.getUserLoans(userId);
-    for (const l of loans) {
-      if (l.status === 'ACTIVE') {
-        const dayMatch = l.dueDate.match(/\d+/);
-        const dayNum = dayMatch ? parseInt(dayMatch[0], 10) : 5;
-        const loanDueDate = `${month}-${dayNum.toString().padStart(2, '0')}`;
-        events.push({
-          id: `evt-loan-${l.id}`,
-          title: `${l.loanName} (EMI Payment)`,
-          category: 'LOAN_EMI',
-          amount: l.emi,
-          date: loanDueDate,
-          status: calculateDateStatus(loanDueDate),
-          entityId: l.id,
-          notes: `${l.lender} • ${l.interestRate}% APR`,
-        });
-      }
-    }
+    const adapter = getDatabaseAdapter();
+    const [{ currency, bills, subscriptions, loans, occurrences, accountNameById }, txPage] =
+      await Promise.all([
+        loadAuthoritativeCalendarEntities(userId),
+        adapter.queryTransactionsPaginated(userId, {
+          type: 'INCOME',
+          startDate: `${month}-01`,
+          endDate: `${month}-31`,
+          page: 1,
+          limit: 200,
+          sortBy: 'date',
+          sortOrder: 'asc',
+        }),
+      ]);
 
-    events.push({
-      id: `evt-salary-${month}-01`,
-      title: 'Corporate Payroll / Salary Credit',
-      category: 'SALARY',
-      amount: 95000,
-      date: `${month}-01`,
-      status: 'COMPLETED',
-      entityId: 'salary-01',
-      notes: 'Expected regular monthly salary inflow',
-    });
-
-    events.push({
-      id: `evt-bgt-${month}-01`,
-      title: 'Monthly Budget Accounting Cycle Reset',
-      category: 'BUDGET_RESET',
-      amount: 0,
-      date: `${month}-01`,
-      status: 'COMPLETED',
-      entityId: 'bgt-cycle',
-      notes: 'Category allocations reset for new month',
-    });
-
-    events.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-    return res.json({
+    const schedule = buildCalendarMonthSchedule({
       month,
-      events,
-      summary: {
-        totalEvents: events.length,
-        totalPayable: events.filter(e => e.category !== 'SALARY' && e.status !== 'PAID' && e.status !== 'COMPLETED').reduce((s, e) => s + e.amount, 0),
-        overdueCount: events.filter(e => e.status === 'OVERDUE').length,
-        dueSoonCount: events.filter(e => e.status === 'DUE_SOON').length,
-        upcomingCount: events.filter(e => e.status === 'UPCOMING').length,
-      },
+      timeZone: tz,
+      currency,
+      bills,
+      subscriptions,
+      loans,
+      occurrences,
+      transactions: txPage.transactions,
+      accountNameById,
     });
-  } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to retrieve calendar events.' });
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(schedule);
+  } catch (err: unknown) {
+    if (err instanceof CalendarServiceError) {
+      return sendError(res, err.statusCode, err.code, err.message);
+    }
+    reqLogger.error('Failed to retrieve calendar events', { err });
+    return sendError(res, 500, 'CALENDAR_FETCH_FAILED', 'Failed to retrieve calendar events.');
   }
 });
 
-calendarRouter.get('/export-ics', (req: Request, res: Response) => {
+calendarRouter.get('/export-ics', async (req: AuthenticatedRequest, res: Response) => {
+  const reqLogger = createRequestLogger(String(res.locals.correlationId || 'cal-ics'), 'calendar');
   try {
-    const userId = (req as any).userId;
-    const bills = db.getUserBills(userId);
-    const subs = db.getUserSubscriptions(userId);
-    const loans = db.getUserLoans(userId);
-
-    const icsContent = [
-      'BEGIN:VCALENDAR',
-      'VERSION:2.0',
-      'PRODID:-//AegisFinance//Secure Financial Calendar//EN',
-      'CALSCALE:GREGORIAN',
-      'METHOD:PUBLISH',
-      'X-WR-CALNAME:AegisFinance Financial Schedule',
-      'X-WR-TIMEZONE:UTC',
-    ];
-
-    const todayStr = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-
-    for (const b of bills) {
-      const dtStart = b.dueDate.replace(/-/g, '');
-      icsContent.push(
-        'BEGIN:VEVENT',
-        `UID:bill-${b.id}@aegisfinance.local`,
-        `DTSTAMP:${todayStr}`,
-        `DTSTART;VALUE=DATE:${dtStart}`,
-        `SUMMARY:Bill Due: ${b.name} (₹${b.amount})`,
-        `DESCRIPTION:Amount: ₹${b.amount}\\nCategory: ${b.category}\\nMerchant: ${b.merchant}`,
-        'STATUS:CONFIRMED',
-        'END:VEVENT'
-      );
+    const userId = req.userId;
+    if (!userId) {
+      return sendError(res, 401, 'UNAUTHORIZED', 'Authentication required.');
     }
 
-    for (const s of subs) {
-      const dtStart = s.nextBillingDate.replace(/-/g, '');
-      icsContent.push(
-        'BEGIN:VEVENT',
-        `UID:sub-${s.id}@aegisfinance.local`,
-        `DTSTAMP:${todayStr}`,
-        `DTSTART;VALUE=DATE:${dtStart}`,
-        `SUMMARY:Subscription Renewal: ${s.name} (₹${s.amount})`,
-        `DESCRIPTION:Amount: ₹${s.amount}\\nMerchant: ${s.merchant}\\nFrequency: ${s.frequency}`,
-        'STATUS:CONFIRMED',
-        'END:VEVENT'
-      );
-    }
+    const tz = assertValidTimeZone(req.query.tz ? String(req.query.tz) : undefined);
+    const rawMonth = req.query.month ? String(req.query.month).trim() : undefined;
+    const month = rawMonth ? assertValidMonth(rawMonth, tz) : undefined;
 
-    icsContent.push('END:VCALENDAR');
+    const { currency, bills, subscriptions, loans } =
+      await loadAuthoritativeCalendarEntities(userId);
 
-    const fileContent = icsContent.join('\r\n');
+    const fileContent = buildFinancialCalendarIcs({
+      currency,
+      timeZone: tz,
+      month,
+      bills,
+      subscriptions,
+      loans,
+    });
+
+    const filenameSuffix = month || new Date().toISOString().slice(0, 10);
     res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="aegis-financial-calendar.ics"');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="cipherledger-calendar-${filenameSuffix}.ics"`
+    );
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.send(fileContent);
-  } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to generate iCalendar export.' });
+  } catch (err: unknown) {
+    if (err instanceof CalendarServiceError) {
+      return sendError(res, err.statusCode, err.code, err.message);
+    }
+    reqLogger.error('Failed to generate iCalendar export', { err });
+    return sendError(res, 500, 'ICS_EXPORT_FAILED', 'Failed to generate iCalendar export.');
   }
 });

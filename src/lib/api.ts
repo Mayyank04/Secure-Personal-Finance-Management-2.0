@@ -307,8 +307,66 @@ class ApiClient {
     });
   }
 
-  async getCalendarEvents(month?: string) {
-    return this.request<any>(`/api/calendar/events${month ? `?month=${month}` : ''}`);
+  async getCalendarEvents(month?: string, tz?: string) {
+    const params = new URLSearchParams();
+    if (month) params.set('month', month);
+    if (tz) params.set('tz', tz);
+    const qs = params.toString();
+    return this.request<{
+      month: string;
+      monthLabel: string;
+      timezone: string;
+      today: string;
+      currency: string;
+      daysInMonth: number;
+      firstWeekdayMondayIndex: number;
+      prevMonth: string;
+      nextMonth: string;
+      events: Array<{
+        id: string;
+        title: string;
+        category: 'BILL' | 'SUBSCRIPTION' | 'LOAN_EMI' | 'INCOME';
+        amount: number;
+        currency: string;
+        date: string;
+        status: 'OVERDUE' | 'DUE_SOON' | 'UPCOMING' | 'PAID' | 'COMPLETED' | 'SKIPPED' | 'CANCELLED';
+        entityId: string;
+        merchant?: string;
+        accountId?: string;
+        accountName?: string;
+        frequency?: string;
+        notes?: string;
+        reminderDaysBefore: number;
+        reminderDate: string;
+        isReminderActive: boolean;
+        daysUntilDue: number;
+        isCarryOverOverdue?: boolean;
+      }>;
+      upcomingReminders: Array<{
+        id: string;
+        title: string;
+        category: 'BILL' | 'SUBSCRIPTION' | 'LOAN_EMI' | 'INCOME';
+        amount: number;
+        currency: string;
+        date: string;
+        status: string;
+        entityId: string;
+        reminderDaysBefore: number;
+        reminderDate: string;
+        daysUntilDue: number;
+      }>;
+      summary: {
+        totalEvents: number;
+        totalPayable: number;
+        paidAmount: number;
+        recordedInflows: number;
+        overdueCount: number;
+        dueSoonCount: number;
+        upcomingCount: number;
+        paidCount: number;
+        reminderCount: number;
+      };
+    }>(`/api/calendar/events${qs ? `?${qs}` : ''}`);
   }
 
   async getNotifications() {
@@ -1546,8 +1604,12 @@ class ApiClient {
     });
   }
 
-  async downloadCalendarIcs(): Promise<void> {
-    const res = await fetch('/api/calendar/export-ics', {
+  async downloadCalendarIcs(options?: { month?: string; tz?: string }): Promise<void> {
+    const params = new URLSearchParams();
+    if (options?.month) params.set('month', options.month);
+    if (options?.tz) params.set('tz', options.tz);
+    const qs = params.toString();
+    const res = await fetch(`/api/calendar/export-ics${qs ? `?${qs}` : ''}`, {
       credentials: 'include',
       headers: {
         'X-Auth-Mode': 'cookie',
@@ -1565,7 +1627,8 @@ class ApiClient {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `aegis_finance_schedule_${new Date().toISOString().split('T')[0]}.ics`;
+    const suffix = options?.month || new Date().toISOString().split('T')[0];
+    a.download = `cipherledger-calendar-${suffix}.ics`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1618,29 +1681,55 @@ class ApiClient {
     }>('/api/health');
   }
 
-  async getExchangeRates(base: string = 'USD') {
+  async getExchangeRates(base: string = 'USD', forceRefresh: boolean = false) {
+    const params = new URLSearchParams({ base });
+    if (forceRefresh) params.set('forceRefresh', 'true');
     return this.request<{
       base: string;
       rates: Record<string, number>;
       timestamp: string;
-      source: 'LIVE' | 'CACHED_BASELINE';
+      fetchedAt: string;
+      expiresAt: string;
+      source: 'LIVE' | 'PERSISTED_CACHE' | 'STALE_CACHE' | 'IDENTITY';
+      isStale: boolean;
+      staleAgeSeconds: number;
+      staleWarning?: string;
+      provider: string;
+      providerUrl: string;
       attribution: string;
-    }>(`/api/exchange-rates?base=${encodeURIComponent(base)}`);
+      supportedCurrencies?: Array<{
+        code: string;
+        symbol: string;
+        name: string;
+        decimals: number;
+        locale: string;
+      }>;
+    }>(`/api/exchange-rates?${params.toString()}`);
   }
 
-  async convertCurrency(amount: number, from: string, to: string) {
+  async convertCurrency(amount: number, from: string, to: string, forceRefresh: boolean = false) {
     return this.request<{
       from: string;
       to: string;
       amount: number;
       convertedAmount: number;
       rate: number;
+      inverseRate: number;
+      decimals: number;
       timestamp: string;
-      source: 'LIVE' | 'CACHED_BASELINE';
+      fetchedAt: string;
+      expiresAt: string;
+      source: 'LIVE' | 'PERSISTED_CACHE' | 'STALE_CACHE' | 'IDENTITY';
+      isStale: boolean;
+      staleAgeSeconds: number;
+      staleWarning?: string;
+      provider: string;
+      providerUrl: string;
+      attribution: string;
       formattedResult: string;
     }>('/api/currency/convert', {
       method: 'POST',
-      body: JSON.stringify({ amount, from, to }),
+      body: JSON.stringify({ amount, from, to, forceRefresh }),
     });
   }
 }

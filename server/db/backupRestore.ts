@@ -36,6 +36,7 @@ export const BACKUP_TABLES_IN_ORDER = [
   'rate_limits',
   'idempotency_keys',
   'private_files',
+  'exchange_rates',
 ] as const;
 
 export interface MonetaryTableSummary {
@@ -323,7 +324,8 @@ export async function reconcileDatabaseIntegrity(
        WHERE table_schema = 'public'
          AND (
            (table_name = 'accounts' AND column_name IN ('opening_balance', 'current_balance', 'available_balance', 'credit_limit'))
-           OR (table_name = 'transactions' AND column_name = 'amount')
+           OR (table_name = 'transactions' AND column_name IN ('amount', 'original_amount', 'exchange_rate'))
+           OR (table_name = 'exchange_rates' AND column_name = 'rate')
            OR (table_name = 'budgets' AND column_name = 'total_budget')
            OR (table_name = 'goals' AND column_name IN ('target_amount', 'current_amount', 'monthly_contribution'))
            OR (table_name = 'goal_contributions' AND column_name = 'amount')

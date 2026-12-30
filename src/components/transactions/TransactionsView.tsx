@@ -1216,6 +1216,13 @@ export const TransactionsView: React.FC = () => {
                             {flow.sign}
                             <CurrencyValue amount={tx.amount} currency={txCurrency} />
                           </span>
+                          {tx.originalCurrency && tx.originalAmount !== undefined && (
+                            <div className="mt-0.5 text-[10px] font-mono text-[var(--cl-text-muted)]">
+                              Orig: {formatCurrency(tx.originalAmount, tx.originalCurrency)}{' '}
+                              {tx.originalCurrency}
+                              {tx.exchangeRate ? ` @ ${tx.exchangeRate.toFixed(4)}` : ''}
+                            </div>
+                          )}
                         </td>
                         <td className="whitespace-nowrap py-3 pl-3 pr-5 text-right">
                           <div className="inline-flex items-center justify-end gap-1">
@@ -1947,6 +1954,24 @@ export const TransactionsView: React.FC = () => {
                   </p>
                 </div>
               </div>
+
+              {inspectingTx.originalCurrency && inspectingTx.originalAmount !== undefined && (
+                <div
+                  className="rounded-[var(--cl-radius-sm)] border border-[var(--cl-border)] bg-[var(--cl-bg-elevated)] p-3 text-xs"
+                  data-testid="tx-fx-provenance"
+                >
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--cl-text-muted)]">
+                    Foreign Exchange Provenance
+                  </span>
+                  <p className="mt-1 font-mono text-[var(--cl-text)]">
+                    Original: {formatCurrency(inspectingTx.originalAmount, inspectingTx.originalCurrency)}{' '}
+                    {inspectingTx.originalCurrency}
+                    {inspectingTx.exchangeRate
+                      ? ` · Rate: 1 ${inspectingTx.originalCurrency} = ${inspectingTx.exchangeRate.toFixed(6)} ${inspectingTx.convertedCurrency || currency}`
+                      : ''}
+                  </p>
+                </div>
+              )}
 
               {/* Inline Category Editor */}
               <div className="rounded-[var(--cl-radius-md)] border border-[var(--cl-border)] p-3.5">

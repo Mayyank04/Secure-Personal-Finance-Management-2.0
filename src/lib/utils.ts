@@ -5,11 +5,18 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-const CURRENCY_CONFIG: Record<string, { symbol: string; locale: string }> = {
-  INR: { symbol: '₹', locale: 'en-IN' },
-  USD: { symbol: '$', locale: 'en-US' },
-  EUR: { symbol: '€', locale: 'en-IE' },
-  GBP: { symbol: '£', locale: 'en-GB' },
+const CURRENCY_CONFIG: Record<string, { symbol: string; locale: string; decimals: number }> = {
+  INR: { symbol: '₹', locale: 'en-IN', decimals: 2 },
+  USD: { symbol: '$', locale: 'en-US', decimals: 2 },
+  EUR: { symbol: '€', locale: 'en-IE', decimals: 2 },
+  GBP: { symbol: '£', locale: 'en-GB', decimals: 2 },
+  JPY: { symbol: '¥', locale: 'ja-JP', decimals: 0 },
+  CAD: { symbol: 'C$', locale: 'en-CA', decimals: 2 },
+  AUD: { symbol: 'A$', locale: 'en-AU', decimals: 2 },
+  SGD: { symbol: 'S$', locale: 'en-SG', decimals: 2 },
+  AED: { symbol: 'د.إ', locale: 'en-AE', decimals: 2 },
+  CHF: { symbol: 'CHF ', locale: 'de-CH', decimals: 2 },
+  CNY: { symbol: '¥', locale: 'zh-CN', decimals: 2 },
 };
 
 export function getCurrencySymbol(currency: string = 'INR'): string {
@@ -27,7 +34,8 @@ export function formatCurrency(
   const safeAmount = Number.isFinite(amount) ? amount : 0;
   const abs = Math.abs(safeAmount);
   const hasFractional = Math.abs(abs - Math.round(abs)) > 0.004;
-  const fractionDigits = options?.alwaysShowDecimals || hasFractional ? 2 : 0;
+  const fractionDigits =
+    cfg.decimals === 0 ? 0 : options?.alwaysShowDecimals || hasFractional ? cfg.decimals : 0;
 
   const formattedNum = abs.toLocaleString(cfg.locale, {
     minimumFractionDigits: fractionDigits,

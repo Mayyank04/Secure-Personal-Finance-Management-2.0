@@ -281,11 +281,25 @@ export interface Transaction {
   reversedTransactionId?: string;
   isReversed?: boolean;
   importBatchId?: string;
+  originalCurrency?: string;
+  originalAmount?: number;
+  exchangeRate?: number;
+  convertedCurrency?: string;
   blockchainHash: string;
   blockNumber: number;
   blockchainVerified: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ExchangeRateRecord {
+  baseCurrency: string;
+  targetCurrency: string;
+  rate: number;
+  provider: string;
+  providerUrl?: string;
+  fetchedAt: string;
+  expiresAt: string;
 }
 
 export interface Budget {

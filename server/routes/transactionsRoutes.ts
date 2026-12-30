@@ -18,6 +18,13 @@ import {
 } from '../apiResponse.js';
 import { idempotencyMiddleware } from '../middleware/idempotency.js';
 import { roundMoney } from '../core/money.js';
+import {
+  assertSupportedCurrency,
+  currencyService,
+  CurrencyServiceError,
+  roundForCurrency,
+  roundRate,
+} from '../currencyService.js';
 import type {
   Transaction,
   TransactionCategory,
@@ -424,15 +431,15 @@ transactionsRouter.post(
         receiptId,
         billId,
         source = 'MANUAL',
+        originalCurrency,
+        originalAmount,
+        exchangeRate,
+        convertedCurrency,
+        autoConvertFx = false,
       } = req.body || {};
 
       if (!description || typeof description !== 'string' || description.trim() === '') {
         return sendError(res, 400, 'VALIDATION_ERROR', 'Transaction description is required.');
-      }
-
-      const parsedAmount = parsePositiveAmount(amount, 'Transaction amount');
-      if (parsedAmount.error) {
-        return sendError(res, 400, 'VALIDATION_ERROR', parsedAmount.error);
       }
 
       if (date && !isValidIsoDate(date)) {
@@ -494,6 +501,89 @@ transactionsRouter.post(
         }
       }
 
+      // Optional multi-currency FX provenance resolution
+      let resolvedAmountValue: number;
+      let fxOriginalCurrency: string | undefined;
+      let fxOriginalAmount: number | undefined;
+      let fxExchangeRate: number | undefined;
+      let fxConvertedCurrency: string | undefined;
+
+      const hasFxInput =
+        originalCurrency !== undefined &&
+        originalCurrency !== null &&
+        String(originalCurrency).trim() !== '';
+
+      if (hasFxInput) {
+        try {
+          fxOriginalCurrency = assertSupportedCurrency(String(originalCurrency), 'originalCurrency');
+          const profile = await adapter.getProfileForUser(userId);
+          fxConvertedCurrency = assertSupportedCurrency(
+            String(convertedCurrency || targetAccount?.currency || profile?.preferredCurrency || 'INR'),
+            'convertedCurrency'
+          );
+        } catch (fxErr: unknown) {
+          if (fxErr instanceof CurrencyServiceError) {
+            return sendError(res, fxErr.statusCode, fxErr.code, fxErr.message);
+          }
+          throw fxErr;
+        }
+
+        const parsedOrig = parsePositiveAmount(
+          originalAmount !== undefined ? originalAmount : amount,
+          'Original transaction amount'
+        );
+        if (parsedOrig.error) {
+          return sendError(res, 400, 'VALIDATION_ERROR', parsedOrig.error);
+        }
+        fxOriginalAmount = roundForCurrency(parsedOrig.value, fxOriginalCurrency);
+
+        if (autoConvertFx || amount === undefined || amount === null || amount === '') {
+          try {
+            const conv = await currencyService.convert(
+              fxOriginalAmount,
+              fxOriginalCurrency,
+              fxConvertedCurrency
+            );
+            resolvedAmountValue = conv.convertedAmount;
+            fxExchangeRate = conv.rate;
+          } catch (fxErr: unknown) {
+            if (fxErr instanceof CurrencyServiceError) {
+              return sendError(res, fxErr.statusCode, fxErr.code, fxErr.message);
+            }
+            throw fxErr;
+          }
+        } else {
+          const parsedConv = parsePositiveAmount(amount, 'Transaction amount');
+          if (parsedConv.error) {
+            return sendError(res, 400, 'VALIDATION_ERROR', parsedConv.error);
+          }
+          resolvedAmountValue = roundForCurrency(parsedConv.value, fxConvertedCurrency);
+
+          if (exchangeRate !== undefined && exchangeRate !== null && exchangeRate !== '') {
+            const numericRate = Number(exchangeRate);
+            if (!Number.isFinite(numericRate) || numericRate <= 0) {
+              return sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                'exchangeRate must be a positive finite number.'
+              );
+            }
+            fxExchangeRate = roundRate(numericRate, 6);
+          } else {
+            fxExchangeRate = roundRate(resolvedAmountValue / fxOriginalAmount, 6);
+          }
+        }
+      } else {
+        const parsedAmount = parsePositiveAmount(amount, 'Transaction amount');
+        if (parsedAmount.error) {
+          return sendError(res, 400, 'VALIDATION_ERROR', parsedAmount.error);
+        }
+        resolvedAmountValue = roundMoney(parsedAmount.value);
+      }
+
+      const parsedAmount = { value: resolvedAmountValue };
+
       if (receiptId) {
         const rcpt = await adapter.getReceiptForUser(String(receiptId), userId);
         if (!rcpt) {
@@ -553,6 +643,10 @@ transactionsRouter.post(
         aiConfidence: manualCategory ? 100 : prediction.confidence,
         aiPredictedCategory: prediction.predictedCategory,
         userCorrected: Boolean(manualCategory && manualCategory !== prediction.predictedCategory),
+        originalCurrency: fxOriginalCurrency,
+        originalAmount: fxOriginalAmount,
+        exchangeRate: fxExchangeRate,
+        convertedCurrency: fxConvertedCurrency,
         blockchainHash,
         blockNumber: onChainRecord.blockNumber,
         blockchainVerified: true,

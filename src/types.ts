@@ -93,6 +93,10 @@ export interface Transaction {
   reversedTransactionId?: string;
   isReversed?: boolean;
   importBatchId?: string;
+  originalCurrency?: string;
+  originalAmount?: number;
+  exchangeRate?: number;
+  convertedCurrency?: string;
   blockchainHash: string;
   blockNumber: number;
   blockchainVerified: boolean;

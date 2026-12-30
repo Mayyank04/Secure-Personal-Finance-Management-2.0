@@ -19,6 +19,7 @@ import {
   UserSession,
   KycRecord,
   ImportBatchRecord,
+  ExchangeRateRecord,
   BlockchainBlock,
   BlockchainRecord,
 } from '../types.js';
@@ -418,4 +419,8 @@ export interface IDatabaseAdapter {
     updatedBalance?: number;
     updatedAvailableBalance?: number;
   }>;
+
+  saveExchangeRatesBatch(records: ExchangeRateRecord[]): Promise<void>;
+  getExchangeRates(baseCurrency: string): Promise<ExchangeRateRecord[]>;
+  clearExchangeRates(baseCurrency?: string): Promise<void>;
 }

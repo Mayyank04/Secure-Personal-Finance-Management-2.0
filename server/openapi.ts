@@ -248,24 +248,59 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
     },
     '/api/exchange-rates': {
       get: {
-        summary: 'Retrieve Currency Exchange Rates',
+        summary: 'Retrieve Verified Exchange Rates with Provider Timestamps & Staleness Metadata',
         tags: ['Currency'],
         parameters: [
           { name: 'base', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{3}$', default: 'USD' } },
+          { name: 'forceRefresh', in: 'query', schema: { type: 'boolean', default: false } },
         ],
         responses: {
-          200: { description: 'Exchange rates returned' },
-          400: { description: 'Invalid ISO-4217 currency code' },
+          200: { description: 'Exchange rates returned with provider, fetchedAt, expiresAt, and isStale indicator' },
+          400: { description: 'Unsupported or invalid ISO-4217 currency code' },
+          503: { description: 'Live FX providers unavailable and no verified cached rates stored' },
         },
       },
     },
     '/api/currency/convert': {
       post: {
-        summary: 'Convert Monetary Amount Between Currencies',
+        summary: 'Convert Monetary Amount Between Supported ISO-4217 Currencies',
         tags: ['Currency'],
         responses: {
-          200: { description: 'Converted monetary amount returned' },
-          400: { description: 'Invalid amount or currency codes' },
+          200: { description: 'Converted monetary amount returned with currency-aware rounding and provenance' },
+          400: { description: 'Invalid amount or unsupported currency code' },
+          503: { description: 'FX providers unavailable and no verified cached rates stored' },
+        },
+      },
+    },
+    '/api/calendar/events': {
+      get: {
+        summary: 'Retrieve Authoritative Monthly Financial Calendar, Reminders & Recorded Inflows',
+        tags: ['Calendar'],
+        security: [{ cookieAuth: [] }, { bearerAuth: [] }],
+        parameters: [
+          { name: 'month', in: 'query', schema: { type: 'string', pattern: '^\\d{4}-\\d{2}$' } },
+          { name: 'tz', in: 'query', schema: { type: 'string', default: 'UTC' } },
+        ],
+        responses: {
+          200: { description: 'Authoritative financial schedule for the requested month and IANA timezone' },
+          400: { description: 'Invalid month or IANA timezone parameter' },
+          401: { description: 'Authentication required' },
+        },
+      },
+    },
+    '/api/calendar/export-ics': {
+      get: {
+        summary: 'Export RFC 5545 iCalendar (.ics) with All-Day Financial Events & VALARM Reminders',
+        tags: ['Calendar'],
+        security: [{ cookieAuth: [] }, { bearerAuth: [] }],
+        parameters: [
+          { name: 'month', in: 'query', schema: { type: 'string', pattern: '^\\d{4}-\\d{2}$' } },
+          { name: 'tz', in: 'query', schema: { type: 'string', default: 'UTC' } },
+        ],
+        responses: {
+          200: { description: 'Valid RFC 5545 text/calendar stream with DTSTART/DTEND VALUE=DATE and VALARM' },
+          400: { description: 'Invalid month or IANA timezone parameter' },
+          401: { description: 'Authentication required' },
         },
       },
     },
@@ -1079,15 +1114,6 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
         tags: ['Receipts & Calendar'],
         security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
         responses: { 201: { description: 'Receipt stored' } },
-      },
-    },
-    '/api/calendar/events': {
-      get: {
-        summary: 'Get Monthly Financial Obligations Calendar',
-        tags: ['Receipts & Calendar'],
-        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
-        parameters: [{ name: 'month', in: 'query', schema: { type: 'string', pattern: '^\\d{4}-\\d{2}$' } }],
-        responses: { 200: { description: 'Calendar events returned' }, 400: { description: 'Invalid month format' } },
       },
     },
     '/api/account/delete': {

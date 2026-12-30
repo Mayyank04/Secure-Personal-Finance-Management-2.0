@@ -32,6 +32,7 @@ import {
   LoanRateType,
   LoanStatus,
   ReceiptRecord,
+  ExchangeRateRecord,
   NotificationItem,
   AuditEvent,
   UserSession,
@@ -597,6 +598,18 @@ export class SqliteAdapter implements IDatabaseAdapter {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
       CREATE INDEX IF NOT EXISTS idx_import_batches_user_created ON import_batches(user_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS exchange_rates (
+        base_currency TEXT NOT NULL,
+        target_currency TEXT NOT NULL,
+        rate REAL NOT NULL,
+        provider TEXT NOT NULL,
+        provider_url TEXT,
+        fetched_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (base_currency, target_currency)
+      );
+      CREATE INDEX IF NOT EXISTS idx_exchange_rates_base_expires ON exchange_rates(base_currency, expires_at);
     `);
 
     // Ensure Phase 03 & Phase 05 columns exist when loading an older on-disk SQLite snapshot
@@ -632,6 +645,10 @@ export class SqliteAdapter implements IDatabaseAdapter {
       `ALTER TABLE loans ADD COLUMN maturity_date TEXT;`,
       `ALTER TABLE loans ADD COLUMN notes TEXT;`,
       `ALTER TABLE transactions ADD COLUMN import_batch_id TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN original_currency TEXT;`,
+      `ALTER TABLE transactions ADD COLUMN original_amount REAL;`,
+      `ALTER TABLE transactions ADD COLUMN exchange_rate REAL;`,
+      `ALTER TABLE transactions ADD COLUMN converted_currency TEXT;`,
     ];
     for (const stmt of alterStatements) {
       try {
@@ -840,6 +857,17 @@ export class SqliteAdapter implements IDatabaseAdapter {
       adjustmentDirection: r.adjustment_direction || undefined,
       reversedTransactionId: r.reversed_transaction_id || undefined,
       isReversed: Boolean(r.is_reversed),
+      importBatchId: r.import_batch_id || undefined,
+      originalCurrency: r.original_currency || undefined,
+      originalAmount:
+        r.original_amount !== null && r.original_amount !== undefined
+          ? Number(r.original_amount)
+          : undefined,
+      exchangeRate:
+        r.exchange_rate !== null && r.exchange_rate !== undefined
+          ? Number(r.exchange_rate)
+          : undefined,
+      convertedCurrency: r.converted_currency || undefined,
       blockchainHash: r.blockchain_hash,
       blockNumber: Number(r.block_number),
       blockchainVerified: Boolean(r.blockchain_verified),
@@ -1130,6 +1158,17 @@ export class SqliteAdapter implements IDatabaseAdapter {
       adjustmentDirection: r.adjustment_direction || undefined,
       reversedTransactionId: r.reversed_transaction_id || undefined,
       isReversed: Boolean(r.is_reversed),
+      importBatchId: r.import_batch_id || undefined,
+      originalCurrency: r.original_currency || undefined,
+      originalAmount:
+        r.original_amount !== null && r.original_amount !== undefined
+          ? Number(r.original_amount)
+          : undefined,
+      exchangeRate:
+        r.exchange_rate !== null && r.exchange_rate !== undefined
+          ? Number(r.exchange_rate)
+          : undefined,
+      convertedCurrency: r.converted_currency || undefined,
       blockchainHash: r.blockchain_hash,
       blockNumber: Number(r.block_number),
       blockchainVerified: Boolean(r.blockchain_verified),
@@ -1807,8 +1846,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       await tx.execute(
-        `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, transfer_group_id, transfer_direction, counterparty_account_id, adjustment_direction, reversed_transaction_id, is_reversed, original_currency, original_amount, exchange_rate, converted_currency, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           t.id,
           t.userId,
@@ -1836,6 +1875,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
           t.adjustmentDirection || null,
           t.reversedTransactionId || null,
           t.isReversed ? 1 : 0,
+          t.originalCurrency ? t.originalCurrency.toUpperCase() : null,
+          t.originalAmount !== undefined && t.originalAmount !== null
+            ? roundMoney(t.originalAmount)
+            : null,
+          t.exchangeRate !== undefined && t.exchangeRate !== null ? Number(t.exchangeRate) : null,
+          t.convertedCurrency ? t.convertedCurrency.toUpperCase() : null,
           t.blockchainHash,
           t.blockNumber || 0,
           t.blockchainVerified ? 1 : 0,
@@ -4108,6 +4153,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
           aiConfidence: row.ai_confidence !== null ? Number(row.ai_confidence) : 95,
           aiPredictedCategory: row.ai_predicted_category || row.category,
           userCorrected: Boolean(row.user_corrected),
+          originalCurrency: row.original_currency || undefined,
+          originalAmount:
+            row.original_amount !== null && row.original_amount !== undefined
+              ? Number(row.original_amount)
+              : undefined,
+          exchangeRate:
+            row.exchange_rate !== null && row.exchange_rate !== undefined
+              ? Number(row.exchange_rate)
+              : undefined,
+          convertedCurrency: row.converted_currency || undefined,
           blockchainHash: row.blockchain_hash,
           blockNumber: Number(row.block_number),
           blockchainVerified: Boolean(row.blockchain_verified),
@@ -4366,6 +4421,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
           aiConfidence: row.ai_confidence ? Number(row.ai_confidence) : 95,
           aiPredictedCategory: row.ai_predicted_category || row.category,
           userCorrected: Boolean(row.user_corrected),
+          originalCurrency: row.original_currency || undefined,
+          originalAmount:
+            row.original_amount !== null && row.original_amount !== undefined
+              ? Number(row.original_amount)
+              : undefined,
+          exchangeRate:
+            row.exchange_rate !== null && row.exchange_rate !== undefined
+              ? Number(row.exchange_rate)
+              : undefined,
+          convertedCurrency: row.converted_currency || undefined,
           blockchainHash: row.blockchain_hash,
           blockNumber: Number(row.block_number),
           blockchainVerified: Boolean(row.blockchain_verified),
@@ -4942,5 +5007,55 @@ export class SqliteAdapter implements IDatabaseAdapter {
         updatedAvailableBalance,
       };
     });
+  }
+
+  public async saveExchangeRatesBatch(records: ExchangeRateRecord[]): Promise<void> {
+    if (records.length === 0) return;
+    await this.withTransaction(async (tx) => {
+      for (const r of records) {
+        await tx.execute(
+          `INSERT OR REPLACE INTO exchange_rates (base_currency, target_currency, rate, provider, provider_url, fetched_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?);`,
+          [
+            r.baseCurrency.toUpperCase(),
+            r.targetCurrency.toUpperCase(),
+            Number(r.rate),
+            r.provider,
+            r.providerUrl || null,
+            r.fetchedAt,
+            r.expiresAt,
+          ]
+        );
+      }
+    });
+  }
+
+  public async getExchangeRates(baseCurrency: string): Promise<ExchangeRateRecord[]> {
+    const rows = await this.query(
+      `SELECT base_currency, target_currency, rate, provider, provider_url, fetched_at, expires_at
+       FROM exchange_rates
+       WHERE base_currency = ?
+       ORDER BY target_currency ASC;`,
+      [baseCurrency.toUpperCase()]
+    );
+    return rows.map((r: any) => ({
+      baseCurrency: String(r.base_currency),
+      targetCurrency: String(r.target_currency),
+      rate: Number(r.rate),
+      provider: String(r.provider),
+      providerUrl: r.provider_url ? String(r.provider_url) : undefined,
+      fetchedAt: String(r.fetched_at),
+      expiresAt: String(r.expires_at),
+    }));
+  }
+
+  public async clearExchangeRates(baseCurrency?: string): Promise<void> {
+    if (baseCurrency) {
+      await this.execute(`DELETE FROM exchange_rates WHERE base_currency = ?;`, [
+        baseCurrency.toUpperCase(),
+      ]);
+    } else {
+      await this.execute(`DELETE FROM exchange_rates;`);
+    }
   }
 }

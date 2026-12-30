@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { healthService } from '../services/healthService.js';
-import { currencyService } from '../currencyService.js';
+import { currencyService, CurrencyServiceError } from '../currencyService.js';
 import { createRequestLogger } from '../core/logger.js';
 
 export const healthController = Router();
@@ -25,16 +25,23 @@ healthController.get(['/api/exchange-rates', '/exchange-rates'], async (req, res
     const base = String(req.query.base || 'USD')
       .trim()
       .toUpperCase();
-    if (!/^[A-Z]{3}$/.test(base)) {
-      return res
-        .status(400)
-        .json({ error: 'Invalid base currency code. Must be 3-letter ISO-4217.' });
-    }
-    const ratesData = await currencyService.getRates(base);
+    const forceRefresh = String(req.query.forceRefresh || '').toLowerCase() === 'true';
+
+    const ratesData = await currencyService.getRates(base, { forceRefresh });
+    res.setHeader('Cache-Control', 'no-store');
     return res.json(ratesData);
   } catch (err: unknown) {
+    if (err instanceof CurrencyServiceError) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        code: err.code,
+      });
+    }
     reqLogger.error('Failed to retrieve exchange rates', { err });
-    return res.status(500).json({ error: 'Failed to retrieve exchange rates.' });
+    return res.status(500).json({
+      error: 'Failed to retrieve exchange rates.',
+      code: 'FX_INTERNAL_ERROR',
+    });
   }
 });
 
@@ -42,6 +49,7 @@ healthController.all(['/api/currency/convert', '/currency/convert'], async (req,
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed. Use GET or POST.' });
   }
+  const reqLogger = createRequestLogger(String(res.locals.correlationId || 'fx-conv'), 'health');
   try {
     const amount = req.method === 'POST' ? req.body?.amount : req.query.amount;
     const from = String(req.method === 'POST' ? req.body?.from || 'INR' : req.query.from || 'INR')
@@ -50,21 +58,34 @@ healthController.all(['/api/currency/convert', '/currency/convert'], async (req,
     const to = String(req.method === 'POST' ? req.body?.to || 'USD' : req.query.to || 'USD')
       .trim()
       .toUpperCase();
+    const forceRefresh =
+      req.method === 'POST'
+        ? Boolean(req.body?.forceRefresh)
+        : String(req.query.forceRefresh || '').toLowerCase() === 'true';
 
     if (amount === undefined || amount === null || amount === '') {
-      return res.status(400).json({ error: 'Missing required parameter: "amount".' });
-    }
-    if (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to)) {
-      return res
-        .status(400)
-        .json({ error: 'Currency codes must be valid 3-letter ISO-4217 codes.' });
+      return res.status(400).json({
+        error: 'Missing required parameter: "amount".',
+        code: 'MISSING_AMOUNT',
+      });
     }
 
-    const result = await currencyService.convert(amount as number | string, from, to);
+    const result = await currencyService.convert(amount as number | string, from, to, {
+      forceRefresh,
+    });
+    res.setHeader('Cache-Control', 'no-store');
     return res.json(result);
-  } catch {
-    return res
-      .status(400)
-      .json({ error: 'Currency conversion failed. Verify amount and currency codes.' });
+  } catch (err: unknown) {
+    if (err instanceof CurrencyServiceError) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        code: err.code,
+      });
+    }
+    reqLogger.error('Currency conversion failed', { err });
+    return res.status(500).json({
+      error: 'Currency conversion failed due to an internal error.',
+      code: 'FX_CONVERSION_ERROR',
+    });
   }
 });
