@@ -5,20 +5,46 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function formatCurrency(amount: number, currency: string = 'INR'): string {
-  const symbols: Record<string, string> = {
-    INR: '₹',
-    USD: '$',
-    EUR: '€',
-    GBP: '£',
-  };
+const CURRENCY_CONFIG: Record<string, { symbol: string; locale: string }> = {
+  INR: { symbol: '₹', locale: 'en-IN' },
+  USD: { symbol: '$', locale: 'en-US' },
+  EUR: { symbol: '€', locale: 'en-IE' },
+  GBP: { symbol: '£', locale: 'en-GB' },
+};
 
-  const symbol = symbols[currency] || (currency === 'INR' ? '₹' : '$');
-  const formattedNum = Math.abs(amount).toLocaleString('en-IN', {
-    maximumFractionDigits: 0,
+export function getCurrencySymbol(currency: string = 'INR'): string {
+  const code = (currency || 'INR').toUpperCase();
+  return CURRENCY_CONFIG[code]?.symbol || '$';
+}
+
+export function formatCurrency(
+  amount: number,
+  currency: string = 'INR',
+  options?: { alwaysShowDecimals?: boolean }
+): string {
+  const code = (currency || 'INR').toUpperCase();
+  const cfg = CURRENCY_CONFIG[code] || CURRENCY_CONFIG.INR;
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  const abs = Math.abs(safeAmount);
+  const hasFractional = Math.abs(abs - Math.round(abs)) > 0.004;
+  const fractionDigits = options?.alwaysShowDecimals || hasFractional ? 2 : 0;
+
+  const formattedNum = abs.toLocaleString(cfg.locale, {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
   });
 
-  return `${amount < 0 ? '-' : ''}${symbol}${formattedNum}`;
+  return `${safeAmount < 0 ? '-' : ''}${cfg.symbol}${formattedNum}`;
+}
+
+export function formatCompactCurrency(amount: number, currency: string = 'INR'): string {
+  const sym = getCurrencySymbol(currency);
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const sign = safe < 0 ? '-' : '';
+  const abs = Math.abs(safe);
+  if (abs >= 1_000_000) return `${sign}${sym}${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${sign}${sym}${(abs / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}k`;
+  return `${sign}${sym}${Math.round(abs)}`;
 }
 
 export function formatDate(dateString: string): string {

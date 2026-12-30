@@ -630,21 +630,40 @@ export interface MonthlyReportData {
 
 export interface DashboardData {
   currency: string;
+  preferredCurrency?: string;
+  totalNetWorth?: number;
+  availableBalance?: number;
   totalBalance: number;
   totalAssets?: number;
+  totalAccountLiabilities?: number;
+  totalLoanLiabilities?: number;
   totalLiabilities?: number;
   netLiquidBalance?: number;
   monthlyIncome: number;
   monthlyExpenses: number;
+  periodIncome?: number;
+  periodExpenses?: number;
   netSavings?: number;
   savingsRate?: number;
   totalSavings: number;
+  hasBudget?: boolean;
+  budgetMonth?: string;
   totalBudget: number;
+  budgetSpent?: number;
   budgetRemaining: number;
+  budgetOverspend?: number;
   budgetAdherenceRatio: number;
+  budgetCategories?: {
+    category: string;
+    allocated: number;
+    spent: number;
+    remaining: number;
+    utilizationPct: number;
+  }[];
   financialHealth: {
+    hasData?: boolean;
     score: number;
-    status: 'EXCELLENT' | 'GOOD' | 'FAIR' | 'NEEDS_ATTENTION';
+    status: 'EXCELLENT' | 'GOOD' | 'FAIR' | 'NEEDS_ATTENTION' | 'NO_DATA';
     components: { label: string; score: number; max: number; note: string }[];
     summary: string;
   };
@@ -654,6 +673,7 @@ export interface DashboardData {
     percentage: number;
   }[];
   monthlyComparison: {
+    monthKey?: string;
     month: string;
     income: number;
     expenses: number;
@@ -661,15 +681,56 @@ export interface DashboardData {
   }[];
   spendingTrend: {
     date: string;
+    fullDate?: string;
     amount: number;
+    income?: number;
+    net?: number;
   }[];
   anomaliesCount: number;
   recentTransactions: Transaction[];
+  periodTransactionCount?: number;
+  totalTransactionsCount?: number;
+  isEmptyPeriod?: boolean;
+  hasAnyTransactions?: boolean;
   upcomingRecurring: RecurringPayment[];
   activeSubscriptions?: Subscription[];
   upcomingBills?: Bill[];
+  upcomingBillsTotal?: number;
   savingsGoals: SavingsGoal[];
+  accounts?: FinancialAccount[];
+  accountsByCurrency?: {
+    currency: string;
+    accountCount: number;
+    assets: number;
+    liabilities: number;
+    netBalance: number;
+    availableBalance: number;
+  }[];
+  hasMultipleCurrencies?: boolean;
   debtSummary?: any;
+  insights?: {
+    id: string;
+    title: string;
+    message: string;
+    severity: 'INFO' | 'WARNING' | 'SUCCESS' | 'ALERT';
+    actionLabel: string;
+    targetTab: string;
+  }[];
+  filters?: {
+    period: string;
+    startDate: string;
+    endDate: string;
+    periodLabel: string;
+    focusMonth: string;
+    accountId: string | null;
+  };
+  reconciliation?: {
+    accountsReconciled: boolean;
+    scopedAccountsCount: number;
+    transactionsCountInPeriod: number;
+    netWorthEqualsAssetsMinusLiabilities: boolean;
+    computedAt: string;
+  };
 }
 
 export type KycStatus = 'NOT_STARTED' | 'PENDING' | 'UNDER_REVIEW' | 'VERIFIED' | 'REJECTED';

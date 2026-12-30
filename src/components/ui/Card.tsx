@@ -54,7 +54,7 @@ export const FinancialCard: React.FC<FinancialCardProps> = ({
   );
 };
 
-export interface MetricStatCardProps {
+export interface MetricStatCardProps extends React.HTMLAttributes<HTMLDivElement> {
   label: string;
   amount?: number;
   currency?: string;
@@ -86,9 +86,11 @@ export const MetricStatCard: React.FC<MetricStatCardProps> = ({
   icon,
   accent = 'primary',
   className = '',
+  ...rest
 }) => {
   return (
     <div
+      {...rest}
       className={`cl-card p-5 flex flex-col justify-between gap-3 transition-colors hover:border-[var(--cl-border-strong)] ${className}`}
     >
       <div className="flex items-center justify-between gap-2">

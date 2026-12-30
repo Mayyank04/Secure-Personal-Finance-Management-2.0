@@ -303,8 +303,19 @@ class ApiClient {
     });
   }
 
-  async getDashboard(): Promise<DashboardData> {
-    return this.request<DashboardData>('/api/dashboard');
+  async getDashboard(params?: {
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    accountId?: string;
+  }): Promise<DashboardData> {
+    const search = new URLSearchParams();
+    if (params?.period) search.set('period', params.period);
+    if (params?.startDate) search.set('startDate', params.startDate);
+    if (params?.endDate) search.set('endDate', params.endDate);
+    if (params?.accountId && params.accountId !== 'ALL') search.set('accountId', params.accountId);
+    const qs = search.toString();
+    return this.request<DashboardData>(`/api/dashboard${qs ? `?${qs}` : ''}`);
   }
 
   async getTransactions(params: Record<string, string> = {}) {

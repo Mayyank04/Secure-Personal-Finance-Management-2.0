@@ -24,6 +24,7 @@ import {
 import { authenticate } from '../middleware/authenticate.js';
 import { validateBody } from '../middleware/validate.js';
 import { authRepository } from '../repositories/authRepository.js';
+import { buildAuthoritativeDashboard } from '../services/dashboardService.js';
 import {
   categorizePreviewSchema,
   whatIfSimulateSchema,
@@ -89,17 +90,37 @@ dashboardAiController.post(
   }
 );
 
-dashboardAiController.get('/api/dashboard', authenticate, (req: AuthenticatedRequest, res) => {
-  try {
-    const userId = req.userId!;
-    const summary = db.getDashboardSummary(userId);
-    return res.json(summary);
-  } catch {
-    return res
-      .status(500)
-      .json({ error: 'We could not load your financial dashboard. Please try again.' });
+dashboardAiController.get(
+  '/api/dashboard',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    const reqLogger = createRequestLogger(
+      String(res.locals.correlationId || 'dashboard'),
+      'dashboard'
+    );
+    try {
+      const userId = req.userId!;
+      const result = await buildAuthoritativeDashboard(userId, {
+        period: typeof req.query.period === 'string' ? req.query.period : undefined,
+        startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+        endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+        accountId: typeof req.query.accountId === 'string' ? req.query.accountId : undefined,
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({
+          error: result.error,
+          code: result.code,
+        });
+      }
+      return res.json(result.data);
+    } catch (err: unknown) {
+      reqLogger.error('Failed to compute authoritative financial dashboard', { err });
+      return res
+        .status(500)
+        .json({ error: 'We could not load your financial dashboard. Please try again.' });
+    }
   }
-});
+);
 
 dashboardAiController.get('/api/insights', authenticate, (req: AuthenticatedRequest, res) => {
   const userId = req.userId!;

@@ -15,7 +15,7 @@ const TONE_CLASSES: Record<BadgeTone, string> = {
     'bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)] border-[var(--cl-border)]',
 };
 
-export interface StatusBadgeProps {
+export interface StatusBadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   tone?: BadgeTone;
   children: React.ReactNode;
   className?: string;
@@ -27,9 +27,11 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   children,
   className = '',
   mono = true,
+  ...rest
 }) => {
   return (
     <span
+      {...rest}
       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--cl-radius-sm)] border text-[11px] font-semibold leading-tight ${mono ? 'font-mono' : ''} ${TONE_CLASSES[tone]} ${className}`}
     >
       {children}
