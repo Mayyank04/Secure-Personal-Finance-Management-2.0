@@ -341,12 +341,12 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveTab('insights');
+                      setActiveTab('reports');
                       setShowNotifs(false);
                     }}
-                    className="text-xs font-medium text-[var(--cl-ai)] hover:underline cursor-pointer"
+                    className="text-xs font-medium text-[var(--cl-primary)] hover:underline cursor-pointer"
                   >
-                    Open AI Intelligence Insights →
+                    Manage Reports &amp; Notifications →
                   </button>
                 </div>
               </div>

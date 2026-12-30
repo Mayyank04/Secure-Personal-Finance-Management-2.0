@@ -6,7 +6,6 @@ import { blockchainAdapter } from '../blockchain.js';
 import { createRequestLogger } from '../core/logger.js';
 import { roundMoney } from '../core/money.js';
 import {
-  detectAnomalies,
   detectRecurringTelemetry,
   runAiTestBenchSuite,
   parseReceiptData,
@@ -1293,73 +1292,5 @@ dashboardAiController.post(
     } catch {
       return res.status(500).json({ error: 'Failed to persist anomaly feedback.' });
     }
-  }
-);
-
-dashboardAiController.get(
-  '/api/reports/monthly',
-  authenticate,
-  (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const rawMonth = String(req.query.month || '2026-08').trim();
-    if (!/^\d{4}-\d{2}$/.test(rawMonth)) {
-      return res.status(400).json({ error: 'Invalid month parameter. Expected YYYY-MM format.' });
-    }
-    const month = rawMonth;
-    const user = db.users.get(userId);
-    const txs = db.getUserTransactions(userId).filter((t) => t.date.startsWith(month));
-    const anomalies = detectAnomalies(txs, userId);
-
-    const totalIncome = txs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0);
-    const totalExpense = txs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0);
-    const netSavings = totalIncome - totalExpense;
-
-    const categoryTotals: Record<string, number> = {};
-    for (const t of txs.filter((tx) => tx.type === 'EXPENSE')) {
-      categoryTotals[t.category] = (categoryTotals[t.category] || 0) + t.amount;
-    }
-
-    const canonicalStatement = JSON.stringify({
-      userId,
-      month,
-      totalIncome,
-      totalExpense,
-      netSavings,
-      txCount: txs.length,
-      categories: categoryTotals,
-    });
-    const attestationHash = crypto.createHash('sha256').update(canonicalStatement).digest('hex');
-
-    return res.json({
-      month,
-      user: { id: user?.id, name: user?.name, email: user?.email },
-      summary: {
-        totalIncome,
-        totalExpense,
-        netSavings,
-        savingsRate: totalIncome > 0 ? Math.round((netSavings / totalIncome) * 100) : 0,
-        transactionCount: txs.length,
-        anomalyCount: anomalies.length,
-      },
-      categoryBreakdown: Object.entries(categoryTotals).map(([category, amount]) => ({
-        category,
-        amount,
-        percentage: totalExpense > 0 ? Math.round((amount / totalExpense) * 100) : 0,
-      })),
-      anomaliesSummary: anomalies.map((a) => ({
-        description: a.transactionDescription,
-        amount: a.transactionAmount,
-        date: a.transactionDate,
-        category: a.category,
-        deviation: a.deviationMultiplier,
-      })),
-      cryptographicSeal: {
-        sha256Attestation: attestationHash,
-        ledgerChannel: 'fintech-audit-channel',
-        mspId: 'FintechOrg1MSP',
-        timestamp: new Date().toISOString(),
-        blockHeight: 42,
-      },
-    });
   }
 );

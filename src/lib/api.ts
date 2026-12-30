@@ -370,15 +370,57 @@ class ApiClient {
     }>(`/api/calendar/events${qs ? `?${qs}` : ''}`);
   }
 
-  async getNotifications() {
-    return this.request<{ notifications: any[]; unreadCount: number; totalCount: number }>(
-      '/api/notifications'
-    );
+  async getNotifications(params?: { filter?: 'all' | 'unread' | 'read'; type?: string }) {
+    const query = new URLSearchParams();
+    if (params?.filter && params.filter !== 'all') query.set('filter', params.filter);
+    if (params?.type) query.set('type', params.type);
+    const qs = query.toString();
+    return this.request<{
+      notifications: import('../types').NotificationItem[];
+      unreadCount: number;
+      totalCount: number;
+      preferences?: import('../types').NotificationPreferences;
+      deliveryCapabilities?: import('../types').NotificationDeliveryCapabilities;
+    }>(`/api/notifications${qs ? `?${qs}` : ''}`);
   }
 
-  async markNotificationRead(id: string) {
+  async markNotificationRead(id: string, isRead: boolean = true) {
     return this.request<{ message: string; notification: any }>(`/api/notifications/${id}/read`, {
       method: 'PATCH',
+      body: JSON.stringify({ isRead }),
+    });
+  }
+
+  async getNotificationPreferences() {
+    return this.request<{
+      preferences: import('../types').NotificationPreferences;
+      deliveryCapabilities: import('../types').NotificationDeliveryCapabilities;
+    }>('/api/notifications/preferences');
+  }
+
+  async updateNotificationPreferences(
+    data: Partial<import('../types').NotificationPreferences>
+  ) {
+    return this.request<{
+      message: string;
+      preferences: import('../types').NotificationPreferences;
+      deliveryCapabilities: import('../types').NotificationDeliveryCapabilities;
+      providerNote?: string;
+    }>('/api/notifications/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async syncLedgerNotifications() {
+    return this.request<{
+      createdCount: number;
+      deduplicatedCount: number;
+      suppressedCount: number;
+      notifications: import('../types').NotificationItem[];
+      deliveryCapabilities: import('../types').NotificationDeliveryCapabilities;
+    }>('/api/notifications/sync-alerts', {
+      method: 'POST',
     });
   }
 
@@ -1172,8 +1214,84 @@ class ApiClient {
     }>(`/api/blockchain/verify-block/${blockNumber}`);
   }
 
-  async getMonthlyReport(month?: string) {
-    return this.request<any>(`/api/reports/monthly${month ? `?month=${month}` : ''}`);
+  async getMonthlyReport(month?: string, filters?: { accountId?: string; category?: string }) {
+    const q = new URLSearchParams();
+    if (month) q.set('month', month);
+    if (filters?.accountId) q.set('accountId', filters.accountId);
+    if (filters?.category) q.set('category', filters.category);
+    const qs = q.toString();
+    return this.request<any>(`/api/reports/monthly${qs ? `?${qs}` : ''}`);
+  }
+
+  async getAnnualReport(year?: string, accountId?: string) {
+    const q = new URLSearchParams();
+    if (year) q.set('year', year);
+    if (accountId) q.set('accountId', accountId);
+    const qs = q.toString();
+    return this.request<any>(`/api/reports/annual${qs ? `?${qs}` : ''}`);
+  }
+
+  async getSpendingReport(params: {
+    startDate: string;
+    endDate: string;
+    accountId?: string;
+    category?: string;
+  }) {
+    const q = new URLSearchParams();
+    q.set('startDate', params.startDate);
+    q.set('endDate', params.endDate);
+    if (params.accountId) q.set('accountId', params.accountId);
+    if (params.category) q.set('category', params.category);
+    return this.request<any>(`/api/reports/spending?${q.toString()}`);
+  }
+
+  async getNetWorthReport() {
+    return this.request<any>('/api/reports/net-worth');
+  }
+
+  async getBudgetReport(month?: string) {
+    const qs = month ? `?month=${encodeURIComponent(month)}` : '';
+    return this.request<any>(`/api/reports/budget${qs}`);
+  }
+
+  async requestReportExportTicket(
+    reportType: 'monthly' | 'annual' | 'spending' | 'net-worth' | 'budget'
+  ) {
+    return this.request<{
+      ticket: string;
+      reportType: string;
+      expiresAt: string;
+      expiresInSeconds: number;
+    }>('/api/reports/export-ticket', {
+      method: 'POST',
+      body: JSON.stringify({ reportType }),
+    });
+  }
+
+  async downloadReportCsv(
+    reportType: 'monthly' | 'annual' | 'spending' | 'net-worth' | 'budget',
+    params?: Record<string, string | undefined>
+  ): Promise<{ csv: string; fileName: string }> {
+    const { ticket } = await this.requestReportExportTicket(reportType);
+    const q = new URLSearchParams({ type: reportType, ticket });
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v) q.set(k, v);
+      }
+    }
+    const res = await fetch(`/api/reports/export/csv?${q.toString()}`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `CSV export failed (${res.status})`);
+    }
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    const fileName = match ? match[1] : `cipherledger-${reportType}-report.csv`;
+    const csv = await res.text();
+    return { csv, fileName };
   }
 
   async exportUserData() {

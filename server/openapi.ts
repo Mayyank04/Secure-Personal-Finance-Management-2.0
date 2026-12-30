@@ -1263,6 +1263,84 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
         responses: { 200: { description: 'Isolated tamper sandbox verification result' } },
       },
     },
+    '/api/reports/monthly': {
+      get: {
+        summary: 'Authoritative Monthly Financial Report with Multi-Currency Disclosure & Local SHA-256 Seal',
+        tags: ['Reports & Exports'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Monthly financial statement reconciled from PostgreSQL' } },
+      },
+    },
+    '/api/reports/annual': {
+      get: {
+        summary: 'Authoritative 12-Month Annual Financial Report',
+        tags: ['Reports & Exports'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Annual financial statement' } },
+      },
+    },
+    '/api/reports/spending': {
+      get: {
+        summary: 'Filtered Date-Range Spending Summary Report',
+        tags: ['Reports & Exports'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Spending summary report' } },
+      },
+    },
+    '/api/reports/net-worth': {
+      get: {
+        summary: 'Authoritative Assets, Liabilities & Net Worth Balance Sheet',
+        tags: ['Reports & Exports'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Net worth report reconciled with accounts and loans' } },
+      },
+    },
+    '/api/reports/budget': {
+      get: {
+        summary: 'Monthly Budget Performance & Rollover Variance Report',
+        tags: ['Reports & Exports'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Budget adherence report' } },
+      },
+    },
+    '/api/reports/export-ticket': {
+      post: {
+        summary: 'Issue Short-Lived Signed Download Ticket for Report CSV Export',
+        tags: ['Reports & Exports'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 201: { description: 'Signed 120s download ticket issued' } },
+      },
+    },
+    '/api/reports/export/csv': {
+      get: {
+        summary: 'Secure Formula-Safe CSV Export (Authenticated Session or Signed Ticket, Cache-Control: no-store)',
+        tags: ['Reports & Exports'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'CSV attachment stream' }, 401: { description: 'Unauthorized' }, 403: { description: 'Forbidden' } },
+      },
+    },
+    '/api/notifications/preferences': {
+      get: {
+        summary: 'Get Persisted Notification Preferences & Honest Delivery Capabilities',
+        tags: ['Notifications'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Notification preferences and provider capabilities' } },
+      },
+      patch: {
+        summary: 'Update Persisted Notification Preferences',
+        tags: ['Notifications'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Preferences saved' } },
+      },
+    },
+    '/api/notifications/sync-alerts': {
+      post: {
+        summary: 'Idempotently Synchronize Deduplicated In-App Ledger Alerts (Overdue Bills, Exceeded Budgets, Anomalies)',
+        tags: ['Notifications'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Sync counts (created, deduplicated, suppressed)' } },
+      },
+    },
   },
 };
 

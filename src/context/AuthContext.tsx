@@ -59,6 +59,7 @@ interface AuthContextType {
   resetDemoDataset: () => Promise<void>;
   notifications: NotificationItem[];
   unreadNotifsCount: number;
+  loadNotifications: () => Promise<void>;
   markNotifAsRead: (id: string) => void;
   markAllNotifsAsRead: () => void;
   isMfaActive: boolean;
@@ -491,6 +492,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         resetDemoDataset,
         notifications: notifications || [],
         unreadNotifsCount,
+        loadNotifications,
         markNotifAsRead,
         markAllNotifsAsRead,
         isMfaActive,

@@ -41,6 +41,7 @@ import {
   AiActionProposalStatus,
   TransactionCategory,
   NotificationItem,
+  NotificationPreferences,
   AuditEvent,
   UserSession,
   KycRecord,
@@ -421,8 +422,12 @@ export class PostgresAdapter implements IDatabaseAdapter {
       message: r.message,
       severity: r.severity || 'INFO',
       isRead: Boolean(r.is_read),
+      readAt: r.read_at || undefined,
       relatedRecordId: r.related_record_id || undefined,
       actionUrl: r.action_url || undefined,
+      dedupeKey: r.dedupe_key || undefined,
+      deliveryChannel: (r.delivery_channel as NotificationItem['deliveryChannel']) || 'IN_APP',
+      deliveryStatus: (r.delivery_status as NotificationItem['deliveryStatus']) || 'DELIVERED',
       timestamp: r.timestamp,
     }));
   }
@@ -461,11 +466,15 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
   public async saveNotification(notif: NotificationItem): Promise<void> {
     await this.execute(
-      `INSERT INTO notifications (id, user_id, type, title, message, severity, is_read, related_record_id, action_url, timestamp)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO notifications (
+         id, user_id, type, title, message, severity, is_read, related_record_id, action_url,
+         timestamp, dedupe_key, delivery_channel, delivery_status, read_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (id) DO UPDATE SET
          type = EXCLUDED.type, title = EXCLUDED.title, message = EXCLUDED.message, severity = EXCLUDED.severity,
-         is_read = EXCLUDED.is_read, related_record_id = EXCLUDED.related_record_id, action_url = EXCLUDED.action_url;`,
+         is_read = EXCLUDED.is_read, related_record_id = EXCLUDED.related_record_id,
+         action_url = EXCLUDED.action_url, read_at = EXCLUDED.read_at;`,
       [
         notif.id,
         notif.userId,
@@ -477,22 +486,168 @@ export class PostgresAdapter implements IDatabaseAdapter {
         notif.relatedRecordId || null,
         notif.actionUrl || null,
         notif.timestamp,
+        notif.dedupeKey || null,
+        notif.deliveryChannel || 'IN_APP',
+        notif.deliveryStatus || 'DELIVERED',
+        notif.readAt || null,
       ]
     );
   }
 
-  public async markNotificationRead(id: string, userId: string): Promise<boolean> {
+  public async saveNotificationIdempotent(notif: NotificationItem): Promise<{
+    created: boolean;
+    deduplicated: boolean;
+    notification: NotificationItem;
+  }> {
+    if (!notif.dedupeKey) {
+      await this.saveNotification(notif);
+      return { created: true, deduplicated: false, notification: notif };
+    }
+
+    const inserted = await this.query<Record<string, unknown>>(
+      `INSERT INTO notifications (
+         id, user_id, type, title, message, severity, is_read, related_record_id, action_url,
+         timestamp, dedupe_key, delivery_channel, delivery_status, read_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       ON CONFLICT (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+       RETURNING *;`,
+      [
+        notif.id,
+        notif.userId,
+        notif.type,
+        notif.title,
+        notif.message,
+        notif.severity || 'INFO',
+        notif.isRead ? 1 : 0,
+        notif.relatedRecordId || null,
+        notif.actionUrl || null,
+        notif.timestamp,
+        notif.dedupeKey,
+        notif.deliveryChannel || 'IN_APP',
+        notif.deliveryStatus || 'DELIVERED',
+        notif.readAt || null,
+      ]
+    );
+
+    if (inserted.length > 0) {
+      return { created: true, deduplicated: false, notification: notif };
+    }
+
+    const existingRows = await this.query<Record<string, unknown>>(
+      `SELECT * FROM notifications WHERE user_id = $1 AND dedupe_key = $2 LIMIT 1;`,
+      [notif.userId, notif.dedupeKey]
+    );
+    const r = existingRows[0];
+    if (!r) {
+      return { created: false, deduplicated: true, notification: notif };
+    }
+    return {
+      created: false,
+      deduplicated: true,
+      notification: {
+        id: String(r.id),
+        userId: String(r.user_id),
+        type: String(r.type) as NotificationItem['type'],
+        title: String(r.title),
+        message: String(r.message),
+        severity: String(r.severity || 'INFO'),
+        isRead: Boolean(r.is_read),
+        readAt: r.read_at ? String(r.read_at) : undefined,
+        relatedRecordId: r.related_record_id ? String(r.related_record_id) : undefined,
+        actionUrl: r.action_url ? String(r.action_url) : undefined,
+        dedupeKey: r.dedupe_key ? String(r.dedupe_key) : undefined,
+        deliveryChannel:
+          (r.delivery_channel as NotificationItem['deliveryChannel']) || 'IN_APP',
+        deliveryStatus:
+          (r.delivery_status as NotificationItem['deliveryStatus']) || 'DELIVERED',
+        timestamp: String(r.timestamp),
+      },
+    };
+  }
+
+  public async markNotificationRead(
+    id: string,
+    userId: string,
+    isRead: boolean = true
+  ): Promise<boolean> {
+    const readAt = isRead ? new Date().toISOString() : null;
     const count = await this.execute(
-      `UPDATE notifications SET is_read = 1 WHERE id = $1 AND user_id = $2;`,
-      [id, userId]
+      `UPDATE notifications SET is_read = $1, read_at = $2 WHERE id = $3 AND user_id = $4;`,
+      [isRead ? 1 : 0, readAt, id, userId]
     );
     return count > 0;
   }
 
   public async markAllNotificationsRead(userId: string): Promise<number> {
     return this.execute(
-      `UPDATE notifications SET is_read = 1 WHERE user_id = $1 AND is_read = 0;`,
+      `UPDATE notifications SET is_read = 1, read_at = $1 WHERE user_id = $2 AND is_read = 0;`,
+      [new Date().toISOString(), userId]
+    );
+  }
+
+  public async getNotificationPreferencesForUser(
+    userId: string
+  ): Promise<NotificationPreferences | null> {
+    const rows = await this.query<Record<string, unknown>>(
+      `SELECT * FROM notification_preferences WHERE user_id = $1 LIMIT 1;`,
       [userId]
+    );
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    return {
+      userId: String(r.user_id),
+      inAppEnabled: Boolean(r.in_app_enabled),
+      budgetAlerts: Boolean(r.budget_alerts),
+      billReminders: Boolean(r.bill_reminders),
+      anomalyAlerts: Boolean(r.anomaly_alerts),
+      subscriptionRenewals: Boolean(r.subscription_renewals),
+      securityAlerts: Boolean(r.security_alerts),
+      goalMilestones: Boolean(r.goal_milestones),
+      emailEnabled: Boolean(r.email_enabled),
+      pushEnabled: Boolean(r.push_enabled),
+      quietHoursStart: r.quiet_hours_start ? String(r.quiet_hours_start) : undefined,
+      quietHoursEnd: r.quiet_hours_end ? String(r.quiet_hours_end) : undefined,
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  public async saveNotificationPreferences(prefs: NotificationPreferences): Promise<void> {
+    await this.execute(
+      `INSERT INTO notification_preferences (
+         user_id, in_app_enabled, budget_alerts, bill_reminders, anomaly_alerts,
+         subscription_renewals, security_alerts, goal_milestones, email_enabled,
+         push_enabled, quiet_hours_start, quiet_hours_end, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       ON CONFLICT (user_id) DO UPDATE SET
+         in_app_enabled = EXCLUDED.in_app_enabled,
+         budget_alerts = EXCLUDED.budget_alerts,
+         bill_reminders = EXCLUDED.bill_reminders,
+         anomaly_alerts = EXCLUDED.anomaly_alerts,
+         subscription_renewals = EXCLUDED.subscription_renewals,
+         security_alerts = EXCLUDED.security_alerts,
+         goal_milestones = EXCLUDED.goal_milestones,
+         email_enabled = EXCLUDED.email_enabled,
+         push_enabled = EXCLUDED.push_enabled,
+         quiet_hours_start = EXCLUDED.quiet_hours_start,
+         quiet_hours_end = EXCLUDED.quiet_hours_end,
+         updated_at = EXCLUDED.updated_at;`,
+      [
+        prefs.userId,
+        prefs.inAppEnabled ? 1 : 0,
+        prefs.budgetAlerts ? 1 : 0,
+        prefs.billReminders ? 1 : 0,
+        prefs.anomalyAlerts ? 1 : 0,
+        prefs.subscriptionRenewals ? 1 : 0,
+        prefs.securityAlerts ? 1 : 0,
+        prefs.goalMilestones ? 1 : 0,
+        prefs.emailEnabled ? 1 : 0,
+        prefs.pushEnabled ? 1 : 0,
+        prefs.quietHoursStart || null,
+        prefs.quietHoursEnd || null,
+        prefs.updatedAt,
+      ]
     );
   }
 

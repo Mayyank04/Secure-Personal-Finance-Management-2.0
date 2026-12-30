@@ -41,6 +41,7 @@ import {
   AiActionProposalStatus,
   TransactionCategory,
   NotificationItem,
+  NotificationPreferences,
   AuditEvent,
   UserSession,
   KycRecord,
@@ -646,10 +647,32 @@ export class SqliteAdapter implements IDatabaseAdapter {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_ledger_checkpoints_block ON ledger_checkpoints(block_number DESC);
+
+      CREATE TABLE IF NOT EXISTS notification_preferences (
+        user_id TEXT PRIMARY KEY,
+        in_app_enabled INTEGER NOT NULL DEFAULT 1,
+        budget_alerts INTEGER NOT NULL DEFAULT 1,
+        bill_reminders INTEGER NOT NULL DEFAULT 1,
+        anomaly_alerts INTEGER NOT NULL DEFAULT 1,
+        subscription_renewals INTEGER NOT NULL DEFAULT 1,
+        security_alerts INTEGER NOT NULL DEFAULT 1,
+        goal_milestones INTEGER NOT NULL DEFAULT 1,
+        email_enabled INTEGER NOT NULL DEFAULT 0,
+        push_enabled INTEGER NOT NULL DEFAULT 0,
+        quiet_hours_start TEXT,
+        quiet_hours_end TEXT,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
     `);
 
     // Ensure Phase 03 & Phase 05 columns exist when loading an older on-disk SQLite snapshot
     const alterStatements = [
+      `ALTER TABLE notifications ADD COLUMN dedupe_key TEXT;`,
+      `ALTER TABLE notifications ADD COLUMN delivery_channel TEXT NOT NULL DEFAULT 'IN_APP';`,
+      `ALTER TABLE notifications ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'DELIVERED';`,
+      `ALTER TABLE notifications ADD COLUMN read_at TEXT;`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_user_dedupe ON notifications(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;`,
       `ALTER TABLE blockchain_records ADD COLUMN user_id TEXT;`,
       `ALTER TABLE blockchain_records ADD COLUMN revision_number INTEGER NOT NULL DEFAULT 1;`,
       `ALTER TABLE blockchain_records ADD COLUMN previous_record_hash TEXT;`,
@@ -961,8 +984,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
       message: r.message,
       severity: r.severity || 'INFO',
       isRead: Boolean(r.is_read),
+      readAt: r.read_at || undefined,
       relatedRecordId: r.related_record_id || undefined,
       actionUrl: r.action_url || undefined,
+      dedupeKey: r.dedupe_key || undefined,
+      deliveryChannel: (r.delivery_channel as NotificationItem['deliveryChannel']) || 'IN_APP',
+      deliveryStatus: (r.delivery_status as NotificationItem['deliveryStatus']) || 'DELIVERED',
       timestamp: r.timestamp,
     }));
   }
@@ -995,8 +1022,11 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async saveNotification(notif: NotificationItem): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO notifications (id, user_id, type, title, message, severity, is_read, related_record_id, action_url, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO notifications (
+         id, user_id, type, title, message, severity, is_read, related_record_id, action_url,
+         timestamp, dedupe_key, delivery_channel, delivery_status, read_at
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         notif.id,
         notif.userId,
@@ -1008,20 +1038,68 @@ export class SqliteAdapter implements IDatabaseAdapter {
         notif.relatedRecordId || null,
         notif.actionUrl || null,
         notif.timestamp,
+        notif.dedupeKey || null,
+        notif.deliveryChannel || 'IN_APP',
+        notif.deliveryStatus || 'DELIVERED',
+        notif.readAt || null,
       ]
     );
   }
 
-  public async markNotificationRead(id: string, userId: string): Promise<boolean> {
+  public async saveNotificationIdempotent(notif: NotificationItem): Promise<{
+    created: boolean;
+    deduplicated: boolean;
+    notification: NotificationItem;
+  }> {
+    if (notif.dedupeKey) {
+      const existing = await this.query<Record<string, unknown>>(
+        `SELECT * FROM notifications WHERE user_id = ? AND dedupe_key = ? LIMIT 1;`,
+        [notif.userId, notif.dedupeKey]
+      );
+      if (existing.length > 0) {
+        const r = existing[0];
+        return {
+          created: false,
+          deduplicated: true,
+          notification: {
+            id: String(r.id),
+            userId: String(r.user_id),
+            type: String(r.type) as NotificationItem['type'],
+            title: String(r.title),
+            message: String(r.message),
+            severity: String(r.severity || 'INFO'),
+            isRead: Boolean(r.is_read),
+            readAt: r.read_at ? String(r.read_at) : undefined,
+            relatedRecordId: r.related_record_id ? String(r.related_record_id) : undefined,
+            actionUrl: r.action_url ? String(r.action_url) : undefined,
+            dedupeKey: r.dedupe_key ? String(r.dedupe_key) : undefined,
+            deliveryChannel:
+              (r.delivery_channel as NotificationItem['deliveryChannel']) || 'IN_APP',
+            deliveryStatus:
+              (r.delivery_status as NotificationItem['deliveryStatus']) || 'DELIVERED',
+            timestamp: String(r.timestamp),
+          },
+        };
+      }
+    }
+    await this.saveNotification(notif);
+    return { created: true, deduplicated: false, notification: notif };
+  }
+
+  public async markNotificationRead(
+    id: string,
+    userId: string,
+    isRead: boolean = true
+  ): Promise<boolean> {
     const existing = await this.query(
       `SELECT id FROM notifications WHERE id = ? AND user_id = ? LIMIT 1;`,
       [id, userId]
     );
     if (existing.length === 0) return false;
-    await this.execute(`UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?;`, [
-      id,
-      userId,
-    ]);
+    await this.execute(
+      `UPDATE notifications SET is_read = ?, read_at = ? WHERE id = ? AND user_id = ?;`,
+      [isRead ? 1 : 0, isRead ? new Date().toISOString() : null, id, userId]
+    );
     return true;
   }
 
@@ -1031,10 +1109,63 @@ export class SqliteAdapter implements IDatabaseAdapter {
       [userId]
     );
     const count = Number(rows[0]?.count || 0);
-    await this.execute(`UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0;`, [
-      userId,
-    ]);
+    await this.execute(
+      `UPDATE notifications SET is_read = 1, read_at = ? WHERE user_id = ? AND is_read = 0;`,
+      [new Date().toISOString(), userId]
+    );
     return count;
+  }
+
+  public async getNotificationPreferencesForUser(
+    userId: string
+  ): Promise<NotificationPreferences | null> {
+    const rows = await this.query<Record<string, unknown>>(
+      `SELECT * FROM notification_preferences WHERE user_id = ? LIMIT 1;`,
+      [userId]
+    );
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    return {
+      userId: String(r.user_id),
+      inAppEnabled: Boolean(r.in_app_enabled),
+      budgetAlerts: Boolean(r.budget_alerts),
+      billReminders: Boolean(r.bill_reminders),
+      anomalyAlerts: Boolean(r.anomaly_alerts),
+      subscriptionRenewals: Boolean(r.subscription_renewals),
+      securityAlerts: Boolean(r.security_alerts),
+      goalMilestones: Boolean(r.goal_milestones),
+      emailEnabled: Boolean(r.email_enabled),
+      pushEnabled: Boolean(r.push_enabled),
+      quietHoursStart: r.quiet_hours_start ? String(r.quiet_hours_start) : undefined,
+      quietHoursEnd: r.quiet_hours_end ? String(r.quiet_hours_end) : undefined,
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  public async saveNotificationPreferences(prefs: NotificationPreferences): Promise<void> {
+    await this.execute(
+      `INSERT OR REPLACE INTO notification_preferences (
+         user_id, in_app_enabled, budget_alerts, bill_reminders, anomaly_alerts,
+         subscription_renewals, security_alerts, goal_milestones, email_enabled,
+         push_enabled, quiet_hours_start, quiet_hours_end, updated_at
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      [
+        prefs.userId,
+        prefs.inAppEnabled ? 1 : 0,
+        prefs.budgetAlerts ? 1 : 0,
+        prefs.billReminders ? 1 : 0,
+        prefs.anomalyAlerts ? 1 : 0,
+        prefs.subscriptionRenewals ? 1 : 0,
+        prefs.securityAlerts ? 1 : 0,
+        prefs.goalMilestones ? 1 : 0,
+        prefs.emailEnabled ? 1 : 0,
+        prefs.pushEnabled ? 1 : 0,
+        prefs.quietHoursStart || null,
+        prefs.quietHoursEnd || null,
+        prefs.updatedAt,
+      ]
+    );
   }
 
   public async deleteAccountAtomic(

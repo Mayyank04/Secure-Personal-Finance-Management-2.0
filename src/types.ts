@@ -576,6 +576,10 @@ export interface NotificationItem {
   userId: string;
   type:
     | 'BUDGET_WARNING'
+    | 'BUDGET_EXCEEDED'
+    | 'BILL_REMINDER'
+    | 'ANOMALY_ALERT'
+    | 'SUBSCRIPTION_RENEWAL'
     | 'UNUSUAL_SPENDING'
     | 'GOAL_PROGRESS'
     | 'RECURRING_PAYMENT'
@@ -584,9 +588,50 @@ export interface NotificationItem {
     | 'SYSTEM_NOTIFICATION';
   title: string;
   message: string;
+  severity?: string;
+  relatedRecordId?: string;
   timestamp: string;
   isRead: boolean;
+  readAt?: string;
   actionUrl?: string;
+  dedupeKey?: string;
+  deliveryChannel?: 'IN_APP' | 'EMAIL' | 'PUSH';
+  deliveryStatus?: 'DELIVERED' | 'SUPPRESSED_BY_PREFERENCE' | 'PROVIDER_UNAVAILABLE';
+}
+
+export interface NotificationPreferences {
+  userId: string;
+  inAppEnabled: boolean;
+  budgetAlerts: boolean;
+  billReminders: boolean;
+  anomalyAlerts: boolean;
+  subscriptionRenewals: boolean;
+  securityAlerts: boolean;
+  goalMilestones: boolean;
+  emailEnabled: boolean;
+  pushEnabled: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  updatedAt: string;
+}
+
+export interface NotificationDeliveryCapabilities {
+  inApp: {
+    available: true;
+    provider: string;
+  };
+  email: {
+    available: boolean;
+    provider: string;
+    status: 'configured' | 'dev_capture' | 'blocked_no_provider';
+    note: string;
+  };
+  push: {
+    available: false;
+    provider: string;
+    status: 'not_configured';
+    note: string;
+  };
 }
 
 export interface VerificationResult {

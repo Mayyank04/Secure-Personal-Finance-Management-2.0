@@ -15,6 +15,7 @@ import {
   LoanStatus,
   ReceiptRecord,
   NotificationItem,
+  NotificationPreferences,
   AuditEvent,
   UserSession,
   KycRecord,
@@ -136,8 +137,15 @@ export interface IDatabaseAdapter {
 
   saveReceipt(receipt: ReceiptRecord): Promise<void>;
   saveNotification(notification: NotificationItem): Promise<void>;
-  markNotificationRead(id: string, userId: string): Promise<boolean>;
+  saveNotificationIdempotent(notification: NotificationItem): Promise<{
+    created: boolean;
+    deduplicated: boolean;
+    notification: NotificationItem;
+  }>;
+  markNotificationRead(id: string, userId: string, isRead?: boolean): Promise<boolean>;
   markAllNotificationsRead(userId: string): Promise<number>;
+  getNotificationPreferencesForUser(userId: string): Promise<NotificationPreferences | null>;
+  saveNotificationPreferences(prefs: NotificationPreferences): Promise<void>;
 
   saveKycRecord(kyc: KycRecord): Promise<void>;
   updateKycRecord(kyc: Partial<KycRecord> & { id: string; userId: string }): Promise<void>;

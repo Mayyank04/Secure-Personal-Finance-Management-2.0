@@ -45,6 +45,7 @@ import { subscriptionsRouter } from './server/routes/subscriptionsRoutes.js';
 import { loansRouter } from './server/routes/loansRoutes.js';
 import { calendarRouter } from './server/routes/calendarRoutes.js';
 import { notificationsRouter } from './server/routes/notificationsRoutes.js';
+import { reportsRouter } from './server/routes/reportsRoutes.js';
 import { kycRouter } from './server/routes/kycRoutes.js';
 import { openapiRouter } from './server/openapi.js';
 
@@ -129,6 +130,7 @@ app.use('/api/subscriptions', authenticate, subscriptionsRouter);
 app.use('/api/loans', authenticate, loansRouter);
 app.use('/api/calendar', authenticate, calendarRouter);
 app.use('/api/notifications', authenticate, notificationsRouter);
+app.use('/api/reports', reportsRouter);
 app.use('/api/kyc', authenticate, kycRouter);
 
 // Dashboard, AI intelligence, recurring & reporting controller

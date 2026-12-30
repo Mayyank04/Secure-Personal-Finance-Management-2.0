@@ -558,7 +558,46 @@ export interface NotificationItem {
   relatedRecordId?: string;
   timestamp: string;
   isRead: boolean;
+  readAt?: string;
   actionUrl?: string;
+  dedupeKey?: string;
+  deliveryChannel?: 'IN_APP' | 'EMAIL' | 'PUSH';
+  deliveryStatus?: 'DELIVERED' | 'SUPPRESSED_BY_PREFERENCE' | 'PROVIDER_UNAVAILABLE';
+}
+
+export interface NotificationPreferences {
+  userId: string;
+  inAppEnabled: boolean;
+  budgetAlerts: boolean;
+  billReminders: boolean;
+  anomalyAlerts: boolean;
+  subscriptionRenewals: boolean;
+  securityAlerts: boolean;
+  goalMilestones: boolean;
+  emailEnabled: boolean;
+  pushEnabled: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  updatedAt: string;
+}
+
+export interface NotificationDeliveryCapabilities {
+  inApp: {
+    available: true;
+    provider: string;
+  };
+  email: {
+    available: boolean;
+    provider: string;
+    status: 'configured' | 'dev_capture' | 'blocked_no_provider';
+    note: string;
+  };
+  push: {
+    available: false;
+    provider: string;
+    status: 'not_configured';
+    note: string;
+  };
 }
 
 export interface ReceiptItem {

@@ -157,7 +157,7 @@ function getDownloadSigningKey(): Buffer {
   );
 }
 
-export type DownloadTokenPurpose = 'PRIVATE_FILE' | 'DATA_EXPORT';
+export type DownloadTokenPurpose = 'PRIVATE_FILE' | 'DATA_EXPORT' | 'REPORT_EXPORT';
 
 export interface ExpiringDownloadTokenPayload {
   sub: string; // owner userId
