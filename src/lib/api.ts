@@ -1168,22 +1168,58 @@ class ApiClient {
     });
   }
 
-  async getBills() {
+  async getBills(timeZone?: string) {
+    const qs = timeZone ? `?tz=${encodeURIComponent(timeZone)}` : '';
     return this.request<{
       bills: any[];
+      occurrences?: any[];
+      occurrenceSummary?: {
+        plannedObligationsTotal: number;
+        overdueOrMissedTotal: number;
+        settledTransactionsTotal: number;
+        plannedCount: number;
+        reminderCount: number;
+        overdueCount: number;
+        missedCount: number;
+        settledCount: number;
+        accountingSeparationNote: string;
+      };
       summary: {
         totalBills: number;
         upcomingAmount: number;
+        paidAmount?: number;
         overdueCount: number;
         dueSoonCount: number;
         paidCount: number;
       };
-    }>('/api/bills');
+    }>(`/api/bills${qs}`);
   }
 
-  async createBill(data: any) {
+  async runRecurringScheduler(data: { timeZone?: string; horizonDays?: number } = {}) {
+    return this.request<{
+      message: string;
+      timeZone: string;
+      createdCount: number;
+      totalOccurrences: number;
+      occurrences: any[];
+      summary: any;
+    }>('/api/bills/run-scheduler', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async skipRecurringOccurrence(occId: string) {
+    return this.request<{ message: string; id: string; status: string }>(
+      `/api/bills/occurrences/${occId}/skip`,
+      { method: 'PATCH' }
+    );
+  }
+
+  async createBill(data: any, idempotencyKey?: string) {
     return this.request<{ message: string; bill: any }>('/api/bills', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   }
@@ -1197,10 +1233,23 @@ class ApiClient {
 
   async payBill(
     id: string,
-    data: { recordTransaction?: boolean; accountId?: string; paymentMethod?: string } = {}
+    data: {
+      recordTransaction?: boolean;
+      accountId?: string;
+      paymentMethod?: string;
+      paymentDate?: string;
+    } = {},
+    idempotencyKey?: string
   ) {
-    return this.request<{ message: string; bill: any; transaction?: any }>(`/api/bills/${id}/pay`, {
+    return this.request<{
+      message: string;
+      bill: any;
+      transaction?: any;
+      transactionId?: string;
+      nextScheduledDate?: string | null;
+    }>(`/api/bills/${id}/pay`, {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   }
@@ -1211,9 +1260,19 @@ class ApiClient {
     });
   }
 
-  async getSubscriptions() {
+  async getSubscriptions(timeZone?: string) {
+    const qs = timeZone ? `?tz=${encodeURIComponent(timeZone)}` : '';
     return this.request<{
       subscriptions: any[];
+      occurrences?: any[];
+      occurrenceSummary?: any;
+      upcomingRenewals14d?: Array<{
+        subscriptionId: string;
+        name: string;
+        amount: number;
+        nextBillingDate: string;
+        daysUntil: number;
+      }>;
       summary: {
         totalSubscriptions: number;
         activeCount: number;
@@ -1221,15 +1280,41 @@ class ApiClient {
         cancelledCount: number;
         totalMonthlyBurn: number;
         totalAnnualBurn: number;
+        upcomingRenewalsCount?: number;
         duplicateFlags: string[];
         priceChangeAlertsCount: number;
       };
-    }>('/api/subscriptions');
+    }>(`/api/subscriptions${qs}`);
   }
 
-  async createSubscription(data: any) {
+  async createSubscription(data: any, idempotencyKey?: string) {
     return this.request<{ message: string; subscription: any }>('/api/subscriptions', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(data),
+    });
+  }
+
+  async renewSubscription(
+    id: string,
+    data: {
+      accountId?: string;
+      paymentMethod?: string;
+      recordTransaction?: boolean;
+      renewalDate?: string;
+    } = {},
+    idempotencyKey?: string
+  ) {
+    return this.request<{
+      message: string;
+      subscription: any;
+      transaction?: any;
+      transactionId?: string;
+      nextRenewalDate: string;
+      updatedAccountBalance?: number;
+    }>(`/api/subscriptions/${id}/renew`, {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   }

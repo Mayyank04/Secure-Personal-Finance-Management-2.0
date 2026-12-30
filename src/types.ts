@@ -141,6 +141,9 @@ export interface Bill {
   category: TransactionCategory;
   dueDate: string;
   frequency: BillFrequency;
+  anchorDay?: number;
+  timezone?: string;
+  reminderDaysBefore?: number;
   accountId?: string;
   accountName?: string;
   status: BillStatus;
@@ -162,14 +165,43 @@ export interface Subscription {
   category: TransactionCategory;
   amount: number;
   frequency: SubscriptionFrequency;
+  anchorDay?: number;
+  timezone?: string;
+  reminderDaysBefore?: number;
   nextBillingDate: string;
+  nextRenewalDate?: string;
   monthlyCost: number;
   annualCost: number;
   accountId?: string;
+  accountName?: string;
   status: SubscriptionStatus;
+  linkedTransactionId?: string;
   previousAmount?: number;
   priceChangeDetected?: boolean;
   notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RecurringOccurrenceStatus =
+  'PLANNED' | 'REMINDER_SENT' | 'OVERDUE' | 'MISSED' | 'PAID' | 'SKIPPED' | 'CANCELLED';
+
+export interface RecurringOccurrence {
+  id: string;
+  userId: string;
+  sourceType: 'BILL' | 'SUBSCRIPTION';
+  sourceId: string;
+  occurrenceKey: string;
+  scheduledDate: string;
+  amount: number;
+  status: RecurringOccurrenceStatus;
+  linkedTransactionId?: string;
+  settledAt?: string;
+  sourceName?: string;
+  merchant?: string;
+  category?: TransactionCategory;
+  accountId?: string;
+  accountName?: string;
   createdAt: string;
   updatedAt: string;
 }

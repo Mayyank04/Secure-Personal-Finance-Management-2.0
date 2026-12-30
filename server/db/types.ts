@@ -5,6 +5,9 @@ import {
   Transaction,
   Budget,
   GoalContributionRecord,
+  RecurringOccurrence,
+  RecurringOccurrenceSourceType,
+  RecurringOccurrenceStatus,
   SavingsGoal,
   Bill,
   Subscription,
@@ -75,6 +78,22 @@ export interface IDatabaseAdapter {
   getGoalContributionsForUser(goalId: string, userId: string): Promise<GoalContributionRecord[]>;
   getLoanForUser(loanId: string, userId: string): Promise<Loan | null>;
   getSubscriptionForUser(subscriptionId: string, userId: string): Promise<Subscription | null>;
+  getRecurringOccurrencesForUser(userId: string): Promise<RecurringOccurrence[]>;
+  upsertRecurringOccurrenceIdempotent(
+    occ: RecurringOccurrence
+  ): Promise<{ inserted: boolean; occurrence: RecurringOccurrence }>;
+  updateRecurringOccurrenceStatus(
+    id: string,
+    userId: string,
+    status: RecurringOccurrenceStatus,
+    linkedTransactionId?: string,
+    settledAt?: string
+  ): Promise<boolean>;
+  cancelPlannedOccurrencesForSource(
+    userId: string,
+    sourceType: RecurringOccurrenceSourceType,
+    sourceId: string
+  ): Promise<number>;
   getReceiptForUser(receiptId: string, userId: string): Promise<ReceiptRecord | null>;
   getReceiptsForUser(userId: string): Promise<ReceiptRecord[]>;
   getNotificationsForUser(userId: string): Promise<NotificationItem[]>;
@@ -202,6 +221,21 @@ export interface IDatabaseAdapter {
     auditEvent?: AuditEvent;
     ledgerRecord?: BlockchainRecord;
   }): Promise<{ success: boolean; updatedBalance?: number; updatedAvailableBalance?: number }>;
+
+  renewSubscriptionAtomic(data: {
+    subscription: Subscription;
+    nextRenewalDate: string;
+    occurrence: RecurringOccurrence;
+    transaction?: Transaction;
+    account?: FinancialAccount;
+    auditEvent?: AuditEvent;
+    ledgerRecord?: BlockchainRecord;
+  }): Promise<{
+    success: boolean;
+    nextRenewalDate: string;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }>;
 
   payLoanEmiAtomic(data: {
     loan: Loan;

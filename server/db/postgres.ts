@@ -21,6 +21,9 @@ import {
   Transaction,
   Budget,
   GoalContributionRecord,
+  RecurringOccurrence,
+  RecurringOccurrenceSourceType,
+  RecurringOccurrenceStatus,
   SavingsGoal,
   Bill,
   Subscription,
@@ -684,6 +687,13 @@ export class PostgresAdapter implements IDatabaseAdapter {
       category: r.category,
       dueDate: r.due_date,
       frequency: r.frequency,
+      anchorDay:
+        r.anchor_day !== null && r.anchor_day !== undefined ? Number(r.anchor_day) : undefined,
+      timezone: r.timezone || 'UTC',
+      reminderDaysBefore:
+        r.reminder_days_before !== null && r.reminder_days_before !== undefined
+          ? Number(r.reminder_days_before)
+          : 3,
       autoPaid: Boolean(r.auto_paid),
       status: r.status,
       linkedTransactionId: r.linked_transaction_id || undefined,
@@ -790,6 +800,13 @@ export class PostgresAdapter implements IDatabaseAdapter {
       merchant: r.merchant,
       amount: Number(r.amount),
       frequency: r.frequency,
+      anchorDay:
+        r.anchor_day !== null && r.anchor_day !== undefined ? Number(r.anchor_day) : undefined,
+      timezone: r.timezone || 'UTC',
+      reminderDaysBefore:
+        r.reminder_days_before !== null && r.reminder_days_before !== undefined
+          ? Number(r.reminder_days_before)
+          : 3,
       category: r.category,
       nextBillingDate: r.next_renewal_date,
       nextRenewalDate: r.next_renewal_date,
@@ -803,6 +820,133 @@ export class PostgresAdapter implements IDatabaseAdapter {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
+  }
+
+  public async getRecurringOccurrencesForUser(userId: string): Promise<RecurringOccurrence[]> {
+    const rows = await this.query(
+      `SELECT * FROM recurring_occurrences WHERE user_id = $1 ORDER BY scheduled_date ASC, created_at ASC;`,
+      [userId]
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      sourceType: String(r.source_type) as RecurringOccurrenceSourceType,
+      sourceId: String(r.source_id),
+      occurrenceKey: String(r.occurrence_key),
+      scheduledDate: String(r.scheduled_date),
+      amount: Number(r.amount),
+      status: String(r.status) as RecurringOccurrenceStatus,
+      linkedTransactionId: r.linked_transaction_id ? String(r.linked_transaction_id) : undefined,
+      settledAt: r.settled_at ? String(r.settled_at) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  public async upsertRecurringOccurrenceIdempotent(
+    occ: RecurringOccurrence
+  ): Promise<{ inserted: boolean; occurrence: RecurringOccurrence }> {
+    const insRows = await this.query(
+      `INSERT INTO recurring_occurrences (id, user_id, source_type, source_id, occurrence_key, scheduled_date, amount, status, linked_transaction_id, settled_at, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       ON CONFLICT (user_id, occurrence_key) DO NOTHING
+       RETURNING *;`,
+      [
+        occ.id,
+        occ.userId,
+        occ.sourceType,
+        occ.sourceId,
+        occ.occurrenceKey,
+        occ.scheduledDate,
+        formatMoneyDecimal(roundMoney(occ.amount)),
+        occ.status,
+        occ.linkedTransactionId || null,
+        occ.settledAt || null,
+        occ.createdAt,
+        occ.updatedAt,
+      ]
+    );
+
+    if (insRows.length > 0) {
+      return { inserted: true, occurrence: occ };
+    }
+
+    const existingRows = await this.query(
+      `SELECT * FROM recurring_occurrences WHERE user_id = $1 AND occurrence_key = $2 LIMIT 1;`,
+      [occ.userId, occ.occurrenceKey]
+    );
+    const r = existingRows[0];
+    if (!r) return { inserted: false, occurrence: occ };
+
+    // Refresh overdue/missed/reminder status only if still unpaid & uncancelled
+    const curStatus = String(r.status) as RecurringOccurrenceStatus;
+    if (
+      curStatus !== 'PAID' &&
+      curStatus !== 'SKIPPED' &&
+      curStatus !== 'CANCELLED' &&
+      curStatus !== occ.status
+    ) {
+      await this.execute(
+        `UPDATE recurring_occurrences SET status = $1, amount = $2, updated_at = $3 WHERE id = $4 AND user_id = $5;`,
+        [
+          occ.status,
+          formatMoneyDecimal(roundMoney(occ.amount)),
+          new Date().toISOString(),
+          String(r.id),
+          occ.userId,
+        ]
+      );
+      r.status = occ.status;
+      r.amount = occ.amount;
+    }
+
+    return {
+      inserted: false,
+      occurrence: {
+        id: String(r.id),
+        userId: String(r.user_id),
+        sourceType: String(r.source_type) as RecurringOccurrenceSourceType,
+        sourceId: String(r.source_id),
+        occurrenceKey: String(r.occurrence_key),
+        scheduledDate: String(r.scheduled_date),
+        amount: Number(r.amount),
+        status: String(r.status) as RecurringOccurrenceStatus,
+        linkedTransactionId: r.linked_transaction_id ? String(r.linked_transaction_id) : undefined,
+        settledAt: r.settled_at ? String(r.settled_at) : undefined,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      },
+    };
+  }
+
+  public async updateRecurringOccurrenceStatus(
+    id: string,
+    userId: string,
+    status: RecurringOccurrenceStatus,
+    linkedTransactionId?: string,
+    settledAt?: string
+  ): Promise<boolean> {
+    const count = await this.execute(
+      `UPDATE recurring_occurrences
+       SET status = $1, linked_transaction_id = COALESCE($2, linked_transaction_id), settled_at = COALESCE($3, settled_at), updated_at = $4
+       WHERE id = $5 AND user_id = $6;`,
+      [status, linkedTransactionId || null, settledAt || null, new Date().toISOString(), id, userId]
+    );
+    return count > 0;
+  }
+
+  public async cancelPlannedOccurrencesForSource(
+    userId: string,
+    sourceType: RecurringOccurrenceSourceType,
+    sourceId: string
+  ): Promise<number> {
+    return this.execute(
+      `UPDATE recurring_occurrences
+       SET status = 'CANCELLED', updated_at = $1
+       WHERE user_id = $2 AND source_type = $3 AND source_id = $4
+         AND status IN ('PLANNED', 'REMINDER_SENT', 'OVERDUE', 'MISSED');`,
+      [new Date().toISOString(), userId, sourceType, sourceId]
+    );
   }
 
   public async getReceiptForUser(receiptId: string, userId: string): Promise<ReceiptRecord | null> {
@@ -1007,13 +1151,15 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
   public async saveBill(b: Bill): Promise<void> {
     await this.execute(
-      `INSERT INTO bills (id, user_id, account_id, name, merchant, amount, category, due_date, frequency, auto_paid, status, linked_transaction_id, notes, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+      `INSERT INTO bills (id, user_id, account_id, name, merchant, amount, category, due_date, frequency, anchor_day, timezone, reminder_days_before, auto_paid, status, linked_transaction_id, notes, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
        ON CONFLICT (id) DO UPDATE SET
          account_id = EXCLUDED.account_id, name = EXCLUDED.name, merchant = EXCLUDED.merchant,
          amount = EXCLUDED.amount, category = EXCLUDED.category, due_date = EXCLUDED.due_date,
-         frequency = EXCLUDED.frequency, auto_paid = EXCLUDED.auto_paid, status = EXCLUDED.status,
-         linked_transaction_id = EXCLUDED.linked_transaction_id, notes = EXCLUDED.notes, updated_at = EXCLUDED.updated_at;`,
+         frequency = EXCLUDED.frequency, anchor_day = EXCLUDED.anchor_day, timezone = EXCLUDED.timezone,
+         reminder_days_before = EXCLUDED.reminder_days_before, auto_paid = EXCLUDED.auto_paid,
+         status = EXCLUDED.status, linked_transaction_id = EXCLUDED.linked_transaction_id,
+         notes = EXCLUDED.notes, updated_at = EXCLUDED.updated_at;`,
       [
         b.id,
         b.userId,
@@ -1024,6 +1170,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
         b.category,
         b.dueDate,
         b.frequency || 'MONTHLY',
+        b.anchorDay ?? null,
+        b.timezone || 'UTC',
+        b.reminderDaysBefore ?? 3,
         b.autoPaid ? 1 : 0,
         b.status,
         b.linkedTransactionId || null,
@@ -1043,14 +1192,16 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
   public async saveSubscription(s: Subscription): Promise<void> {
     await this.execute(
-      `INSERT INTO subscriptions (id, user_id, account_id, name, merchant, amount, frequency, category, next_renewal_date, previous_amount, price_change_detected, status, linked_transaction_id, notes, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+      `INSERT INTO subscriptions (id, user_id, account_id, name, merchant, amount, frequency, anchor_day, timezone, reminder_days_before, category, next_renewal_date, previous_amount, price_change_detected, status, linked_transaction_id, notes, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
        ON CONFLICT (id) DO UPDATE SET
          account_id = EXCLUDED.account_id, name = EXCLUDED.name, merchant = EXCLUDED.merchant,
-         amount = EXCLUDED.amount, frequency = EXCLUDED.frequency, category = EXCLUDED.category,
-         next_renewal_date = EXCLUDED.next_renewal_date, previous_amount = EXCLUDED.previous_amount,
-         price_change_detected = EXCLUDED.price_change_detected, status = EXCLUDED.status,
-         linked_transaction_id = EXCLUDED.linked_transaction_id, notes = EXCLUDED.notes, updated_at = EXCLUDED.updated_at;`,
+         amount = EXCLUDED.amount, frequency = EXCLUDED.frequency, anchor_day = EXCLUDED.anchor_day,
+         timezone = EXCLUDED.timezone, reminder_days_before = EXCLUDED.reminder_days_before,
+         category = EXCLUDED.category, next_renewal_date = EXCLUDED.next_renewal_date,
+         previous_amount = EXCLUDED.previous_amount, price_change_detected = EXCLUDED.price_change_detected,
+         status = EXCLUDED.status, linked_transaction_id = EXCLUDED.linked_transaction_id,
+         notes = EXCLUDED.notes, updated_at = EXCLUDED.updated_at;`,
       [
         s.id,
         s.userId,
@@ -1059,6 +1210,9 @@ export class PostgresAdapter implements IDatabaseAdapter {
         s.merchant,
         s.amount,
         s.frequency || 'MONTHLY',
+        s.anchorDay ?? null,
+        s.timezone || 'UTC',
+        s.reminderDaysBefore ?? 3,
         s.category || 'Subscriptions',
         s.nextBillingDate || s.nextRenewalDate || '',
         s.previousAmount || null,
@@ -2073,6 +2227,184 @@ export class PostgresAdapter implements IDatabaseAdapter {
       }
 
       return { success: true, updatedBalance, updatedAvailableBalance };
+    });
+  }
+
+  public async renewSubscriptionAtomic(data: {
+    subscription: Subscription;
+    nextRenewalDate: string;
+    occurrence: RecurringOccurrence;
+    transaction?: Transaction;
+    account?: FinancialAccount;
+    auditEvent?: AuditEvent;
+    ledgerRecord?: BlockchainRecord;
+  }): Promise<{
+    success: boolean;
+    nextRenewalDate: string;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      const subRows = await tx.query(
+        `SELECT status, amount FROM subscriptions WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+        [data.subscription.id, data.subscription.userId]
+      );
+      if (subRows.length === 0) {
+        throw new Error('SUBSCRIPTION_NOT_FOUND');
+      }
+      if (String(subRows[0].status) !== 'ACTIVE') {
+        throw new Error('SUBSCRIPTION_NOT_ACTIVE');
+      }
+
+      // Guard against settling the exact same scheduled occurrence twice
+      const existingOccRows = await tx.query(
+        `SELECT id, status FROM recurring_occurrences WHERE user_id = $1 AND occurrence_key = $2 FOR UPDATE;`,
+        [data.subscription.userId, data.occurrence.occurrenceKey]
+      );
+      if (existingOccRows.length > 0 && String(existingOccRows[0].status) === 'PAID') {
+        throw new Error('OCCURRENCE_ALREADY_PAID');
+      }
+
+      const chargeAmt = roundMoney(Number(subRows[0].amount), 'Subscription renewal amount');
+      const nowIso = new Date().toISOString();
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+
+      if (data.account && data.transaction) {
+        const accRows = await tx.query(
+          `SELECT current_balance, account_type, credit_limit, status FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE;`,
+          [data.account.id, data.subscription.userId]
+        );
+        if (accRows.length === 0) {
+          throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        }
+        if (String(accRows[0].status || 'ACTIVE') === 'CLOSED') {
+          throw new Error('ACCOUNT_ARCHIVED');
+        }
+        updatedBalance = subtractMoney(Number(accRows[0].current_balance), chargeAmt);
+        updatedAvailableBalance = computeAvailableBalance(
+          String(accRows[0].account_type),
+          updatedBalance,
+          accRows[0].credit_limit !== null ? Number(accRows[0].credit_limit) : undefined
+        );
+
+        const t = data.transaction;
+        await tx.execute(
+          `INSERT INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25);`,
+          [
+            t.id,
+            t.userId,
+            data.account.id,
+            null,
+            null,
+            t.source || 'MANUAL',
+            t.date,
+            t.description,
+            t.cleanDescription || t.description,
+            formatMoneyDecimal(chargeAmt),
+            t.type,
+            t.category,
+            t.paymentMethod,
+            t.merchant,
+            t.notes || null,
+            1,
+            t.recurringFrequency || null,
+            100,
+            t.category,
+            0,
+            t.blockchainHash,
+            t.blockNumber || 0,
+            1,
+            t.createdAt,
+            t.updatedAt,
+          ]
+        );
+
+        await tx.execute(
+          `UPDATE accounts SET current_balance = $1, available_balance = $2, version = version + 1, updated_at = $3
+           WHERE id = $4 AND user_id = $5;`,
+          [
+            formatMoneyDecimal(updatedBalance),
+            formatMoneyDecimal(updatedAvailableBalance),
+            nowIso,
+            data.account.id,
+            data.subscription.userId,
+          ]
+        );
+      }
+
+      await tx.execute(
+        `UPDATE subscriptions SET next_renewal_date = $1, linked_transaction_id = COALESCE($2, linked_transaction_id), updated_at = $3
+         WHERE id = $4 AND user_id = $5;`,
+        [
+          data.nextRenewalDate,
+          data.transaction?.id || null,
+          nowIso,
+          data.subscription.id,
+          data.subscription.userId,
+        ]
+      );
+
+      if (existingOccRows.length > 0) {
+        await tx.execute(
+          `UPDATE recurring_occurrences SET status = 'PAID', linked_transaction_id = $1, settled_at = $2, updated_at = $3
+           WHERE id = $4 AND user_id = $5;`,
+          [
+            data.transaction?.id || null,
+            nowIso,
+            nowIso,
+            String(existingOccRows[0].id),
+            data.subscription.userId,
+          ]
+        );
+      } else {
+        await tx.execute(
+          `INSERT INTO recurring_occurrences (id, user_id, source_type, source_id, occurrence_key, scheduled_date, amount, status, linked_transaction_id, settled_at, created_at, updated_at)
+           VALUES ($1, $2, 'SUBSCRIPTION', $3, $4, $5, $6, 'PAID', $7, $8, $9, $10);`,
+          [
+            data.occurrence.id,
+            data.subscription.userId,
+            data.subscription.id,
+            data.occurrence.occurrenceKey,
+            data.occurrence.scheduledDate,
+            formatMoneyDecimal(chargeAmt),
+            data.transaction?.id || null,
+            nowIso,
+            nowIso,
+            nowIso,
+          ]
+        );
+      }
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8);`,
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
+        );
+      }
+
+      if (data.ledgerRecord) {
+        await tx.saveBlockchainRecord(data.ledgerRecord);
+      }
+
+      return {
+        success: true,
+        nextRenewalDate: data.nextRenewalDate,
+        updatedBalance,
+        updatedAvailableBalance,
+      };
     });
   }
 

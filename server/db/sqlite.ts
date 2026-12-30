@@ -21,6 +21,9 @@ import {
   Transaction,
   Budget,
   GoalContributionRecord,
+  RecurringOccurrence,
+  RecurringOccurrenceSourceType,
+  RecurringOccurrenceStatus,
   SavingsGoal,
   Bill,
   Subscription,
@@ -545,6 +548,24 @@ export class SqliteAdapter implements IDatabaseAdapter {
       );
       CREATE INDEX IF NOT EXISTS idx_private_files_user_resource ON private_files(user_id, resource_type, resource_id);
       CREATE INDEX IF NOT EXISTS idx_private_files_expires ON private_files(expires_at);
+
+      CREATE TABLE IF NOT EXISTS recurring_occurrences (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        occurrence_key TEXT NOT NULL,
+        scheduled_date TEXT NOT NULL,
+        amount REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PLANNED',
+        linked_transaction_id TEXT,
+        settled_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(user_id, occurrence_key),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_recurring_occ_user_date ON recurring_occurrences(user_id, scheduled_date);
     `);
 
     // Ensure Phase 03 & Phase 05 columns exist when loading an older on-disk SQLite snapshot
@@ -568,6 +589,12 @@ export class SqliteAdapter implements IDatabaseAdapter {
       `ALTER TABLE transactions ADD COLUMN is_reversed INTEGER NOT NULL DEFAULT 0;`,
       `ALTER TABLE goals ADD COLUMN linked_account_id TEXT;`,
       `ALTER TABLE goal_contributions ADD COLUMN entry_type TEXT NOT NULL DEFAULT 'CONTRIBUTION';`,
+      `ALTER TABLE bills ADD COLUMN anchor_day INTEGER;`,
+      `ALTER TABLE bills ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';`,
+      `ALTER TABLE bills ADD COLUMN reminder_days_before INTEGER NOT NULL DEFAULT 3;`,
+      `ALTER TABLE subscriptions ADD COLUMN anchor_day INTEGER;`,
+      `ALTER TABLE subscriptions ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';`,
+      `ALTER TABLE subscriptions ADD COLUMN reminder_days_before INTEGER NOT NULL DEFAULT 3;`,
     ];
     for (const stmt of alterStatements) {
       try {
@@ -1091,6 +1118,13 @@ export class SqliteAdapter implements IDatabaseAdapter {
       category: r.category,
       dueDate: r.due_date,
       frequency: r.frequency,
+      anchorDay:
+        r.anchor_day !== null && r.anchor_day !== undefined ? Number(r.anchor_day) : undefined,
+      timezone: r.timezone || 'UTC',
+      reminderDaysBefore:
+        r.reminder_days_before !== null && r.reminder_days_before !== undefined
+          ? Number(r.reminder_days_before)
+          : 3,
       autoPaid: Boolean(r.auto_paid),
       status: r.status,
       linkedTransactionId: r.linked_transaction_id || undefined,
@@ -1197,6 +1231,13 @@ export class SqliteAdapter implements IDatabaseAdapter {
       merchant: r.merchant,
       amount: Number(r.amount),
       frequency: r.frequency,
+      anchorDay:
+        r.anchor_day !== null && r.anchor_day !== undefined ? Number(r.anchor_day) : undefined,
+      timezone: r.timezone || 'UTC',
+      reminderDaysBefore:
+        r.reminder_days_before !== null && r.reminder_days_before !== undefined
+          ? Number(r.reminder_days_before)
+          : 3,
       category: r.category,
       nextBillingDate: r.next_renewal_date,
       nextRenewalDate: r.next_renewal_date,
@@ -1210,6 +1251,121 @@ export class SqliteAdapter implements IDatabaseAdapter {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
+  }
+
+  public async getRecurringOccurrencesForUser(userId: string): Promise<RecurringOccurrence[]> {
+    const rows = await this.query(
+      `SELECT * FROM recurring_occurrences WHERE user_id = ? ORDER BY scheduled_date ASC, created_at ASC;`,
+      [userId]
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      sourceType: String(r.source_type) as RecurringOccurrenceSourceType,
+      sourceId: String(r.source_id),
+      occurrenceKey: String(r.occurrence_key),
+      scheduledDate: String(r.scheduled_date),
+      amount: Number(r.amount),
+      status: String(r.status) as RecurringOccurrenceStatus,
+      linkedTransactionId: r.linked_transaction_id ? String(r.linked_transaction_id) : undefined,
+      settledAt: r.settled_at ? String(r.settled_at) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  public async upsertRecurringOccurrenceIdempotent(
+    occ: RecurringOccurrence
+  ): Promise<{ inserted: boolean; occurrence: RecurringOccurrence }> {
+    const existingBefore = await this.query(
+      `SELECT * FROM recurring_occurrences WHERE user_id = ? AND occurrence_key = ? LIMIT 1;`,
+      [occ.userId, occ.occurrenceKey]
+    );
+    if (existingBefore.length === 0) {
+      await this.execute(
+        `INSERT OR IGNORE INTO recurring_occurrences (id, user_id, source_type, source_id, occurrence_key, scheduled_date, amount, status, linked_transaction_id, settled_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        [
+          occ.id,
+          occ.userId,
+          occ.sourceType,
+          occ.sourceId,
+          occ.occurrenceKey,
+          occ.scheduledDate,
+          roundMoney(occ.amount),
+          occ.status,
+          occ.linkedTransactionId || null,
+          occ.settledAt || null,
+          occ.createdAt,
+          occ.updatedAt,
+        ]
+      );
+      return { inserted: true, occurrence: occ };
+    }
+
+    const r = existingBefore[0];
+    const curStatus = String(r.status) as RecurringOccurrenceStatus;
+    if (
+      curStatus !== 'PAID' &&
+      curStatus !== 'SKIPPED' &&
+      curStatus !== 'CANCELLED' &&
+      curStatus !== occ.status
+    ) {
+      await this.execute(
+        `UPDATE recurring_occurrences SET status = ?, amount = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+        [occ.status, roundMoney(occ.amount), new Date().toISOString(), String(r.id), occ.userId]
+      );
+      r.status = occ.status;
+      r.amount = occ.amount;
+    }
+
+    return {
+      inserted: false,
+      occurrence: {
+        id: String(r.id),
+        userId: String(r.user_id),
+        sourceType: String(r.source_type) as RecurringOccurrenceSourceType,
+        sourceId: String(r.source_id),
+        occurrenceKey: String(r.occurrence_key),
+        scheduledDate: String(r.scheduled_date),
+        amount: Number(r.amount),
+        status: String(r.status) as RecurringOccurrenceStatus,
+        linkedTransactionId: r.linked_transaction_id ? String(r.linked_transaction_id) : undefined,
+        settledAt: r.settled_at ? String(r.settled_at) : undefined,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      },
+    };
+  }
+
+  public async updateRecurringOccurrenceStatus(
+    id: string,
+    userId: string,
+    status: RecurringOccurrenceStatus,
+    linkedTransactionId?: string,
+    settledAt?: string
+  ): Promise<boolean> {
+    const count = await this.execute(
+      `UPDATE recurring_occurrences
+       SET status = ?, linked_transaction_id = COALESCE(?, linked_transaction_id), settled_at = COALESCE(?, settled_at), updated_at = ?
+       WHERE id = ? AND user_id = ?;`,
+      [status, linkedTransactionId || null, settledAt || null, new Date().toISOString(), id, userId]
+    );
+    return count > 0;
+  }
+
+  public async cancelPlannedOccurrencesForSource(
+    userId: string,
+    sourceType: RecurringOccurrenceSourceType,
+    sourceId: string
+  ): Promise<number> {
+    return this.execute(
+      `UPDATE recurring_occurrences
+       SET status = 'CANCELLED', updated_at = ?
+       WHERE user_id = ? AND source_type = ? AND source_id = ?
+         AND status IN ('PLANNED', 'REMINDER_SENT', 'OVERDUE', 'MISSED');`,
+      [new Date().toISOString(), userId, sourceType, sourceId]
+    );
   }
 
   public async getReceiptForUser(receiptId: string, userId: string): Promise<ReceiptRecord | null> {
@@ -1399,8 +1555,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async saveBill(b: Bill): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO bills (id, user_id, account_id, name, merchant, amount, category, due_date, frequency, auto_paid, status, linked_transaction_id, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO bills (id, user_id, account_id, name, merchant, amount, category, due_date, frequency, anchor_day, timezone, reminder_days_before, auto_paid, status, linked_transaction_id, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         b.id,
         b.userId,
@@ -1411,6 +1567,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
         b.category,
         b.dueDate,
         b.frequency || 'MONTHLY',
+        b.anchorDay ?? null,
+        b.timezone || 'UTC',
+        b.reminderDaysBefore ?? 3,
         b.autoPaid ? 1 : 0,
         b.status,
         b.linkedTransactionId || null,
@@ -1430,8 +1589,8 @@ export class SqliteAdapter implements IDatabaseAdapter {
 
   public async saveSubscription(s: Subscription): Promise<void> {
     await this.execute(
-      `INSERT OR REPLACE INTO subscriptions (id, user_id, account_id, name, merchant, amount, frequency, category, next_renewal_date, previous_amount, price_change_detected, status, linked_transaction_id, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT OR REPLACE INTO subscriptions (id, user_id, account_id, name, merchant, amount, frequency, anchor_day, timezone, reminder_days_before, category, next_renewal_date, previous_amount, price_change_detected, status, linked_transaction_id, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         s.id,
         s.userId,
@@ -1440,6 +1599,9 @@ export class SqliteAdapter implements IDatabaseAdapter {
         s.merchant,
         s.amount,
         s.frequency || 'MONTHLY',
+        s.anchorDay ?? null,
+        s.timezone || 'UTC',
+        s.reminderDaysBefore ?? 3,
         s.category || 'Subscriptions',
         s.nextBillingDate || s.nextRenewalDate || '',
         s.previousAmount || null,
@@ -2276,6 +2438,167 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       return { success: true, updatedBalance, updatedAvailableBalance };
+    });
+  }
+
+  public async renewSubscriptionAtomic(data: {
+    subscription: Subscription;
+    nextRenewalDate: string;
+    occurrence: RecurringOccurrence;
+    transaction?: Transaction;
+    account?: FinancialAccount;
+    auditEvent?: AuditEvent;
+    ledgerRecord?: BlockchainRecord;
+  }): Promise<{
+    success: boolean;
+    nextRenewalDate: string;
+    updatedBalance?: number;
+    updatedAvailableBalance?: number;
+  }> {
+    return this.withTransaction(async (tx) => {
+      const existingSub = await tx.getSubscriptionForUser(
+        data.subscription.id,
+        data.subscription.userId
+      );
+      if (!existingSub) throw new Error('SUBSCRIPTION_NOT_FOUND');
+      if (existingSub.status !== 'ACTIVE') throw new Error('SUBSCRIPTION_NOT_ACTIVE');
+
+      const existingOccRows = await tx.query(
+        `SELECT id, status FROM recurring_occurrences WHERE user_id = ? AND occurrence_key = ? LIMIT 1;`,
+        [data.subscription.userId, data.occurrence.occurrenceKey]
+      );
+      if (existingOccRows.length > 0 && String(existingOccRows[0].status) === 'PAID') {
+        throw new Error('OCCURRENCE_ALREADY_PAID');
+      }
+
+      const chargeAmt = roundMoney(existingSub.amount);
+      const nowIso = new Date().toISOString();
+      let updatedBalance: number | undefined;
+      let updatedAvailableBalance: number | undefined;
+
+      if (data.account && data.transaction) {
+        const acc = await tx.getAccountForUser(data.account.id, data.subscription.userId);
+        if (!acc) throw new Error('TARGET_ACCOUNT_NOT_FOUND_OR_UNAUTHORIZED');
+        if (acc.status === 'CLOSED') throw new Error('ACCOUNT_ARCHIVED');
+        updatedBalance = subtractMoney(acc.currentBalance, chargeAmt);
+        updatedAvailableBalance =
+          acc.accountType === 'CREDIT_CARD' && acc.creditLimit !== undefined
+            ? Math.max(0, addMoney(acc.creditLimit, updatedBalance))
+            : updatedBalance;
+
+        const t = data.transaction;
+        await tx.execute(
+          `INSERT OR REPLACE INTO transactions (id, user_id, account_id, receipt_id, bill_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            t.id,
+            t.userId,
+            data.account.id,
+            null,
+            null,
+            t.source || 'MANUAL',
+            t.date,
+            t.description,
+            t.cleanDescription || t.description,
+            chargeAmt,
+            t.type,
+            t.category,
+            t.paymentMethod,
+            t.merchant,
+            t.notes || null,
+            1,
+            t.recurringFrequency || null,
+            100,
+            t.category,
+            0,
+            t.blockchainHash,
+            t.blockNumber || 0,
+            1,
+            t.createdAt,
+            t.updatedAt,
+          ]
+        );
+        await tx.execute(
+          `UPDATE accounts SET current_balance = ?, available_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [
+            updatedBalance,
+            updatedAvailableBalance,
+            nowIso,
+            data.account.id,
+            data.subscription.userId,
+          ]
+        );
+      }
+
+      await tx.execute(
+        `UPDATE subscriptions SET next_renewal_date = ?, linked_transaction_id = COALESCE(?, linked_transaction_id), updated_at = ? WHERE id = ? AND user_id = ?;`,
+        [
+          data.nextRenewalDate,
+          data.transaction?.id || null,
+          nowIso,
+          data.subscription.id,
+          data.subscription.userId,
+        ]
+      );
+
+      if (existingOccRows.length > 0) {
+        await tx.execute(
+          `UPDATE recurring_occurrences SET status = 'PAID', linked_transaction_id = ?, settled_at = ?, updated_at = ? WHERE id = ? AND user_id = ?;`,
+          [
+            data.transaction?.id || null,
+            nowIso,
+            nowIso,
+            String(existingOccRows[0].id),
+            data.subscription.userId,
+          ]
+        );
+      } else {
+        await tx.execute(
+          `INSERT INTO recurring_occurrences (id, user_id, source_type, source_id, occurrence_key, scheduled_date, amount, status, linked_transaction_id, settled_at, created_at, updated_at)
+           VALUES (?, ?, 'SUBSCRIPTION', ?, ?, ?, ?, 'PAID', ?, ?, ?, ?);`,
+          [
+            data.occurrence.id,
+            data.subscription.userId,
+            data.subscription.id,
+            data.occurrence.occurrenceKey,
+            data.occurrence.scheduledDate,
+            chargeAmt,
+            data.transaction?.id || null,
+            nowIso,
+            nowIso,
+            nowIso,
+          ]
+        );
+      }
+
+      if (data.auditEvent) {
+        const a = data.auditEvent;
+        await tx.execute(
+          `INSERT OR REPLACE INTO audit_events (id, user_id, event_type, description, ip_address, sha256_hash, metadata_json, timestamp)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+          [
+            a.id,
+            a.userId,
+            a.eventType,
+            a.description,
+            a.ipAddress,
+            a.blockchainTxId || null,
+            null,
+            a.timestamp,
+          ]
+        );
+      }
+
+      if (data.ledgerRecord) {
+        await tx.saveBlockchainRecord(data.ledgerRecord);
+      }
+
+      return {
+        success: true,
+        nextRenewalDate: data.nextRenewalDate,
+        updatedBalance,
+        updatedAvailableBalance,
+      };
     });
   }
 

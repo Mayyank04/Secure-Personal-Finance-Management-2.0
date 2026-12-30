@@ -58,7 +58,7 @@ export interface FinancialAccount {
 }
 
 export type BillStatus = 'UPCOMING' | 'DUE_SOON' | 'PAID' | 'OVERDUE' | 'CANCELLED';
-export type BillFrequency = 'ONE_TIME' | 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
+export type BillFrequency = 'ONE_TIME' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'ANNUAL';
 
 export interface Bill {
   id: string;
@@ -69,7 +69,11 @@ export interface Bill {
   category: TransactionCategory;
   dueDate: string;
   frequency: BillFrequency;
+  anchorDay?: number;
+  timezone?: string;
+  reminderDaysBefore?: number;
   accountId?: string;
+  accountName?: string;
   status: BillStatus;
   notes?: string;
   autoPaid?: boolean;
@@ -89,11 +93,15 @@ export interface Subscription {
   category: TransactionCategory;
   amount: number;
   frequency: SubscriptionFrequency;
+  anchorDay?: number;
+  timezone?: string;
+  reminderDaysBefore?: number;
   nextBillingDate: string;
   nextRenewalDate?: string;
   annualCost: number;
   monthlyCost: number;
   accountId?: string;
+  accountName?: string;
   status: SubscriptionStatus;
   linkedTransactionId?: string;
   previousAmount?: number;
@@ -101,6 +109,31 @@ export interface Subscription {
   notes?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type RecurringOccurrenceSourceType = 'BILL' | 'SUBSCRIPTION';
+export type RecurringOccurrenceStatus =
+  'PLANNED' | 'REMINDER_SENT' | 'OVERDUE' | 'MISSED' | 'PAID' | 'SKIPPED' | 'CANCELLED';
+
+export interface RecurringOccurrence {
+  id: string;
+  userId: string;
+  sourceType: RecurringOccurrenceSourceType;
+  sourceId: string;
+  occurrenceKey: string;
+  scheduledDate: string;
+  amount: number;
+  status: RecurringOccurrenceStatus;
+  linkedTransactionId?: string;
+  settledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  // Optional hydrated display fields
+  sourceName?: string;
+  merchant?: string;
+  category?: TransactionCategory;
+  accountId?: string;
+  accountName?: string;
 }
 
 export type LoanType =
