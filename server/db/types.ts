@@ -26,6 +26,7 @@ import {
   AiActionProposalStatus,
   BlockchainBlock,
   BlockchainRecord,
+  LedgerCheckpoint,
 } from '../types.js';
 
 export interface TransactionQueryFilters {
@@ -396,6 +397,24 @@ export interface IDatabaseAdapter {
   saveBlockchainBlock(block: BlockchainBlock): Promise<void>;
   saveBlockchainRecord(record: BlockchainRecord): Promise<void>;
   loadBlockchainState(): Promise<{ blocks: BlockchainBlock[]; records: BlockchainRecord[] }>;
+  appendLedgerBlockAtomic(input: {
+    genesisBlock: BlockchainBlock;
+    channelId: string;
+    mspId: string;
+    endorsements: string[];
+    record: Omit<
+      BlockchainRecord,
+      'blockNumber' | 'revisionNumber' | 'previousRecordHash' | 'supersedesRecordId' | 'recordIndex'
+    > & {
+      revisionNumber?: number;
+      previousRecordHash?: string;
+      supersedesRecordId?: string;
+      recordIndex?: number;
+    };
+  }): Promise<{ block: BlockchainBlock; record: BlockchainRecord }>;
+  getBlockchainRecordHistory(recordId: string): Promise<BlockchainRecord[]>;
+  saveLedgerCheckpoint(checkpoint: LedgerCheckpoint): Promise<void>;
+  getLedgerCheckpoints(limit?: number): Promise<LedgerCheckpoint[]>;
 
   getImportBatchesForUser(userId: string): Promise<ImportBatchRecord[]>;
   getImportBatchForUser(batchId: string, userId: string): Promise<ImportBatchRecord | null>;

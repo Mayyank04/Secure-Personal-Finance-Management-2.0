@@ -1232,12 +1232,12 @@ export const SecurityPrivacyView: React.FC = () => {
                 details: 'Client-configurable consent gates with offline fallback capabilities.',
               },
               {
-                layer: 'Blockchain Layer',
-                impl: 'Hyperledger Fabric Adapter (SHA-256 Merkle Linkage)',
-                status: 'SIMULATED ADAPTER',
+                layer: 'Cryptographic Audit Layer',
+                impl: 'Local Append-Only SHA-256 Hash Chain (PostgreSQL-Backed)',
+                status: 'LOCAL HASH CHAIN',
                 badgeColor: 'emerald',
                 details:
-                  'Emulates permissioned channel consensus, block chaining, and cryptographic non-repudiation.',
+                  'Deterministic canonical serialization, exact decimal hashing, ordered atomic blocks, append-only correction revisions, and exportable signed checkpoints.',
               },
               {
                 layer: 'Security Layer',

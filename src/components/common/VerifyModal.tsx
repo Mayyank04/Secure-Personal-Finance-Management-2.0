@@ -121,7 +121,7 @@ export const VerifyModal: React.FC<VerifyModalProps> = ({ transaction, onClose }
               <div>
                 <h4 className="text-sm font-semibold text-emerald-950">Computing Cryptographic Verification...</h4>
                 <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                  Retrieving off-chain payload, normalizing canonical keys, calculating SHA-256 fingerprint, and comparing against Hyperledger block state...
+                  Retrieving stored transaction payload, formatting exact canonical fields, recomputing SHA-256 digest, and verifying against the local append-only audit block...
                 </p>
               </div>
             </div>

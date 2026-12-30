@@ -409,7 +409,13 @@ goalsRouter.post(
           merchant: `Goal: ${goal.title}`,
         };
         const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-        onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+        const anchored = await blockchainAdapter.appendRecordAtomic({
+          eventType: 'TRANSACTION_RECORDED',
+          recordId: txId,
+          sha256Hash: blockchainHash,
+          userId,
+        });
+        onChainRecord = anchored.record;
 
         newTx = {
           id: txId,
@@ -580,7 +586,13 @@ goalsRouter.post(
           merchant: `Goal: ${goal.title}`,
         };
         const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-        onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+        const anchored = await blockchainAdapter.appendRecordAtomic({
+          eventType: 'TRANSACTION_RECORDED',
+          recordId: txId,
+          sha256Hash: blockchainHash,
+          userId,
+        });
+        onChainRecord = anchored.record;
 
         newTx = {
           id: txId,

@@ -395,7 +395,13 @@ dashboardAiController.post(
           category: existingTx.category,
           merchant: existingTx.merchant,
         });
-        const ledgerRecord = blockchainAdapter.recordTransactionHash(existingTx.id, blockchainHash);
+        const { record: ledgerRecord } = await blockchainAdapter.appendRecordAtomic({
+          eventType: 'TRANSACTION_CORRECTED',
+          recordId: existingTx.id,
+          sha256Hash: blockchainHash,
+          userId,
+          correctionReason: `Anomaly category correction (${prevCategory} -> ${existingTx.category})`,
+        });
         existingTx.blockchainHash = blockchainHash;
         existingTx.blockNumber = ledgerRecord.blockNumber;
         await adapter.updateTransactionAtomic({ transaction: existingTx, ledgerRecord });
@@ -796,7 +802,12 @@ dashboardAiController.post(
           merchant,
         };
         const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-        const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+        const { record: onChainRecord } = await blockchainAdapter.appendRecordAtomic({
+          eventType: 'TRANSACTION_RECORDED',
+          recordId: txId,
+          sha256Hash: blockchainHash,
+          userId,
+        });
 
         const newTx: Transaction = {
           id: txId,
@@ -887,10 +898,13 @@ dashboardAiController.post(
             category: existingTx.category,
             merchant: existingTx.merchant,
           });
-          const ledgerRecord = blockchainAdapter.recordTransactionHash(
-            existingTx.id,
-            blockchainHash
-          );
+          const { record: ledgerRecord } = await blockchainAdapter.appendRecordAtomic({
+            eventType: 'TRANSACTION_CORRECTED',
+            recordId: existingTx.id,
+            sha256Hash: blockchainHash,
+            userId,
+            correctionReason: `Confirmed AI assistant category update -> ${newCategory}`,
+          });
           existingTx.blockchainHash = blockchainHash;
           existingTx.blockNumber = ledgerRecord.blockNumber;
           await adapter.updateTransactionAtomic({

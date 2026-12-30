@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { IDatabaseAdapter, IdempotencyClaimResult, TransactionQueryFilters } from './types.js';
 import { runPostgresMigrations } from './migrations/index.js';
+import { computeBlockMerkleRoot } from '../canonicalHash.js';
 import {
   addMoney,
   subtractMoney,
@@ -47,6 +48,7 @@ import {
   ImportBatchStatus,
   BlockchainBlock,
   BlockchainRecord,
+  LedgerCheckpoint,
 } from '../types.js';
 
 const { Pool } = pg;
@@ -4502,10 +4504,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
     await this.execute(
       `INSERT INTO blockchain_blocks (block_number, channel_id, previous_hash, merkle_root, timestamp, transaction_count, endorsements_json)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (block_number) DO UPDATE SET
-         previous_hash = EXCLUDED.previous_hash, merkle_root = EXCLUDED.merkle_root,
-         timestamp = EXCLUDED.timestamp, transaction_count = EXCLUDED.transaction_count,
-         endorsements_json = EXCLUDED.endorsements_json;`,
+       ON CONFLICT (block_number) DO NOTHING;`,
       [
         block.blockNumber,
         block.channelId,
@@ -4520,11 +4519,13 @@ export class PostgresAdapter implements IDatabaseAdapter {
 
   public async saveBlockchainRecord(record: BlockchainRecord): Promise<void> {
     await this.execute(
-      `INSERT INTO blockchain_records (id, block_number, channel_id, event_type, record_id, sha256_hash, msp_id, timestamp, verification_status, tx_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       ON CONFLICT (id) DO UPDATE SET
-         block_number = EXCLUDED.block_number, sha256_hash = EXCLUDED.sha256_hash,
-         verification_status = EXCLUDED.verification_status, tx_id = EXCLUDED.tx_id;`,
+      `INSERT INTO blockchain_records (
+         id, block_number, channel_id, event_type, record_id, sha256_hash, msp_id, timestamp,
+         verification_status, tx_id, user_id, revision_number, previous_record_hash,
+         supersedes_record_id, correction_reason, record_index
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+       ON CONFLICT (id) DO NOTHING;`,
       [
         record.id,
         record.blockNumber,
@@ -4536,8 +4537,175 @@ export class PostgresAdapter implements IDatabaseAdapter {
         record.timestamp,
         record.verificationStatus,
         record.txId,
+        record.userId || null,
+        record.revisionNumber ?? 1,
+        record.previousRecordHash || null,
+        record.supersedesRecordId || null,
+        record.correctionReason || null,
+        record.recordIndex ?? 0,
       ]
     );
+  }
+
+  public async appendLedgerBlockAtomic(input: {
+    genesisBlock: BlockchainBlock;
+    channelId: string;
+    mspId: string;
+    endorsements: string[];
+    record: Omit<
+      BlockchainRecord,
+      'blockNumber' | 'revisionNumber' | 'previousRecordHash' | 'supersedesRecordId' | 'recordIndex'
+    > & {
+      revisionNumber?: number;
+      previousRecordHash?: string;
+      supersedesRecordId?: string;
+      recordIndex?: number;
+    };
+  }): Promise<{ block: BlockchainBlock; record: BlockchainRecord }> {
+    return this.withTransaction(async (tx) => {
+      // Transaction-scoped advisory lock serializes concurrent ledger appends cleanly across workers
+      await tx.query(`SELECT pg_advisory_xact_lock(74190231);`);
+
+      let tipRows = await tx.query<{ block_number: number; merkle_root: string }>(
+        `SELECT block_number, merkle_root FROM blockchain_blocks ORDER BY block_number DESC LIMIT 1;`
+      );
+
+      if (tipRows.length === 0) {
+        await tx.saveBlockchainBlock(input.genesisBlock);
+        for (const genRec of input.genesisBlock.records || []) {
+          await tx.saveBlockchainRecord(genRec);
+        }
+        tipRows = [
+          {
+            block_number: input.genesisBlock.blockNumber,
+            merkle_root: input.genesisBlock.merkleRoot,
+          },
+        ];
+      }
+
+      const prevBlockNum = Number(tipRows[0].block_number);
+      const prevMerkleRoot = String(tipRows[0].merkle_root);
+      const nextBlockNumber = prevBlockNum + 1;
+
+      const prevRevRows = await tx.query<{
+        id: string;
+        sha256_hash: string;
+        revision_number: number;
+      }>(
+        `SELECT id, sha256_hash, revision_number FROM blockchain_records
+         WHERE record_id = $1
+         ORDER BY revision_number DESC, block_number DESC
+         LIMIT 1;`,
+        [input.record.recordId]
+      );
+
+      const priorRev = prevRevRows[0];
+      const revisionNumber =
+        input.record.revisionNumber ?? (priorRev ? Number(priorRev.revision_number || 1) + 1 : 1);
+      const previousRecordHash =
+        input.record.previousRecordHash ?? (priorRev ? String(priorRev.sha256_hash) : undefined);
+      const supersedesRecordId =
+        input.record.supersedesRecordId ?? (priorRev ? String(priorRev.id) : undefined);
+
+      const eventType =
+        priorRev && input.record.eventType === 'TRANSACTION_RECORDED'
+          ? 'TRANSACTION_CORRECTED'
+          : input.record.eventType;
+
+      const record: BlockchainRecord = {
+        ...input.record,
+        eventType,
+        blockNumber: nextBlockNumber,
+        revisionNumber,
+        previousRecordHash,
+        supersedesRecordId,
+        recordIndex: input.record.recordIndex ?? 0,
+      };
+
+      const merkleRoot = computeBlockMerkleRoot(prevMerkleRoot, [record]);
+      const block: BlockchainBlock = {
+        blockNumber: nextBlockNumber,
+        channelId: input.channelId,
+        previousHash: prevMerkleRoot,
+        merkleRoot,
+        timestamp: record.timestamp,
+        transactionCount: 1,
+        endorsements: input.endorsements,
+        records: [record],
+      };
+
+      await tx.saveBlockchainBlock(block);
+      await tx.saveBlockchainRecord(record);
+
+      return { block, record };
+    });
+  }
+
+  public async getBlockchainRecordHistory(recordId: string): Promise<BlockchainRecord[]> {
+    const rows = await this.query<Record<string, unknown>>(
+      `SELECT * FROM blockchain_records
+       WHERE record_id = $1
+       ORDER BY revision_number ASC, block_number ASC, record_index ASC;`,
+      [recordId]
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      blockNumber: Number(r.block_number),
+      channelId: String(r.channel_id),
+      eventType: String(r.event_type) as BlockchainRecord['eventType'],
+      recordId: String(r.record_id),
+      sha256Hash: String(r.sha256_hash),
+      mspId: String(r.msp_id),
+      timestamp: String(r.timestamp),
+      verificationStatus: String(r.verification_status) as BlockchainRecord['verificationStatus'],
+      txId: String(r.tx_id),
+      userId: r.user_id ? String(r.user_id) : undefined,
+      revisionNumber: Number(r.revision_number ?? 1),
+      previousRecordHash: r.previous_record_hash ? String(r.previous_record_hash) : undefined,
+      supersedesRecordId: r.supersedes_record_id ? String(r.supersedes_record_id) : undefined,
+      correctionReason: r.correction_reason ? String(r.correction_reason) : undefined,
+      recordIndex: Number(r.record_index ?? 0),
+    }));
+  }
+
+  public async saveLedgerCheckpoint(checkpoint: LedgerCheckpoint): Promise<void> {
+    await this.execute(
+      `INSERT INTO ledger_checkpoints (
+         id, block_number, merkle_root, chain_length, signature_algorithm, signature,
+         anchor_type, external_reference, created_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (id) DO NOTHING;`,
+      [
+        checkpoint.id,
+        checkpoint.blockNumber,
+        checkpoint.merkleRoot,
+        checkpoint.chainLength,
+        checkpoint.signatureAlgorithm,
+        checkpoint.signature,
+        checkpoint.anchorType,
+        checkpoint.externalReference || null,
+        checkpoint.createdAt,
+      ]
+    );
+  }
+
+  public async getLedgerCheckpoints(limit: number = 25): Promise<LedgerCheckpoint[]> {
+    const rows = await this.query<Record<string, unknown>>(
+      `SELECT * FROM ledger_checkpoints ORDER BY block_number DESC, created_at DESC LIMIT $1;`,
+      [Math.max(1, Math.min(100, limit))]
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      blockNumber: Number(r.block_number),
+      merkleRoot: String(r.merkle_root),
+      chainLength: Number(r.chain_length),
+      signatureAlgorithm: String(r.signature_algorithm),
+      signature: String(r.signature),
+      anchorType: String(r.anchor_type) as LedgerCheckpoint['anchorType'],
+      externalReference: r.external_reference ? String(r.external_reference) : undefined,
+      createdAt: String(r.created_at),
+    }));
   }
 
   public async loadBlockchainState(): Promise<{
@@ -4549,7 +4717,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
         `SELECT * FROM blockchain_blocks ORDER BY block_number ASC;`
       );
       const recordRows = await this.query(
-        `SELECT * FROM blockchain_records ORDER BY block_number ASC;`
+        `SELECT * FROM blockchain_records ORDER BY block_number ASC, record_index ASC, revision_number ASC;`
       );
 
       const records: BlockchainRecord[] = recordRows.map((r) => ({
@@ -4563,6 +4731,12 @@ export class PostgresAdapter implements IDatabaseAdapter {
         timestamp: r.timestamp,
         verificationStatus: r.verification_status as any,
         txId: r.tx_id,
+        userId: r.user_id || undefined,
+        revisionNumber: Number(r.revision_number ?? 1),
+        previousRecordHash: r.previous_record_hash || undefined,
+        supersedesRecordId: r.supersedes_record_id || undefined,
+        correctionReason: r.correction_reason || undefined,
+        recordIndex: Number(r.record_index ?? 0),
       }));
 
       const recordMap = new Map<number, BlockchainRecord[]>();

@@ -32,6 +32,7 @@ export const BACKUP_TABLES_IN_ORDER = [
   'kyc_records',
   'blockchain_blocks',
   'blockchain_records',
+  'ledger_checkpoints',
   'revoked_tokens',
   'mfa_challenge_tickets',
   'rate_limits',

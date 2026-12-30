@@ -522,6 +522,8 @@ export interface BlockchainRecord {
   channelId: string;
   eventType:
     | 'TRANSACTION_RECORDED'
+    | 'TRANSACTION_CORRECTED'
+    | 'TRANSACTION_REVERSED'
     | 'USER_IDENTITY_REGISTERED'
     | 'CONSENT_GRANTED'
     | 'CONSENT_REVOKED'
@@ -533,6 +535,40 @@ export interface BlockchainRecord {
   timestamp: string;
   verificationStatus: 'VERIFIED' | 'REVOKED' | 'PENDING';
   txId: string;
+  userId?: string;
+  revisionNumber?: number;
+  previousRecordHash?: string;
+  supersedesRecordId?: string;
+  correctionReason?: string;
+  recordIndex?: number;
+}
+
+export interface LedgerCheckpoint {
+  id: string;
+  blockNumber: number;
+  merkleRoot: string;
+  chainLength: number;
+  signatureAlgorithm: string;
+  signature: string;
+  anchorType: 'LOCAL_HMAC_CHECKPOINT' | 'EXTERNAL_ANCHOR';
+  externalReference?: string;
+  createdAt: string;
+  signatureValid?: boolean;
+}
+
+export interface TamperSandboxResult {
+  isolatedSandbox: true;
+  realUserDataModified: false;
+  scenario: 'MODIFIED_AMOUNT' | 'MISSING_BLOCK' | 'REORDERED_RECORDS' | 'INVALID_HASH';
+  title: string;
+  summary: string;
+  baselineValid: boolean;
+  tamperedValid: boolean;
+  detectedViolations: string[];
+  failedBlocks: number[];
+  sampleBefore: Record<string, unknown>;
+  sampleAfter: Record<string, unknown>;
+  executedAt: string;
 }
 
 export interface NotificationItem {
@@ -564,15 +600,36 @@ export interface VerificationResult {
   timestamp: string;
   status: 'VERIFIED' | 'MISMATCH_DETECTED' | 'NOT_FOUND_ON_CHAIN';
   diagnosticMessage: string;
+  canonicalPayload?: string;
+  revisionCount?: number;
+  latestRevisionNumber?: number;
+  revisionHistory?: Array<{
+    id: string;
+    blockNumber: number;
+    eventType: BlockchainRecord['eventType'];
+    revisionNumber: number;
+    sha256Hash: string;
+    previousRecordHash?: string;
+    supersedesRecordId?: string;
+    correctionReason?: string;
+    timestamp: string;
+  }>;
+  tamperDetails?: {
+    isTampered: boolean;
+    differencesFound?: string[];
+  };
 }
 
 export interface BlockchainStatus {
   blockHeight: number;
   channelId: string;
+  ledgerType?: string;
   consensus: string;
   activeNodes: number;
+  isDistributedNetwork?: boolean;
   totalRecordsAnchored: number;
   lastBlockHash: string;
+  trustAssumptions?: string[];
 }
 
 export interface SecurityLog {

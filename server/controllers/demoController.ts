@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Router, type Request } from 'express';
 import { getEnvConfig } from '../config/env.js';
 import { db } from '../db.js';
-import { blockchainAdapter } from '../blockchain.js';
+import { blockchainAdapter, runIsolatedTamperSandbox } from '../blockchain.js';
 import { persistentSqlite } from '../database.js';
 import { authenticate } from '../middleware/authenticate.js';
 import type { Transaction } from '../types.js';
@@ -38,6 +38,19 @@ demoController.use(authenticate);
 
 demoController.post('/simulate-tamper', (req: AuthenticatedRequest, res) => {
   const targetUserId = req.userId!;
+
+  // Strict isolation: NEVER mutate real user accounts' financial transactions!
+  if (targetUserId !== 'usr-demo-fintech-01') {
+    const sandbox = runIsolatedTamperSandbox('MODIFIED_AMOUNT');
+    return res.json({
+      message:
+        'Tamper simulation executed in an isolated synthetic sandbox. Zero real financial records were modified.',
+      isolatedSandbox: true,
+      realUserDataModified: false,
+      tamperedTransactionId: 'tx-sandbox-001',
+      sandboxResult: sandbox,
+    });
+  }
 
   let txs = db.getUserTransactions(targetUserId);
   if (txs.length === 0) {
@@ -92,29 +105,17 @@ demoController.post('/simulate-tamper', (req: AuthenticatedRequest, res) => {
 demoController.post('/reset-tamper', (req: AuthenticatedRequest, res) => {
   const targetUserId = req.userId!;
 
-  if (targetUserId === 'usr-demo-fintech-01') {
-    db.seedDemoAccount();
-  } else {
-    const userTxs = db.getUserTransactions(targetUserId);
-    for (const tx of userTxs) {
-      const canonicalData = {
-        id: tx.id,
-        userId: tx.userId,
-        date: tx.date,
-        amount: tx.amount,
-        type: tx.type,
-        category: tx.category,
-        merchant: tx.merchant,
-      };
-      const canonicalHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-      const blockRecord = blockchainAdapter.recordTransactionHash(tx.id, canonicalHash);
-      tx.blockchainHash = blockRecord.sha256Hash;
-      tx.blockNumber = blockRecord.blockNumber;
-      tx.blockchainVerified = true;
-    }
+  if (targetUserId !== 'usr-demo-fintech-01') {
+    return res.json({
+      message:
+        'Isolated tamper sandbox requires no database reset; real user financial records are never altered by tamper demonstrations.',
+      isolatedSandbox: true,
+    });
   }
+
+  db.seedDemoAccount();
   persistentSqlite.syncFromMemoryDb(db);
-  return res.json({ message: 'Database reset to verified cryptographic state.' });
+  return res.json({ message: 'Isolated demo sandbox reset to verified cryptographic state.' });
 });
 
 demoController.post('/reset', (req: AuthenticatedRequest, res) => {

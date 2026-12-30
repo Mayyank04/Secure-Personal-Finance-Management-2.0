@@ -130,3 +130,15 @@ export const consentWithdrawSchema = z
       .optional(),
   })
   .strict();
+
+export const tamperSandboxSchema = z
+  .object({
+    scenario: z.enum(['MODIFIED_AMOUNT', 'MISSING_BLOCK', 'REORDERED_RECORDS', 'INVALID_HASH']),
+  })
+  .strict();
+
+export const ledgerCheckpointSchema = z
+  .object({
+    externalReference: z.string().trim().max(240).optional(),
+  })
+  .strict();

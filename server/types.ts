@@ -491,6 +491,8 @@ export interface BlockchainRecord {
   channelId: string;
   eventType:
     | 'TRANSACTION_RECORDED'
+    | 'TRANSACTION_CORRECTED'
+    | 'TRANSACTION_REVERSED'
     | 'USER_IDENTITY_REGISTERED'
     | 'CONSENT_GRANTED'
     | 'CONSENT_REVOKED'
@@ -502,6 +504,24 @@ export interface BlockchainRecord {
   timestamp: string;
   verificationStatus: 'VERIFIED' | 'REVOKED' | 'PENDING';
   txId: string;
+  userId?: string;
+  revisionNumber?: number;
+  previousRecordHash?: string;
+  supersedesRecordId?: string;
+  correctionReason?: string;
+  recordIndex?: number;
+}
+
+export interface LedgerCheckpoint {
+  id: string;
+  blockNumber: number;
+  merkleRoot: string;
+  chainLength: number;
+  signatureAlgorithm: string;
+  signature: string;
+  anchorType: 'LOCAL_HMAC_CHECKPOINT' | 'EXTERNAL_ANCHOR';
+  externalReference?: string;
+  createdAt: string;
 }
 
 export interface AuditEvent {

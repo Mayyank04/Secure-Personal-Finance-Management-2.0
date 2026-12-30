@@ -1231,6 +1231,38 @@ exact NUMERIC(18,2) monetary storage, idempotent financial writes, and tenant-sc
         responses: { 200: { description: 'Honest measured evaluation metrics (returns null where unlabelled)' } },
       },
     },
+    '/api/blockchain/record-history/{recordId}': {
+      get: {
+        summary: 'Retrieve Append-Only Revision Lineage for an Authenticated User Ledger Record',
+        tags: ['Audit Ledger'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Ordered append-only revision history' }, 404: { description: 'Record not found' } },
+      },
+    },
+    '/api/blockchain/checkpoint': {
+      post: {
+        summary: 'Generate Signed HMAC-SHA256 Checkpoint of Current Local Hash Chain Tip',
+        tags: ['Audit Ledger'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 201: { description: 'Signed checkpoint created and persisted' } },
+      },
+    },
+    '/api/blockchain/checkpoints': {
+      get: {
+        summary: 'List Persisted Signed Ledger Checkpoints with Live Signature Verification',
+        tags: ['Audit Ledger'],
+        security: [{ CookieAuth: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Signed checkpoints list' } },
+      },
+    },
+    '/api/blockchain/tamper-sandbox': {
+      post: {
+        summary: 'Execute Isolated In-Memory Cryptographic Tamper Verification Scenario (Zero Real Data Mutation)',
+        tags: ['Audit Ledger'],
+        security: [{ CookieAuth: [], CsrfTokenHeader: [] }, { BearerAuth: [] }],
+        responses: { 200: { description: 'Isolated tamper sandbox verification result' } },
+      },
+    },
   },
 };
 

@@ -659,7 +659,12 @@ accountsRouter.post(
             merchant: acc.institution,
           };
           const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-          const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+          const { record: onChainRecord } = await blockchainAdapter.appendRecordAtomic({
+            eventType: 'TRANSACTION_RECORDED',
+            recordId: txId,
+            sha256Hash: blockchainHash,
+            userId,
+          });
 
           const adjTx: Transaction = {
             id: txId,

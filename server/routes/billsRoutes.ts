@@ -661,7 +661,12 @@ billsRouter.post(
         };
 
         const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-        const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+        const { record: onChainRecord } = await blockchainAdapter.appendRecordAtomic({
+          eventType: 'TRANSACTION_RECORDED',
+          recordId: txId,
+          sha256Hash: blockchainHash,
+          userId,
+        });
 
         createdTx = {
           id: txId,

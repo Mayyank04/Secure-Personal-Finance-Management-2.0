@@ -1,7 +1,13 @@
 import crypto from 'crypto';
 import { Router, type Request } from 'express';
 import { db } from '../db.js';
-import { blockchainAdapter } from '../blockchain.js';
+import {
+  blockchainAdapter,
+  LEDGER_TRUST_ASSUMPTIONS,
+  runIsolatedTamperSandbox,
+  verifySignedCheckpointSignature,
+  type TamperSandboxScenario,
+} from '../blockchain.js';
 import { persistentSqlite, getDatabaseAdapter } from '../database.js';
 import { createRequestLogger } from '../core/logger.js';
 import {
@@ -22,6 +28,8 @@ import {
   blockchainVerifySchema,
   retentionPolicySchema,
   consentWithdrawSchema,
+  tamperSandboxSchema,
+  ledgerCheckpointSchema,
 } from '../validation/apiSchemas.js';
 import {
   createExpiringDownloadToken,
@@ -42,10 +50,26 @@ interface AuthenticatedRequest extends Request {
 
 /**
  * Returns the set of blockchain recordIds that belong exclusively to `userId`
- * (plus the non-PII genesis root) so audit/block endpoints never leak other tenants' records.
+ * (plus the non-PII genesis root) queried authoritatively from the database adapter.
  */
-function buildTenantRecordIdSet(userId: string): Set<string> {
+async function buildTenantRecordIdSet(userId: string): Promise<Set<string>> {
   const allowed = new Set<string>(['system-genesis-root', userId]);
+  const adapter = getDatabaseAdapter();
+  if (adapter && adapter.isInitialized()) {
+    try {
+      const txPage = await adapter.queryTransactionsPaginated(userId, {
+        page: 1,
+        limit: 500,
+        sortBy: 'date',
+        sortOrder: 'desc',
+      });
+      for (const tx of txPage.transactions) allowed.add(tx.id);
+      const kyc = await adapter.getKycRecordForUser(userId);
+      if (kyc) allowed.add(kyc.id);
+    } catch {
+      // Fallback to in-memory cache below
+    }
+  }
   for (const tx of db.getUserTransactions(userId)) {
     allowed.add(tx.id);
   }
@@ -61,6 +85,8 @@ function isRecordOwnedByTenant(
   userId: string,
   ownedIds: Set<string>
 ): boolean {
+  if (record.recordId === 'system-genesis-root') return true;
+  if (record.userId) return record.userId === userId;
   if (ownedIds.has(record.recordId)) return true;
   if (record.recordId.startsWith(`consent-${userId}-`)) return true;
   return false;
@@ -184,76 +210,249 @@ blockchainSecurityController.patch(
 blockchainSecurityController.get(
   '/api/blockchain/audit',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const ownedIds = buildTenantRecordIdSet(userId);
-    const telemetry = blockchainAdapter.getLedgerStatus();
-    const records = blockchainAdapter
-      .getAuditHistory(200)
-      .filter((r) => isRecordOwnedByTenant(r, userId, ownedIds))
-      .slice(0, 50);
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      await blockchainAdapter.flushPendingWrites();
+      const adapter = getDatabaseAdapter();
+      const [ownedIds, dbState, checkpoints] = await Promise.all([
+        buildTenantRecordIdSet(userId),
+        adapter && adapter.isInitialized()
+          ? adapter.loadBlockchainState()
+          : Promise.resolve({
+              blocks: blockchainAdapter.getBlocks(500).reverse(),
+              records: blockchainAdapter.getAuditHistory(500),
+            }),
+        adapter && adapter.isInitialized() ? adapter.getLedgerCheckpoints(15) : Promise.resolve([]),
+      ]);
 
-    // Strip cross-tenant record entries from returned block summaries
-    const blocks = blockchainAdapter.getBlocks(20).map((b) => ({
-      ...b,
-      records: b.records.filter((r) => isRecordOwnedByTenant(r, userId, ownedIds)),
-    }));
+      const sourceBlocks =
+        dbState.blocks.length > 0 ? dbState.blocks : blockchainAdapter.getBlocks(200).reverse();
+      const sourceRecords =
+        dbState.records.length > 0 ? dbState.records : blockchainAdapter.getAuditHistory(200);
 
-    return res.json({
-      telemetry,
-      records,
-      blocks,
-    });
+      const telemetry = {
+        ...blockchainAdapter.getLedgerStatus(),
+        blockHeight: sourceBlocks.length,
+        totalAnchoredRecords: sourceRecords.length,
+        lastBlockHash: sourceBlocks[sourceBlocks.length - 1]?.merkleRoot || 'N/A',
+        lastBlockTimestamp: sourceBlocks[sourceBlocks.length - 1]?.timestamp || 'N/A',
+      };
+
+      const records = [...sourceRecords]
+        .filter((r) => isRecordOwnedByTenant(r, userId, ownedIds))
+        .sort((a, b) => b.blockNumber - a.blockNumber)
+        .slice(0, 100);
+
+      const blocks = [...sourceBlocks]
+        .reverse()
+        .slice(0, 30)
+        .map((b) => ({
+          ...b,
+          records: (b.records || []).filter((r) => isRecordOwnedByTenant(r, userId, ownedIds)),
+        }));
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        telemetry,
+        records,
+        blocks,
+        checkpoints: checkpoints.map((c) => ({
+          ...c,
+          signatureValid: verifySignedCheckpointSignature(c),
+        })),
+      });
+    } catch {
+      return res.status(500).json({ error: 'Unable to load cryptographic audit ledger.' });
+    }
   }
 );
 
 blockchainSecurityController.get(
   '/api/blockchain/blocks',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
-    const userId = req.userId!;
-    const ownedIds = buildTenantRecordIdSet(userId);
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
-    const allBlocks = blockchainAdapter.getBlocks(100).map((b) => ({
-      ...b,
-      records: b.records.filter((r) => isRecordOwnedByTenant(r, userId, ownedIds)),
-    }));
-    const start = (page - 1) * limit;
-    const paginated = allBlocks.slice(start, start + limit);
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      await blockchainAdapter.flushPendingWrites();
+      const adapter = getDatabaseAdapter();
+      const [ownedIds, dbState] = await Promise.all([
+        buildTenantRecordIdSet(userId),
+        adapter && adapter.isInitialized()
+          ? adapter.loadBlockchainState()
+          : Promise.resolve({ blocks: [], records: [] }),
+      ]);
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
 
+      const rawBlocks =
+        dbState.blocks.length > 0
+          ? [...dbState.blocks].reverse()
+          : blockchainAdapter.getBlocks(200);
+      const allBlocks = rawBlocks.map((b) => ({
+        ...b,
+        records: (b.records || []).filter((r) => isRecordOwnedByTenant(r, userId, ownedIds)),
+      }));
+      const start = (page - 1) * limit;
+      const paginated = allBlocks.slice(start, start + limit);
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        blocks: paginated,
+        pagination: {
+          page,
+          limit,
+          totalCount: allBlocks.length,
+          totalPages: Math.ceil(allBlocks.length / limit) || 1,
+        },
+      });
+    } catch {
+      return res.status(500).json({ error: 'Unable to load ledger blocks.' });
+    }
+  }
+);
+
+blockchainSecurityController.get('/api/blockchain/status', authenticate, async (_req, res) => {
+  await blockchainAdapter.flushPendingWrites();
+  const adapter = getDatabaseAdapter();
+  const dbState =
+    adapter && adapter.isInitialized()
+      ? await adapter.loadBlockchainState()
+      : { blocks: [], records: [] };
+  const telemetry = blockchainAdapter.getLedgerStatus();
+  const blockHeight = dbState.blocks.length > 0 ? dbState.blocks.length : telemetry.blockHeight;
+  const totalRecordsAnchored =
+    dbState.records.length > 0 ? dbState.records.length : telemetry.totalAnchoredRecords;
+  const lastBlockHash =
+    dbState.blocks.length > 0
+      ? dbState.blocks[dbState.blocks.length - 1].merkleRoot
+      : telemetry.lastBlockHash;
+
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({
+    blockHeight,
+    channelId: telemetry.channelId,
+    ledgerType: telemetry.ledgerType,
+    consensus: telemetry.consensusType,
+    activeNodes: 1,
+    isDistributedNetwork: false,
+    totalRecordsAnchored,
+    lastBlockHash,
+    trustAssumptions: LEDGER_TRUST_ASSUMPTIONS,
+  });
+});
+
+blockchainSecurityController.post(
+  '/api/blockchain/verify-chain',
+  authenticate,
+  async (_req, res) => {
+    const chainAudit = await blockchainAdapter.verifyChainFromDatabase();
+    res.setHeader('Cache-Control', 'no-store');
     return res.json({
-      blocks: paginated,
-      pagination: {
-        page,
-        limit,
-        totalCount: allBlocks.length,
-        totalPages: Math.ceil(allBlocks.length / limit) || 1,
-      },
+      isValid: chainAudit.isValid,
+      blockCount: chainAudit.auditedBlockCount,
+      totalRecordsAudited: chainAudit.totalRecordsAudited,
+      genesisBlockValid: chainAudit.genesisBlockValid,
+      failedBlocks: chainAudit.failedBlocks,
+      violations: chainAudit.violations,
+      source: chainAudit.source,
+      auditedAt: chainAudit.auditedAt,
+      auditDetails: chainAudit.logMessages,
     });
   }
 );
 
-blockchainSecurityController.get('/api/blockchain/status', authenticate, (_req, res) => {
-  const telemetry = blockchainAdapter.getLedgerStatus();
-  return res.json({
-    blockHeight: telemetry.blockHeight,
-    channelId: telemetry.channelId,
-    consensus: telemetry.consensusType,
-    activeNodes: telemetry.peerEndorsementsRequired,
-    totalRecordsAnchored: telemetry.totalAnchoredRecords,
-    lastBlockHash: telemetry.lastBlockHash,
-  });
+blockchainSecurityController.get(
+  '/api/blockchain/record-history/:recordId',
+  authenticate,
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.userId!;
+      const recordId = String(req.params.recordId || '').trim();
+      const ownedIds = await buildTenantRecordIdSet(userId);
+      if (recordId === 'system-genesis-root' || !ownedIds.has(recordId)) {
+        const adapter = getDatabaseAdapter();
+        const tx =
+          adapter && adapter.isInitialized()
+            ? await adapter.getTransactionForUser(recordId, userId)
+            : null;
+        if (!tx) {
+          return res.status(404).json({
+            error: 'Audit record history not found for your account.',
+            code: 'RECORD_NOT_FOUND',
+          });
+        }
+      }
+
+      await blockchainAdapter.flushPendingWrites();
+      const adapter = getDatabaseAdapter();
+      const history =
+        adapter && adapter.isInitialized()
+          ? await adapter.getBlockchainRecordHistory(recordId)
+          : blockchainAdapter.getRecordHistory(recordId);
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        recordId,
+        revisionCount: history.length,
+        history,
+      });
+    } catch {
+      return res.status(500).json({ error: 'Unable to load record revision history.' });
+    }
+  }
+);
+
+blockchainSecurityController.post(
+  '/api/blockchain/checkpoint',
+  authenticate,
+  validateBody(ledgerCheckpointSchema),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const { externalReference } = (req.body || {}) as { externalReference?: string };
+      const checkpoint = await blockchainAdapter.createSignedCheckpoint(externalReference);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(201).json({
+        checkpoint: {
+          ...checkpoint,
+          signatureValid: verifySignedCheckpointSignature(checkpoint),
+        },
+        trustNote:
+          'Store this signed checkpoint JSON in an independent external archive (e.g., offline storage or WORM bucket) to detect full-database chain rewrites.',
+      });
+    } catch {
+      return res.status(500).json({ error: 'Failed to create signed ledger checkpoint.' });
+    }
+  }
+);
+
+blockchainSecurityController.get('/api/blockchain/checkpoints', authenticate, async (_req, res) => {
+  try {
+    const adapter = getDatabaseAdapter();
+    const list = adapter && adapter.isInitialized() ? await adapter.getLedgerCheckpoints(25) : [];
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      checkpoints: list.map((c) => ({
+        ...c,
+        signatureValid: verifySignedCheckpointSignature(c),
+      })),
+    });
+  } catch {
+    return res.status(500).json({ error: 'Failed to load ledger checkpoints.' });
+  }
 });
 
-blockchainSecurityController.post('/api/blockchain/verify-chain', authenticate, (_req, res) => {
-  const chainAudit = blockchainAdapter.verifyChainIntegrity();
-  return res.json({
-    isValid: chainAudit.isValid,
-    blockCount: chainAudit.auditedBlockCount,
-    auditDetails: chainAudit.logMessages,
-  });
-});
+blockchainSecurityController.post(
+  '/api/blockchain/tamper-sandbox',
+  authenticate,
+  validateBody(tamperSandboxSchema),
+  (req: AuthenticatedRequest, res) => {
+    const { scenario } = req.body as { scenario: TamperSandboxScenario };
+    const result = runIsolatedTamperSandbox(scenario);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(result);
+  }
+);
 
 blockchainSecurityController.get(
   '/api/security/logs',
@@ -311,7 +510,11 @@ blockchainSecurityController.post(
         merchant: tx.merchant,
       };
 
-      const verificationResult = blockchainAdapter.verifyTransactionHash(tx.id, canonicalData);
+      const verificationResult = await blockchainAdapter.verifyTransactionFromDatabase(
+        tx.id,
+        canonicalData
+      );
+      res.setHeader('Cache-Control', 'no-store');
       return res.json(verificationResult);
     } catch {
       return res.status(500).json({ error: 'Verification failed.' });
@@ -353,7 +556,11 @@ blockchainSecurityController.get(
       merchant: tx.merchant,
     };
 
-    const verificationResult = blockchainAdapter.verifyTransactionHash(tx.id, canonicalData);
+    const verificationResult = await blockchainAdapter.verifyTransactionFromDatabase(
+      tx.id,
+      canonicalData
+    );
+    res.setHeader('Cache-Control', 'no-store');
     return res.json(verificationResult);
   }
 );
@@ -361,7 +568,7 @@ blockchainSecurityController.get(
 blockchainSecurityController.get(
   '/api/blockchain/verify-block/:blockNumber',
   authenticate,
-  (req: AuthenticatedRequest, res) => {
+  async (req: AuthenticatedRequest, res) => {
     const blockNum = Number(req.params.blockNumber);
     if (!Number.isInteger(blockNum) || blockNum < 0) {
       return res.status(400).json({
@@ -369,7 +576,8 @@ blockchainSecurityController.get(
         code: 'INVALID_BLOCK_NUMBER',
       });
     }
-    const result = blockchainAdapter.verifyBlock(blockNum);
+    const result = await blockchainAdapter.verifyBlockFromDatabase(blockNum);
+    res.setHeader('Cache-Control', 'no-store');
     // Expose only cryptographic integrity fields without cross-tenant financial details
     return res.json({
       isValid: result.isValid,

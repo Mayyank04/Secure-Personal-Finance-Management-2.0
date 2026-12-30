@@ -857,6 +857,7 @@ class ApiClient {
       telemetry: any;
       records: BlockchainRecord[];
       blocks: BlockchainBlock[];
+      checkpoints?: import('../types').LedgerCheckpoint[];
     }>('/api/blockchain/audit');
   }
 
@@ -870,10 +871,13 @@ class ApiClient {
   async getBlockchainStatus(): Promise<{
     blockHeight: number;
     channelId: string;
+    ledgerType?: string;
     consensus: string;
     activeNodes: number;
+    isDistributedNetwork?: boolean;
     totalRecordsAnchored: number;
     lastBlockHash: string;
+    trustAssumptions?: string[];
   }> {
     return this.request('/api/blockchain/status');
   }
@@ -881,22 +885,66 @@ class ApiClient {
   async auditBlockchain(): Promise<{
     isValid: boolean;
     blockCount: number;
+    totalRecordsAudited?: number;
+    genesisBlockValid?: boolean;
+    failedBlocks?: number[];
+    violations?: string[];
+    source?: 'DATABASE' | 'IN_MEMORY';
+    auditedAt?: string;
     auditDetails: string[];
   }> {
     return this.request('/api/blockchain/verify-chain', { method: 'POST' });
   }
 
-  async simulateTamper() {
-    return this.request<{ message: string; tamperedTransactionId: string }>(
-      '/api/demo/simulate-tamper',
-      {
-        method: 'POST',
-      }
+  async getBlockchainRecordHistory(recordId: string) {
+    return this.request<{
+      recordId: string;
+      revisionCount: number;
+      history: BlockchainRecord[];
+    }>(`/api/blockchain/record-history/${encodeURIComponent(recordId)}`);
+  }
+
+  async createLedgerCheckpoint(externalReference?: string) {
+    return this.request<{
+      checkpoint: import('../types').LedgerCheckpoint;
+      trustNote: string;
+    }>('/api/blockchain/checkpoint', {
+      method: 'POST',
+      body: JSON.stringify(externalReference ? { externalReference } : {}),
+    });
+  }
+
+  async getLedgerCheckpoints() {
+    return this.request<{ checkpoints: import('../types').LedgerCheckpoint[] }>(
+      '/api/blockchain/checkpoints'
     );
   }
 
+  async runTamperSandbox(
+    scenario: 'MODIFIED_AMOUNT' | 'MISSING_BLOCK' | 'REORDERED_RECORDS' | 'INVALID_HASH'
+  ): Promise<import('../types').TamperSandboxResult> {
+    return this.request<import('../types').TamperSandboxResult>('/api/blockchain/tamper-sandbox', {
+      method: 'POST',
+      body: JSON.stringify({ scenario }),
+    });
+  }
+
+  async simulateTamper() {
+    return this.request<{
+      message: string;
+      tamperedTransactionId: string;
+      isolatedSandbox?: boolean;
+      realUserDataModified?: boolean;
+      sandboxResult?: import('../types').TamperSandboxResult;
+    }>('/api/demo/simulate-tamper', {
+      method: 'POST',
+    });
+  }
+
   async resetTamper() {
-    return this.request<{ message: string }>('/api/demo/reset-tamper', { method: 'POST' });
+    return this.request<{ message: string; isolatedSandbox?: boolean }>('/api/demo/reset-tamper', {
+      method: 'POST',
+    });
   }
 
   async verifyTransaction(transactionId: string): Promise<VerificationResult> {
@@ -904,16 +952,6 @@ class ApiClient {
       method: 'POST',
       body: JSON.stringify({ transactionId }),
     });
-  }
-
-  async triggerTamperTest(transactionId: string, fakeAmount: number) {
-    return this.request<{ message: string; transactionId: string; tamperedAmount: number }>(
-      '/api/blockchain/tamper-test',
-      {
-        method: 'POST',
-        body: JSON.stringify({ transactionId, fakeAmount }),
-      }
-    );
   }
 
   async getPrivacy() {
@@ -1130,7 +1168,7 @@ class ApiClient {
       transactionCount: number;
       recordsVerified: number;
       recordsFailed: number;
-      details: string[];
+      details?: string[];
     }>(`/api/blockchain/verify-block/${blockNumber}`);
   }
 

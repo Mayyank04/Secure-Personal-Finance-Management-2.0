@@ -1,36 +1,87 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  ShieldCheck,
-  Layers,
   AlertTriangle,
   CheckCircle2,
+  Database,
+  Download,
+  FileSearch,
+  GitBranch,
+  History,
+  Info,
+  Key,
+  Layers,
+  Lock,
   RefreshCw,
   Search,
-  Cpu,
-  Key,
-  Database,
-  ArrowRight,
   ShieldAlert,
-  Lock,
-  GitBranch,
+  ShieldCheck,
   XCircle,
-  FileCode,
-  Info,
-  ChevronRight,
-  RotateCcw,
-  Check,
 } from 'lucide-react';
-import { BlockchainBlock, BlockchainStatus } from '../../types';
+import type {
+  BlockchainBlock,
+  BlockchainRecord,
+  BlockchainStatus,
+  LedgerCheckpoint,
+  TamperSandboxResult,
+  Transaction,
+  VerificationResult,
+} from '../../types';
 import { api } from '../../lib/api';
-import { formatDate, truncateHash } from '../../lib/utils';
+import { formatCurrency, formatDate, truncateHash } from '../../lib/utils';
 import { useAuth } from '../../context/AuthContext';
 import { MetricCardsGridSkeleton, TableSkeleton } from '../common/Skeleton';
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  FinancialCard,
+  MetricStatCard,
+  StatusBadge,
+  TextInput,
+} from '../ui';
+
+type AuditTab = 'explorer' | 'verify-record' | 'sandbox' | 'trust';
+type SandboxScenario = 'MODIFIED_AMOUNT' | 'MISSING_BLOCK' | 'REORDERED_RECORDS' | 'INVALID_HASH';
+
+const SANDBOX_SCENARIOS: Array<{
+  id: SandboxScenario;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'MODIFIED_AMOUNT',
+    label: 'Modified Amount',
+    description: 'Alters a synthetic transaction amount off-chain without appending a correction.',
+  },
+  {
+    id: 'MISSING_BLOCK',
+    label: 'Missing Block Gap',
+    description: 'Deletes Block #2 from a 4-block chain to test sequence-gap & parent-link checks.',
+  },
+  {
+    id: 'REORDERED_RECORDS',
+    label: 'Reordered Records',
+    description: 'Swaps intra-block record order to test order-sensitive Merkle digest failure.',
+  },
+  {
+    id: 'INVALID_HASH',
+    label: 'Corrupted SHA-256 Digest',
+    description: 'Replaces a stored SHA-256 hash with malformed hex to verify strict digest rules.',
+  },
+];
 
 export const BlockchainAuditView: React.FC = () => {
-  const { isTampered, setIsTampered, refreshBlockchainStatus } = useAuth();
+  const { currency } = useAuth();
+  const [activeTab, setActiveTab] = useState<AuditTab>('explorer');
+
   const [blocks, setBlocks] = useState<BlockchainBlock[]>([]);
+  const [records, setRecords] = useState<BlockchainRecord[]>([]);
   const [status, setStatus] = useState<BlockchainStatus | null>(null);
+  const [checkpoints, setCheckpoints] = useState<LedgerCheckpoint[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedBlock, setSelectedBlock] = useState<BlockchainBlock | null>(null);
 
@@ -38,6 +89,10 @@ export const BlockchainAuditView: React.FC = () => {
   const [auditResult, setAuditResult] = useState<{
     isValid: boolean;
     blockCount: number;
+    totalRecordsAudited?: number;
+    failedBlocks?: number[];
+    violations?: string[];
+    source?: string;
     auditDetails: string[];
   } | null>(null);
 
@@ -52,648 +107,1020 @@ export const BlockchainAuditView: React.FC = () => {
     transactionCount: number;
     recordsVerified: number;
     recordsFailed: number;
-    details: string[];
+    details?: string[];
   } | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'explorer' | 'simulation' | 'architecture'>('explorer');
+  // Individual record verification & append-only revision history
+  const [selectedTxId, setSelectedTxId] = useState<string>('');
+  const [isVerifyingTx, setIsVerifyingTx] = useState<boolean>(false);
+  const [txVerification, setTxVerification] = useState<VerificationResult | null>(null);
+  const [historyModalData, setHistoryModalData] = useState<{
+    recordId: string;
+    history: BlockchainRecord[];
+  } | null>(null);
 
-  const [simulationStep, setSimulationStep] = useState<number>(isTampered ? 2 : 1);
+  // Isolated Tamper Sandbox
+  const [selectedScenario, setSelectedScenario] = useState<SandboxScenario>('MODIFIED_AMOUNT');
+  const [isRunningSandbox, setIsRunningSandbox] = useState<boolean>(false);
+  const [sandboxResult, setSandboxResult] = useState<TamperSandboxResult | null>(null);
 
-  const loadBlockchainData = async () => {
+  // Signed Checkpoint Creation
+  const [externalRef, setExternalRef] = useState<string>('');
+  const [isCreatingCheckpoint, setIsCreatingCheckpoint] = useState<boolean>(false);
+  const [checkpointNotice, setCheckpointNotice] = useState<string | null>(null);
+
+  const loadLedgerData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [blocksRes, statRes] = await Promise.all([
-        api.getBlockchainBlocks(1, 30),
+      setLoadError(null);
+      const [auditRes, statRes, txRes] = await Promise.all([
+        api.getBlockchainAudit(),
         api.getBlockchainStatus(),
+        api
+          .getTransactions({ page: '1', limit: '50', sortBy: 'date', sortOrder: 'desc' })
+          .catch(() => ({
+            transactions: [] as Transaction[],
+          })),
       ]);
-      setBlocks(blocksRes?.blocks || []);
+
+      const fetchedBlocks = auditRes?.blocks || [];
+      setBlocks(fetchedBlocks);
+      setRecords(auditRes?.records || []);
+      setCheckpoints(auditRes?.checkpoints || []);
       setStatus(statRes || null);
-      if (blocksRes?.blocks && blocksRes.blocks.length > 0) {
-        setSelectedBlock(blocksRes.blocks[0]);
+      setTransactions(txRes.transactions || []);
+      if (fetchedBlocks.length > 0) {
+        setSelectedBlock((prev) =>
+          prev
+            ? fetchedBlocks.find((b) => b.blockNumber === prev.blockNumber) || fetchedBlocks[0]
+            : fetchedBlocks[0]
+        );
       }
-    } catch (err) {
-      console.error(err);
+      if (txRes.transactions && txRes.transactions.length > 0) {
+        setSelectedTxId((prev) => prev || txRes.transactions[0].id);
+      }
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load cryptographic audit chain.');
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadBlockchainData();
-  }, []);
+    loadLedgerData();
+  }, [loadLedgerData]);
 
   const handleRunFullChainAudit = async () => {
     try {
       setIsAuditing(true);
-      setAuditResult(null);
       const res = await api.auditBlockchain();
       setAuditResult(res);
-    } catch (err) {
-      console.error(err);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Chain audit failed.');
     } finally {
       setIsAuditing(false);
     }
   };
 
-  const handleVerifyCurrentBlock = async (blockNum: number) => {
+  const handleVerifyBlock = async (blockNum: number) => {
     try {
       setIsVerifyingBlock(true);
-      setBlockVerificationResult(null);
       const res = await api.verifyBlock(blockNum);
       setBlockVerificationResult(res);
-    } catch (err) {
-      console.error(err);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Block verification failed.');
     } finally {
       setIsVerifyingBlock(false);
     }
   };
 
-  const handleToggleTamper = async () => {
+  const handleVerifySelectedTx = async (txIdOverride?: string) => {
+    const targetId = txIdOverride || selectedTxId;
+    if (!targetId) return;
     try {
-      if (isTampered) {
-        await api.resetTamper();
-        setIsTampered?.(false);
-        setSimulationStep(1);
-      } else {
-        await api.simulateTamper();
-        setIsTampered?.(true);
-        setSimulationStep(2);
-      }
-      refreshBlockchainStatus?.();
-      loadBlockchainData();
-      handleRunFullChainAudit();
-    } catch (err) {
-      console.error(err);
+      setIsVerifyingTx(true);
+      const res = await api.verifyTransaction(targetId);
+      setTxVerification(res);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Transaction verification failed.');
+    } finally {
+      setIsVerifyingTx(false);
     }
   };
 
-  const filteredBlocks = (blocks || []).filter(
-    (b) =>
-      b.blockNumber.toString().includes(searchQuery) ||
-      (b.merkleRoot && b.merkleRoot.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (b.channelId && b.channelId.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  const handleInspectRecordHistory = async (recordId: string) => {
+    try {
+      const res = await api.getBlockchainRecordHistory(recordId);
+      setHistoryModalData({ recordId: res.recordId, history: res.history });
+    } catch {
+      // ignore if genesis
+    }
+  };
+
+  const handleRunSandbox = async (scenario: SandboxScenario = selectedScenario) => {
+    try {
+      setSelectedScenario(scenario);
+      setIsRunningSandbox(true);
+      const res = await api.runTamperSandbox(scenario);
+      setSandboxResult(res);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Tamper sandbox execution failed.');
+    } finally {
+      setIsRunningSandbox(false);
+    }
+  };
+
+  const handleCreateCheckpoint = async () => {
+    try {
+      setIsCreatingCheckpoint(true);
+      setCheckpointNotice(null);
+      const res = await api.createLedgerCheckpoint(externalRef.trim() || undefined);
+      setCheckpoints((prev) => [res.checkpoint, ...prev]);
+      setExternalRef('');
+      setCheckpointNotice(
+        `Signed checkpoint ${res.checkpoint.id} anchored at Block #${res.checkpoint.blockNumber}. Export JSON for external archiving.`
+      );
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to create signed checkpoint.');
+    } finally {
+      setIsCreatingCheckpoint(false);
+    }
+  };
+
+  const handleDownloadCheckpoint = (cp: LedgerCheckpoint) => {
+    const blob = new Blob([JSON.stringify(cp, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cipherledger-checkpoint-block-${cp.blockNumber}-${cp.id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const filteredBlocks = blocks.filter((b) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      String(b.blockNumber).includes(q) ||
+      (b.merkleRoot && b.merkleRoot.toLowerCase().includes(q)) ||
+      (b.records || []).some(
+        (r) => r.recordId.toLowerCase().includes(q) || r.sha256Hash.toLowerCase().includes(q)
+      )
+    );
+  });
 
   if (isLoading) {
     return (
-      <div className="space-y-6 pb-12 animate-in fade-in duration-200">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="h-6 w-72 rounded bg-slate-200 animate-pulse" />
-            <div className="h-3.5 w-80 rounded bg-slate-100 animate-pulse" />
-          </div>
-          <div className="h-9 w-44 rounded-xl bg-slate-200 animate-pulse" />
-        </div>
+      <div className="space-y-6 pb-12">
+        <div className="h-7 w-72 rounded bg-[var(--cl-surface-2)] animate-pulse" />
         <MetricCardsGridSkeleton count={4} />
         <TableSkeleton rows={6} />
       </div>
     );
   }
 
+  if (loadError) {
+    return (
+      <ErrorState
+        title="Unable to load cryptographic audit ledger"
+        description={loadError}
+        onRetry={loadLedgerData}
+      />
+    );
+  }
+
+  const correctionCount = records.filter(
+    (r) => (r.revisionNumber ?? 1) > 1 || r.eventType === 'TRANSACTION_CORRECTED'
+  ).length;
+
   return (
-    <div className="space-y-6 pb-12 animate-in fade-in duration-200">
+    <div className="space-y-6 pb-12" data-testid="blockchain-audit-view">
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              Hyperledger Cryptographic Audit & Ledger Explorer
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-[var(--cl-text)] tracking-tight">
+              Cryptographic Audit Chain
             </h1>
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-              FABRIC v2.5
-            </span>
+            <StatusBadge tone="positive">LOCAL SHA-256 · APPEND-ONLY</StatusBadge>
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Permissioned transaction anchoring with SHA-256 Merkle root verification
+          <p className="text-xs text-[var(--cl-text-secondary)] mt-1">
+            Database-backed SHA-256 hash chain with exact monetary canonicalization, append-only correction lineage, and signed checkpoints.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="primary"
+            size="sm"
+            isLoading={isAuditing}
+            leftIcon={<ShieldCheck className="w-3.5 h-3.5" />}
             onClick={handleRunFullChainAudit}
-            disabled={isAuditing}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition-all disabled:opacity-50"
+            data-testid="verify-full-chain-btn"
           >
-            {isAuditing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-            <span>{isAuditing ? 'Auditing Nodes...' : 'Verify Cryptographic Chain'}</span>
-          </button>
-
-          <button
-            onClick={loadBlockchainData}
-            className="p-2 rounded-xl bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-800 border border-slate-200 shadow-xs transition-colors"
+            {isAuditing ? 'Auditing DB Chain...' : 'Verify Full Chain'}
+          </Button>
+          <Button
+            variant="secondary"
+            size="icon"
+            aria-label="Refresh ledger state"
+            onClick={loadLedgerData}
           >
             <RefreshCw className="w-3.5 h-3.5" />
-          </button>
+          </Button>
         </div>
       </div>
 
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
-        <button
-          onClick={() => setActiveTab('explorer')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${
-            activeTab === 'explorer'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Ledger & Block Explorer</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('simulation')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${
-            activeTab === 'simulation'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
-          <span>Tamper Simulation Lab</span>
-          {isTampered && (
-            <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping"></span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setActiveTab('architecture')}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 ${
-            activeTab === 'architecture'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Info className="w-3.5 h-3.5" />
-          <span>Technical Architecture</span>
-        </button>
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricStatCard
+          label="Chain Height"
+          formattedValue={`#${status?.blockHeight ?? blocks.length}`}
+          accent="primary"
+          icon={<Layers className="w-4 h-4" />}
+          helperText="Strictly sequential local blocks"
+        />
+        <MetricStatCard
+          label="Your Anchored Records"
+          formattedValue={String(records.length)}
+          accent="ai"
+          icon={<GitBranch className="w-4 h-4" />}
+          helperText={
+            correctionCount > 0
+              ? `${correctionCount} append-only correction revision${correctionCount === 1 ? '' : 's'}`
+              : 'Zero PII stored in digests'
+          }
+        />
+        <MetricStatCard
+          label="Chain Integrity"
+          formattedValue={
+            auditResult ? (auditResult.isValid ? 'Verified' : 'Violation') : 'Ready to Audit'
+          }
+          accent={
+            auditResult ? (auditResult.isValid ? 'primary' : 'expense') : 'neutral'
+          }
+          icon={<ShieldCheck className="w-4 h-4" />}
+          helperText={
+            auditResult
+              ? `${auditResult.blockCount} blocks checked (${auditResult.source || 'DATABASE'})`
+              : 'Run live DB verification'
+          }
+        />
+        <MetricStatCard
+          label="Signed Checkpoints"
+          formattedValue={String(checkpoints.length)}
+          accent="neutral"
+          icon={<Key className="w-4 h-4" />}
+          helperText="HMAC-SHA256 exportable snapshots"
+        />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Ledger Block Height</span>
-            <Layers className="w-4 h-4 text-emerald-600" />
-          </div>
-          <h3 className="text-xl font-bold text-slate-900 font-mono mt-1">
-            #{status?.blockHeight || blocks.length}
-          </h3>
-          <span className="text-[10px] text-emerald-700 font-mono block mt-1">Genesis Block Root Anchored</span>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Consensus Engine</span>
-            <Cpu className="w-4 h-4 text-blue-600" />
-          </div>
-          <h3 className="text-xl font-bold text-slate-900 font-mono mt-1">Raft PBFT</h3>
-          <span className="text-[10px] text-slate-500 font-mono block mt-1">3 Active Validating Peers</span>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Cryptographic Spec</span>
-            <Key className="w-4 h-4 text-purple-600" />
-          </div>
-          <h3 className="text-xl font-bold text-slate-900 font-mono mt-1">SHA-256</h3>
-          <span className="text-[10px] text-slate-500 font-mono block mt-1">Canonical RFC-6962 Trees</span>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Privacy Architecture</span>
-            <Lock className="w-4 h-4 text-amber-600" />
-          </div>
-          <h3 className="text-xl font-bold text-slate-900 font-mono mt-1">Zero PII</h3>
-          <span className="text-[10px] text-slate-500 font-mono block mt-1">Off-chain Vault + Hash Anchors</span>
-        </div>
-      </div>
-
+      {/* Full Chain Audit Banner */}
       {auditResult && (
         <div
-          className={`p-5 rounded-3xl border animate-in fade-in ${
+          role="status"
+          data-testid="full-chain-audit-result"
+          className={`p-5 rounded-[var(--cl-radius-lg)] border space-y-3 ${
             auditResult.isValid
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-900'
+              ? 'bg-[var(--cl-primary-subtle)] border-[var(--cl-primary-border)]'
+              : 'bg-[var(--cl-expense-subtle)] border-[var(--cl-expense-border)]'
           }`}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex items-start gap-3">
             {auditResult.isValid ? (
-              <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+              <CheckCircle2 className="w-5 h-5 text-[var(--cl-primary)] shrink-0 mt-0.5" />
             ) : (
-              <XCircle className="w-6 h-6 text-rose-600 shrink-0" />
+              <XCircle className="w-5 h-5 text-[var(--cl-expense)] shrink-0 mt-0.5" />
             )}
-            <div>
-              <h4 className="text-sm font-bold">
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-[var(--cl-text)]">
                 {auditResult.isValid
-                  ? 'Cryptographic Verification Passed: All Blocks & Hashes Valid'
-                  : 'Ledger Audit Violation: Tampered Block Detected!'}
-              </h4>
-              <p className="text-xs mt-0.5 text-slate-600">
-                Audited {auditResult.blockCount} blocks across 3 Raft validator nodes.
+                  ? `Full Database Audit Passed (${auditResult.blockCount} blocks verified)`
+                  : `Integrity Violations Detected (${auditResult.failedBlocks?.length || 0} affected blocks)`}
+              </h2>
+              <p className="text-xs text-[var(--cl-text-secondary)] mt-0.5">
+                Verified Genesis Block #0, sequential block numbering, parent hash links, intra-block record order, SHA-256 hex formatting, and append-only revision lineage directly against persisted storage.
               </p>
             </div>
           </div>
 
-          <div className="mt-3 pt-3 border-t border-slate-200 space-y-1 font-mono text-[11px]">
-            {auditResult.auditDetails.map((detail, idx) => (
-              <div key={idx} className="flex items-center gap-2 text-slate-700">
-                <span className="text-slate-400">•</span>
-                <span>{detail}</span>
+          <div className="pt-3 border-t border-[var(--cl-border)] space-y-1 font-mono text-[11px] text-[var(--cl-text-secondary)] max-h-40 overflow-y-auto">
+            {(auditResult.violations && auditResult.violations.length > 0
+              ? auditResult.violations
+              : auditResult.auditDetails
+            ).map((line, idx) => (
+              <div key={idx} className="flex items-start gap-2">
+                <span className="text-[var(--cl-text-muted)]">•</span>
+                <span className="break-all">{line}</span>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {activeTab === 'explorer' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in">
-          <div className="lg:col-span-1 p-5 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                Ledger Blocks ({filteredBlocks.length})
-              </h3>
-              <span className="text-[10px] text-slate-400 font-mono">Real-time Feed</span>
-            </div>
+      {/* Navigation Tabs */}
+      <div
+        role="tablist"
+        aria-label="Cryptographic Audit Sections"
+        className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-[var(--cl-radius-lg)] bg-[var(--cl-surface)] border border-[var(--cl-border)]"
+      >
+        {(
+          [
+            { id: 'explorer', label: 'Block Explorer', icon: Layers },
+            { id: 'verify-record', label: 'Verify Transaction', icon: FileSearch },
+            { id: 'sandbox', label: 'Isolated Tamper Lab', icon: ShieldAlert },
+            { id: 'trust', label: 'Trust Model & Checkpoints', icon: Lock },
+          ] as Array<{ id: AuditTab; label: string; icon: React.ElementType }>
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`audit-tab-${tab.id}`}
+              onClick={() => {
+                setActiveTab(tab.id);
+                if (tab.id === 'sandbox' && !sandboxResult) {
+                  handleRunSandbox('MODIFIED_AMOUNT');
+                }
+                if (tab.id === 'verify-record' && selectedTxId && !txVerification) {
+                  handleVerifySelectedTx(selectedTxId);
+                }
+              }}
+              className={`px-3.5 py-2 rounded-[var(--cl-radius-md)] text-xs font-semibold transition-colors cursor-pointer flex items-center gap-2 ${
+                isActive
+                  ? 'bg-[var(--cl-primary)] text-[var(--cl-primary-fg)]'
+                  : 'text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
+      {/* TAB 1: BLOCK EXPLORER */}
+      {activeTab === 'explorer' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <FinancialCard
+            title={`Persisted Blocks (${filteredBlocks.length})`}
+            subtitle="Strictly ordered local SHA-256 chain"
+            className="lg:col-span-1 space-y-4"
+          >
             <div className="relative">
-              <input
-                type="text"
+              <Search className="w-3.5 h-3.5 text-[var(--cl-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+              <TextInput
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search block # or hash..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 pl-8 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-emerald-600"
+                placeholder="Filter by block #, record ID, or hash..."
+                className="pl-8 text-xs"
               />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             </div>
 
-            <div className="space-y-2 max-h-[550px] overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
               {filteredBlocks.map((blk) => {
                 const isSelected = selectedBlock?.blockNumber === blk.blockNumber;
                 return (
-                  <div
+                  <button
                     key={blk.blockNumber}
+                    type="button"
                     onClick={() => {
                       setSelectedBlock(blk);
                       setBlockVerificationResult(null);
                     }}
-                    className={`p-3.5 rounded-2xl border cursor-pointer transition-all ${
+                    className={`w-full text-left p-3.5 rounded-[var(--cl-radius-md)] border transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-emerald-50 border-emerald-300 shadow-xs'
-                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-[var(--cl-primary-subtle)] border-[var(--cl-primary-border)]'
+                        : 'bg-[var(--cl-bg-elevated)] border-[var(--cl-border)] hover:border-[var(--cl-border-strong)]'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-slate-900">
+                        <span className="font-mono text-xs font-bold text-[var(--cl-text)]">
                           Block #{blk.blockNumber}
                         </span>
-                        {blk.blockNumber === 0 && (
-                          <span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-blue-50 text-blue-700 border border-blue-200">
-                            GENESIS
-                          </span>
-                        )}
+                        {blk.blockNumber === 0 && <StatusBadge tone="info">GENESIS</StatusBadge>}
                       </div>
-                      <span className="text-[10px] text-slate-500 font-mono">
-                        {(blk.records?.length ?? blk.transactionCount ?? 0)} Txs
+                      <span className="text-[11px] font-mono text-[var(--cl-text-muted)]">
+                        {blk.transactionCount} rec
                       </span>
                     </div>
-
-                    <div className="mt-2 font-mono text-[10px] text-slate-500 truncate">
-                      Hash: <span className="text-slate-800">{truncateHash(blk.merkleRoot, 8, 6)}</span>
-                    </div>
-
-                    <div className="flex items-center justify-between mt-1 text-[9px] text-slate-400 font-mono">
-                      <span>{formatDate(blk.timestamp)}</span>
-                      <span className="text-emerald-700 flex items-center gap-1 font-semibold">
-                        <ShieldCheck className="w-2.5 h-2.5" />
-                        Committed
-                      </span>
-                    </div>
-                  </div>
+                    <p className="mt-1.5 font-mono text-[11px] text-[var(--cl-text-secondary)] truncate">
+                      Root: {truncateHash(blk.merkleRoot, 10, 8)}
+                    </p>
+                    <p className="mt-1 font-mono text-[10px] text-[var(--cl-text-muted)]">
+                      {formatDate(blk.timestamp)}
+                    </p>
+                  </button>
                 );
               })}
             </div>
-          </div>
+          </FinancialCard>
 
-          <div className="lg:col-span-2 p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-6">
+          <FinancialCard className="lg:col-span-2 space-y-5">
             {selectedBlock ? (
               <>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--cl-border)]">
                   <div>
-                    <span className="text-[10px] font-mono text-emerald-800 font-semibold uppercase tracking-wider">
-                      Block Inspection Dossier
+                    <span className="text-[11px] font-mono uppercase text-[var(--cl-primary)] font-semibold">
+                      Block Dossier
                     </span>
-                    <h3 className="text-lg font-bold text-slate-900 font-mono">
+                    <h2 className="text-lg font-bold font-mono text-[var(--cl-text)]">
                       Block #{selectedBlock.blockNumber}
-                    </h3>
+                    </h2>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleVerifyCurrentBlock(selectedBlock.blockNumber)}
-                      disabled={isVerifyingBlock}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold border border-emerald-200 transition-all disabled:opacity-50"
-                    >
-                      {isVerifyingBlock ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>Verify Block #{selectedBlock.blockNumber}</span>
-                    </button>
-                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    isLoading={isVerifyingBlock}
+                    leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                    onClick={() => handleVerifyBlock(selectedBlock.blockNumber)}
+                    data-testid="verify-single-block-btn"
+                  >
+                    Verify Block #{selectedBlock.blockNumber}
+                  </Button>
                 </div>
 
                 {blockVerificationResult && (
                   <div
-                    className={`p-4 rounded-2xl border text-xs font-mono animate-in fade-in ${
+                    role="status"
+                    data-testid="single-block-verification-result"
+                    className={`p-4 rounded-[var(--cl-radius-md)] border text-xs font-mono space-y-1.5 ${
                       blockVerificationResult.isValid
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                        ? 'bg-[var(--cl-primary-subtle)] border-[var(--cl-primary-border)] text-[var(--cl-text)]'
+                        : 'bg-[var(--cl-expense-subtle)] border-[var(--cl-expense-border)] text-[var(--cl-text)]'
                     }`}
                   >
-                    <div className="flex items-center gap-2 font-bold mb-2">
+                    <div className="flex items-center gap-2 font-bold">
                       {blockVerificationResult.isValid ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                        <CheckCircle2 className="w-4 h-4 text-[var(--cl-primary)]" />
                       ) : (
-                        <XCircle className="w-4 h-4 text-rose-600" />
+                        <XCircle className="w-4 h-4 text-[var(--cl-expense)]" />
                       )}
                       <span>
-                        Block #{blockVerificationResult.blockNumber} Verification Result:{' '}
-                        {blockVerificationResult.isValid ? 'VALID' : 'INTEGRITY BROKEN'}
+                        Block #{blockVerificationResult.blockNumber}:{' '}
+                        {blockVerificationResult.isValid ? 'VALID' : 'INTEGRITY FAILED'}
                       </span>
                     </div>
-                    <div className="space-y-1 text-[11px] text-slate-700">
-                      {blockVerificationResult.details.map((d, i) => (
-                        <div key={i}>• {d}</div>
-                      ))}
-                    </div>
+                    {blockVerificationResult.details && blockVerificationResult.details.length > 0 ? (
+                      blockVerificationResult.details.map((d, idx) => (
+                        <p key={idx} className="text-[11px] text-[var(--cl-text-secondary)]">
+                          • {d}
+                        </p>
+                      ))
+                    ) : (
+                      <>
+                        <p className="text-[11px] text-[var(--cl-text-secondary)]">
+                          • Parent link:{' '}
+                          {blockVerificationResult.previousHash ===
+                          blockVerificationResult.expectedPreviousHash
+                            ? 'Matched parent block root'
+                            : 'Parent hash mismatch'}
+                        </p>
+                        <p className="text-[11px] text-[var(--cl-text-secondary)]">
+                          • Block digest:{' '}
+                          {blockVerificationResult.merkleRoot ===
+                          blockVerificationResult.recalculatedMerkleRoot
+                            ? `Verified (${truncateHash(blockVerificationResult.merkleRoot, 12, 8)})`
+                            : 'Digest mismatch'}
+                        </p>
+                        <p className="text-[11px] text-[var(--cl-text-secondary)]">
+                          • Records verified: {blockVerificationResult.recordsVerified} /{' '}
+                          {blockVerificationResult.transactionCount}
+                        </p>
+                      </>
+                    )}
                   </div>
                 )}
 
                 <div className="space-y-3 font-mono text-xs">
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
-                    <div className="flex justify-between text-slate-500 text-[10px] uppercase">
-                      <span>Current Block Merkle Root Digest</span>
-                      <span className="text-emerald-700 font-semibold">Validated</span>
+                  <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-1">
+                    <div className="flex justify-between text-[10px] uppercase text-[var(--cl-text-muted)]">
+                      <span>Block Digest (Order-Sensitive SHA-256)</span>
+                      <span className="text-[var(--cl-primary)]">Immutable Anchor</span>
                     </div>
-                    <p className="text-slate-900 break-all text-[11px] select-all font-semibold">
+                    <p className="text-[var(--cl-text)] break-all text-[11px] select-all">
                       {selectedBlock.merkleRoot}
                     </p>
                   </div>
 
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
-                    <div className="flex justify-between text-slate-500 text-[10px] uppercase">
-                      <span>Previous Block Hash (Parent Link)</span>
-                      <span className="text-blue-700 font-semibold">Linked</span>
+                  <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-1">
+                    <div className="flex justify-between text-[10px] uppercase text-[var(--cl-text-muted)]">
+                      <span>Parent Block Hash (previousHash)</span>
+                      <span>
+                        {selectedBlock.blockNumber === 0
+                          ? 'Genesis Zero Root'
+                          : `Links to Block #${selectedBlock.blockNumber - 1}`}
+                      </span>
                     </div>
-                    <p className="text-slate-600 break-all text-[11px] select-all">
+                    <p className="text-[var(--cl-text-secondary)] break-all text-[11px] select-all">
                       {selectedBlock.previousHash}
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
-                    <div className="flex justify-between text-slate-500 text-[10px] uppercase">
-                      <span>Channel Identification & Consensus</span>
-                      <span className="text-purple-700 font-semibold">Fabric Channel</span>
-                    </div>
-                    <p className="text-purple-800 break-all text-[11px] select-all">
-                      {selectedBlock.channelId || 'fintech-audit-channel'}
                     </p>
                   </div>
                 </div>
 
-                <div className="space-y-3 pt-2">
-                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                    Committed Transaction Leaf Records ({(selectedBlock.records || []).length})
-                  </h4>
+                <div className="space-y-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--cl-text-secondary)]">
+                    Your Scoped Records in Block #{selectedBlock.blockNumber} (
+                    {selectedBlock.records?.length || 0})
+                  </h3>
 
-                  {(!selectedBlock.records || selectedBlock.records.length === 0) ? (
-                    <p className="text-xs text-slate-400 italic">No transaction records in this block.</p>
+                  {!selectedBlock.records || selectedBlock.records.length === 0 ? (
+                    <p className="text-xs text-[var(--cl-text-muted)]">
+                      This block anchors records belonging to system operations or other isolated tenants (redacted by multi-tenant policy).
+                    </p>
                   ) : (
                     <div className="space-y-2">
-                      {selectedBlock.records.map((rec, idx) => (
+                      {selectedBlock.records.map((rec) => (
                         <div
-                          key={idx}
-                          className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs font-mono"
+                          key={rec.id}
+                          className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
-                          <div className="flex items-center gap-2 truncate">
-                            <span className="text-slate-400">Record #{idx}</span>
-                            <span className="text-slate-800 select-all truncate max-w-xs">
-                              {rec.sha256Hash || rec.txId || rec.recordId}
-                            </span>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <StatusBadge
+                                tone={
+                                  rec.eventType === 'TRANSACTION_CORRECTED'
+                                    ? 'warning'
+                                    : rec.eventType === 'TRANSACTION_REVERSED'
+                                      ? 'negative'
+                                      : 'positive'
+                                }
+                              >
+                                {rec.eventType}
+                              </StatusBadge>
+                              <StatusBadge tone="neutral">
+                                Rev #{rec.revisionNumber ?? 1}
+                              </StatusBadge>
+                              <span className="font-mono text-xs text-[var(--cl-text)]">
+                                {rec.recordId}
+                              </span>
+                            </div>
+                            <p className="font-mono text-[11px] text-[var(--cl-text-muted)] break-all">
+                              SHA-256: {rec.sha256Hash}
+                            </p>
+                            {rec.correctionReason && (
+                              <p className="text-xs text-[var(--cl-text-secondary)]">
+                                Reason: {rec.correctionReason}
+                              </p>
+                            )}
                           </div>
-                          <span className="text-[10px] text-emerald-700 font-semibold shrink-0 ml-2">SHA-256 Valid</span>
+
+                          {rec.recordId !== 'system-genesis-root' && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              leftIcon={<History className="w-3.5 h-3.5" />}
+                              onClick={() => handleInspectRecordHistory(rec.recordId)}
+                              className="shrink-0"
+                            >
+                              Lineage
+                            </Button>
+                          )}
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
 
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span className="font-semibold text-slate-800">Raft Consensus Node Signatures</span>
-                    <span className="font-mono text-emerald-700 font-semibold">3/3 Quorum Reached</span>
+                {historyModalData && (
+                  <div
+                    data-testid="record-revision-lineage"
+                    className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-surface-2)] border border-[var(--cl-border-strong)] space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold text-[var(--cl-text)] font-mono">
+                        Append-Only Revision Lineage: {historyModalData.recordId} (
+                        {historyModalData.history.length} revision
+                        {historyModalData.history.length === 1 ? '' : 's'})
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => setHistoryModalData(null)}
+                        className="text-xs text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {historyModalData.history.map((rev) => (
+                        <div
+                          key={rev.id}
+                          className="p-3 rounded-[var(--cl-radius-sm)] bg-[var(--cl-surface)] border border-[var(--cl-border)] font-mono text-[11px] space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[var(--cl-text)]">
+                              Rev #{rev.revisionNumber ?? 1} · Block #{rev.blockNumber} ·{' '}
+                              {rev.eventType}
+                            </span>
+                            <span className="text-[var(--cl-text-muted)]">
+                              {formatDate(rev.timestamp)}
+                            </span>
+                          </div>
+                          <p className="text-[var(--cl-primary)] break-all">
+                            Hash: {rev.sha256Hash}
+                          </p>
+                          {rev.previousRecordHash && (
+                            <p className="text-[var(--cl-text-muted)] break-all">
+                              Supersedes: {rev.previousRecordHash}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 font-mono text-[10px]">
-                    <div className="p-2 rounded-lg bg-white border border-slate-200 text-slate-600 shadow-2xs">
-                      <span className="text-slate-900 block font-semibold">peer0.org1.fabric</span>
-                      <span className="text-emerald-700 font-semibold">SIG_ECDSA_VALID</span>
-                    </div>
-                    <div className="p-2 rounded-lg bg-white border border-slate-200 text-slate-600 shadow-2xs">
-                      <span className="text-slate-900 block font-semibold">peer1.org1.fabric</span>
-                      <span className="text-emerald-700 font-semibold">SIG_ECDSA_VALID</span>
-                    </div>
-                    <div className="p-2 rounded-lg bg-white border border-slate-200 text-slate-600 shadow-2xs">
-                      <span className="text-slate-900 block font-semibold">orderer0.fabric</span>
-                      <span className="text-emerald-700 font-semibold">SIG_ECDSA_VALID</span>
-                    </div>
-                  </div>
-                </div>
+                )}
               </>
             ) : (
-              <div className="py-20 text-center text-slate-400 text-xs">
-                Select a block to inspect its cryptographic tree.
+              <EmptyState
+                icon={<Layers className="w-6 h-6" />}
+                title="Select a block to inspect"
+                description="Choose any block on the left to inspect its SHA-256 parent link, digest, and anchored records."
+              />
+            )}
+          </FinancialCard>
+        </div>
+      )}
+
+      {/* TAB 2: INDIVIDUAL RECORD VERIFICATION */}
+      {activeTab === 'verify-record' && (
+        <div className="space-y-6">
+          <FinancialCard
+            title="Individual Transaction Cryptographic Verification"
+            subtitle="Recomputes the exact canonical JSON payload and SHA-256 digest from your PostgreSQL record and checks it against the anchored audit block."
+          >
+            {transactions.length === 0 ? (
+              <EmptyState
+                icon={<FileSearch className="w-6 h-6" />}
+                title="No transactions recorded yet"
+                description="Create a transaction in the ledger to run individual SHA-256 canonical verification and inspect its append-only revision history."
+              />
+            ) : (
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+                <div className="flex-1 space-y-1.5">
+                  <label
+                    htmlFor="verify-tx-select"
+                    className="block text-xs font-semibold text-[var(--cl-text-secondary)]"
+                  >
+                    Select Ledger Transaction
+                  </label>
+                  <select
+                    id="verify-tx-select"
+                    value={selectedTxId}
+                    onChange={(e) => setSelectedTxId(e.target.value)}
+                    className="w-full h-9 px-3 text-xs rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] text-[var(--cl-text)] border border-[var(--cl-border-strong)]"
+                  >
+                    {transactions.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.date} · {t.description} ({formatCurrency(t.amount, currency)} ·{' '}
+                        {t.category})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <Button
+                  variant="primary"
+                  size="md"
+                  isLoading={isVerifyingTx}
+                  leftIcon={<ShieldCheck className="w-4 h-4" />}
+                  onClick={() => handleVerifySelectedTx()}
+                  data-testid="verify-transaction-btn"
+                >
+                  Verify SHA-256 Proof
+                </Button>
               </div>
             )}
-          </div>
-        </div>
-      )}
+          </FinancialCard>
 
-      {activeTab === 'simulation' && (
-        <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-6 animate-in fade-in">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-            <div>
-              <div className="flex items-center gap-2">
-                <ShieldAlert className="w-5 h-5 text-amber-500" />
-                <h3 className="text-base font-bold text-slate-900">
-                  Interactive Cryptographic Tamper Demonstration Lab
-                </h3>
-              </div>
-              <p className="text-xs text-slate-500 mt-1">
-                Walk through an interactive 5-step demonstration showing how off-chain database fraud is immediately detected by the blockchain.
-              </p>
-            </div>
-
-            <div className="p-2 px-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-medium flex items-center gap-1.5 shrink-0">
-              <Info className="w-3.5 h-3.5 text-amber-600" />
-              <span>Simulation only — no production financial data was modified.</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
-            {[
-              { num: 1, title: 'Sound Baseline', desc: 'SHA-256 match confirmed' },
-              { num: 2, title: 'Inject Mutation', desc: 'Simulate altered amount' },
-              { num: 3, title: 'Recalculate Hash', desc: 'Generate new digest' },
-              { num: 4, title: 'Detect Mismatch', desc: 'Ledger flags divergence' },
-              { num: 5, title: 'Restore State', desc: 'Reset to verified chain' },
-            ].map((s) => {
-              const isCurrent = (isTampered && s.num >= 2 && s.num <= 4) || (!isTampered && s.num === 1);
-              return (
-                <div
-                  key={s.num}
-                  className={`p-3 rounded-2xl border text-xs transition-all ${
-                    isCurrent
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950 shadow-2xs font-semibold'
-                      : 'bg-slate-50 border-slate-200 text-slate-500'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] font-mono mb-1">
-                    <span>STEP 0{s.num}</span>
-                    {isCurrent && <Check className="w-3 h-3 text-emerald-700" />}
+          {txVerification && (
+            <FinancialCard
+              data-testid="tx-verification-result"
+              className="space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  {txVerification.verified ? (
+                    <CheckCircle2 className="w-5 h-5 text-[var(--cl-primary)]" />
+                  ) : (
+                    <AlertTriangle className="w-5 h-5 text-[var(--cl-expense)]" />
+                  )}
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--cl-text)]">
+                      {txVerification.verified
+                        ? 'Cryptographic Proof Verified'
+                        : 'Cryptographic Mismatch Detected'}
+                    </h3>
+                    <p className="text-xs text-[var(--cl-text-secondary)]">
+                      {txVerification.diagnosticMessage}
+                    </p>
                   </div>
-                  <div className="text-slate-900 font-bold">{s.title}</div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">{s.desc}</div>
                 </div>
-              );
-            })}
-          </div>
-
-          <div className="p-6 rounded-2xl bg-slate-900 text-white font-mono text-xs space-y-4 shadow-inner">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-500"></span>
-                <span className="w-2.5 h-2.5 rounded-full bg-yellow-500"></span>
-                <span className="w-2.5 h-2.5 rounded-full bg-green-500"></span>
-                <span className="text-slate-400 text-[11px] ml-2">Aegis Cryptographic Integrity Kernel</span>
+                <StatusBadge tone={txVerification.verified ? 'positive' : 'negative'}>
+                  {txVerification.status} · Block #{txVerification.blockNumber}
+                </StatusBadge>
               </div>
-              <span
-                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                  isTampered ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                }`}
-              >
-                {isTampered ? 'CRITICAL DISCREPANCY DETECTED' : 'LEDGER STATE NOMINAL'}
-              </span>
-            </div>
 
-            <div className="space-y-2 text-[11px] leading-relaxed">
-              <div className="text-slate-400"># Current System Simulation State:</div>
-              {isTampered ? (
-                <>
-                  <div className="text-rose-400 font-bold">
-                    [!] UNAUTHORIZED MUTATION DETECTED in off-chain database table `transactions`.
-                  </div>
-                  <div className="text-slate-300 pl-4">
-                    • Target Transaction ID: <span className="text-amber-300">tx-demo-01</span>
-                    <br />
-                    • Off-Chain Modified Amount: <span className="text-rose-400 font-bold">₹7,500.00</span> (was ₹2,500.00)
-                    <br />
-                    • Recalculated SHA-256 Digest: <span className="text-rose-300">e3b0c44298fc1c149afbf4c8996fb92427ae41e4...</span>
-                    <br />
-                    • Immutable Ledger Root (Block #1): <span className="text-emerald-300">7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1f...</span>
-                  </div>
-                  <div className="text-amber-400 font-semibold mt-2">
-                    [*] Cryptographic Assertion: SHA-256(offChainRecord) !== onChainMerkleRoot. Silent falsification completely prevented!
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="text-emerald-400 font-bold">
-                    [✓] 100% Cryptographic Match Across All 41 Anchored Transactions.
-                  </div>
-                  <div className="text-slate-300 pl-4">
-                    • All off-chain database records match their anchored SHA-256 block digests.
-                    • Fabric channel `fintech-audit-channel` consensus verified across 3 Raft nodes.
-                  </div>
-                </>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 font-mono text-[11px]">
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-1">
+                  <span className="text-[10px] uppercase text-[var(--cl-text-muted)] block">
+                    Recomputed SHA-256 (Live DB Record)
+                  </span>
+                  <p className="text-[var(--cl-text)] break-all">{txVerification.recalculatedHash}</p>
+                </div>
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-1">
+                  <span className="text-[10px] uppercase text-[var(--cl-text-muted)] block">
+                    Anchored Audit Digest (Rev #{txVerification.latestRevisionNumber ?? 1})
+                  </span>
+                  <p className="text-[var(--cl-primary)] break-all">
+                    {txVerification.blockchainHash}
+                  </p>
+                </div>
+              </div>
+
+              {txVerification.canonicalPayload && (
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-1 font-mono text-[11px]">
+                  <span className="text-[10px] uppercase text-[var(--cl-text-muted)] block">
+                    Deterministic Canonical Payload (Exact Decimal + Sorted Keys)
+                  </span>
+                  <p className="text-[var(--cl-text-secondary)] break-all">
+                    {txVerification.canonicalPayload}
+                  </p>
+                </div>
               )}
-            </div>
 
-            <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-slate-400 text-[10px]">
-                Click below to simulate or reset data tampering:
-              </span>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={handleToggleTamper}
-                  className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                    isTampered
-                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                      : 'bg-rose-600 hover:bg-rose-500 text-white'
-                  }`}
-                >
-                  {isTampered ? <RotateCcw className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
-                  <span>{isTampered ? 'Restore Legitimate Database' : 'Simulate Off-Chain Tampering'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
+              {txVerification.revisionHistory && txVerification.revisionHistory.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-[var(--cl-border)]">
+                  <h4 className="text-xs font-semibold text-[var(--cl-text)]">
+                    Append-Only Revision History ({txVerification.revisionHistory.length} anchor
+                    {txVerification.revisionHistory.length === 1 ? '' : 's'})
+                  </h4>
+                  <div className="space-y-2">
+                    {txVerification.revisionHistory.map((rev) => (
+                      <div
+                        key={rev.id}
+                        className="p-3 rounded-[var(--cl-radius-sm)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] font-mono text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <span className="font-semibold text-[var(--cl-text)]">
+                            Rev #{rev.revisionNumber} · Block #{rev.blockNumber} · {rev.eventType}
+                          </span>
+                          <p className="text-[var(--cl-text-muted)] break-all">
+                            {rev.sha256Hash}
+                          </p>
+                          {rev.correctionReason && (
+                            <p className="text-[var(--cl-text-secondary)] font-sans text-xs">
+                              {rev.correctionReason}
+                            </p>
+                          )}
+                        </div>
+                        <span className="text-[var(--cl-text-muted)] shrink-0">
+                          {formatDate(rev.timestamp)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </FinancialCard>
+          )}
         </div>
       )}
 
-      {activeTab === 'architecture' && (
-        <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs space-y-6 animate-in fade-in">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">
-              Technical Architecture & Cryptographic Security Model
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Transparent breakdown of how CipherLedger AI guarantees auditability while protecting private financial PII.
-            </p>
-          </div>
+      {/* TAB 3: ISOLATED TAMPER LAB */}
+      {activeTab === 'sandbox' && (
+        <div className="space-y-6">
+          <FinancialCard
+            title="Isolated Cryptographic Tamper Demonstration Sandbox"
+            subtitle="Executes live SHA-256 verification attacks against ephemeral synthetic records in memory. Zero real user transactions or database blocks are modified."
+            action={<StatusBadge tone="positive">ISOLATED · ZERO REAL DATA MUTATION</StatusBadge>}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {SANDBOX_SCENARIOS.map((sc) => {
+                const isSelected = selectedScenario === sc.id;
+                return (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    disabled={isRunningSandbox}
+                    data-testid={`sandbox-scenario-${sc.id}`}
+                    onClick={() => handleRunSandbox(sc.id)}
+                    className={`text-left p-4 rounded-[var(--cl-radius-md)] border transition-colors cursor-pointer space-y-1.5 ${
+                      isSelected
+                        ? 'bg-[var(--cl-ai-subtle)] border-[var(--cl-ai-border)]'
+                        : 'bg-[var(--cl-bg-elevated)] border-[var(--cl-border)] hover:border-[var(--cl-border-strong)]'
+                    }`}
+                  >
+                    <p className="text-xs font-semibold text-[var(--cl-text)]">{sc.label}</p>
+                    <p className="text-[11px] text-[var(--cl-text-muted)] leading-relaxed">
+                      {sc.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </FinancialCard>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="p-2 rounded-xl bg-emerald-100 text-emerald-800 w-fit">
-                <Database className="w-4 h-4" />
+          {sandboxResult && (
+            <FinancialCard
+              data-testid="tamper-sandbox-result"
+              className="space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge tone="negative">TAMPER DETECTED</StatusBadge>
+                    <StatusBadge tone="positive">
+                      Baseline Valid: {sandboxResult.baselineValid ? 'YES' : 'NO'}
+                    </StatusBadge>
+                    <StatusBadge tone="negative">
+                      Tampered Valid: {sandboxResult.tamperedValid ? 'YES' : 'NO'}
+                    </StatusBadge>
+                  </div>
+                  <h3 className="text-base font-bold text-[var(--cl-text)]">
+                    {sandboxResult.title}
+                  </h3>
+                  <p className="text-xs text-[var(--cl-text-secondary)]">
+                    {sandboxResult.summary}
+                  </p>
+                </div>
               </div>
-              <h4 className="text-xs font-bold text-slate-900">1. Private Tenant Partition</h4>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Raw transaction amounts, categories, and merchant names remain in the isolated private document database. They are never published in plaintext.
-              </p>
-            </div>
 
-            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="p-2 rounded-xl bg-purple-100 text-purple-700 w-fit">
-                <Key className="w-4 h-4" />
+              <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] space-y-1.5 font-mono text-xs">
+                <p className="text-[11px] font-bold text-[var(--cl-expense)] uppercase">
+                  Detected Cryptographic Violations (Failed Blocks:{' '}
+                  {sandboxResult.failedBlocks.map((b) => `#${b}`).join(', ')})
+                </p>
+                {sandboxResult.detectedViolations.map((v, i) => (
+                  <p key={i} className="text-[11px] text-[var(--cl-text)] break-all">
+                    • {v}
+                  </p>
+                ))}
               </div>
-              <h4 className="text-xs font-bold text-slate-900">2. Canonical JSON Normalization</h4>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Fields are sorted alphabetically and standardized (fixed 2 decimals, trimmed strings) before hashing to guarantee deterministic SHA-256 reproducibility.
-              </p>
-            </div>
 
-            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700 w-fit">
-                <ShieldCheck className="w-4 h-4" />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 font-mono text-[11px]">
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-1.5">
+                  <span className="text-[10px] uppercase font-semibold text-[var(--cl-primary)] block">
+                    Synthetic Baseline State (Before)
+                  </span>
+                  <pre className="text-[var(--cl-text-secondary)] whitespace-pre-wrap break-all">
+                    {JSON.stringify(sandboxResult.sampleBefore, null, 2)}
+                  </pre>
+                </div>
+                <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-1.5">
+                  <span className="text-[10px] uppercase font-semibold text-[var(--cl-expense)] block">
+                    Synthetic Tampered State (After)
+                  </span>
+                  <pre className="text-[var(--cl-text-secondary)] whitespace-pre-wrap break-all">
+                    {JSON.stringify(sandboxResult.sampleAfter, null, 2)}
+                  </pre>
+                </div>
               </div>
-              <h4 className="text-xs font-bold text-slate-900">3. Hyperledger Fabric Chaining</h4>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Each block seals the previous block hash into its Merkle root, making historic forgery mathematically impossible without invalidating every subsequent block.
-              </p>
-            </div>
-          </div>
+            </FinancialCard>
+          )}
+        </div>
+      )}
 
-          <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 text-xs flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-            <div>
-              <strong className="font-semibold">Academic & Enterprise Transparency Notice:</strong>
-              <p className="mt-0.5 text-blue-800 text-[11px] leading-relaxed">
-                This environment runs a live, permissioned Hyperledger Fabric-compatible in-memory adapter that enforces cryptographic SHA-256 chaining, Merkle tree recalculation, and multi-signature peer quorum simulation. No actual funds or ungrounded external networks are used.
-              </p>
+      {/* TAB 4: TRUST MODEL & SIGNED CHECKPOINTS */}
+      {activeTab === 'trust' && (
+        <div className="space-y-6">
+          <FinancialCard
+            title="Trust Model & Cryptographic Assumptions"
+            subtitle="Transparent architectural disclosure of what a local SHA-256 hash chain guarantees and its real threat boundaries"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+              <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+                <Database className="w-4 h-4 text-[var(--cl-primary)]" />
+                <h3 className="text-xs font-semibold text-[var(--cl-text)]">
+                  Local Append-Only Storage
+                </h3>
+                <p className="text-xs text-[var(--cl-text-secondary)] leading-relaxed">
+                  Serialized via PostgreSQL advisory locks (
+                  <code className="font-mono text-[11px] text-[var(--cl-text)]">
+                    pg_advisory_xact_lock
+                  </code>
+                  ) so concurrent ledger commits stay strictly ordered and atomic.
+                </p>
+              </div>
+              <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+                <Key className="w-4 h-4 text-[var(--cl-ai)]" />
+                <h3 className="text-xs font-semibold text-[var(--cl-text)]">
+                  Exact Monetary Canonicalization
+                </h3>
+                <p className="text-xs text-[var(--cl-text-secondary)] leading-relaxed">
+                  BigInt exact decimal formatting and deterministic key-sorted JSON ensure zero IEEE-754 rounding ambiguity across environments.
+                </p>
+              </div>
+              <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+                <AlertTriangle className="w-4 h-4 text-[var(--cl-warning)]" />
+                <h3 className="text-xs font-semibold text-[var(--cl-text)]">
+                  Privileged DB Threat Boundary
+                </h3>
+                <p className="text-xs text-[var(--cl-text-secondary)] leading-relaxed">
+                  A local hash chain alone cannot stop an attacker with unrestricted DB write access from rewriting history from Block #0. Archive signed checkpoints externally.
+                </p>
+              </div>
             </div>
-          </div>
+
+            <div className="p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--cl-text)]">
+                <Info className="w-4 h-4 text-[var(--cl-info)]" />
+                <span>Documented Security Assumptions</span>
+              </div>
+              <ul className="space-y-1.5 text-xs text-[var(--cl-text-secondary)] list-disc pl-5">
+                {(status?.trustAssumptions || []).map((item, idx) => (
+                  <li key={idx} className="leading-relaxed">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </FinancialCard>
+
+          <FinancialCard
+            title="Signed Ledger Checkpoints (External Anchoring Ready)"
+            subtitle="Create an HMAC-SHA256 signed snapshot of the current chain tip and export it to independent WORM or offline storage."
+            data-testid="checkpoints-panel"
+          >
+            <div className="flex flex-col sm:flex-row gap-3 mb-4">
+              <TextInput
+                value={externalRef}
+                onChange={(e) => setExternalRef(e.target.value)}
+                placeholder="Optional external archive note or URI (e.g. s3://worm-audit/2026-08)"
+                className="flex-1 text-xs"
+              />
+              <Button
+                variant="primary"
+                size="md"
+                isLoading={isCreatingCheckpoint}
+                leftIcon={<Key className="w-4 h-4" />}
+                onClick={handleCreateCheckpoint}
+                data-testid="create-checkpoint-btn"
+              >
+                Create Signed Checkpoint
+              </Button>
+            </div>
+
+            {checkpointNotice && (
+              <div
+                role="status"
+                className="mb-4 px-4 py-2.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-primary-subtle)] border border-[var(--cl-primary-border)] text-xs text-[var(--cl-primary)] font-medium"
+              >
+                {checkpointNotice}
+              </div>
+            )}
+
+            {checkpoints.length === 0 ? (
+              <EmptyState
+                icon={<Key className="w-5 h-5" />}
+                title="No signed checkpoints yet"
+                description="Generate a signed checkpoint to capture the current chain height and Merkle root for independent verification."
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {checkpoints.map((cp) => (
+                  <div
+                    key={cp.id}
+                    className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1 font-mono text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-[var(--cl-text)]">
+                          Block #{cp.blockNumber} ({cp.chainLength} blocks)
+                        </span>
+                        <StatusBadge tone={cp.signatureValid !== false ? 'positive' : 'negative'}>
+                          {cp.signatureValid !== false ? 'HMAC VALID' : 'SIGNATURE INVALID'}
+                        </StatusBadge>
+                        <StatusBadge tone="neutral">{cp.anchorType}</StatusBadge>
+                      </div>
+                      <p className="text-[var(--cl-text-secondary)] break-all">
+                        Root: {cp.merkleRoot}
+                      </p>
+                      <p className="text-[var(--cl-text-muted)] break-all">
+                        Sig ({cp.signatureAlgorithm}): {truncateHash(cp.signature, 16, 12)} ·{' '}
+                        {formatDate(cp.createdAt)}
+                      </p>
+                    </div>
+
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<Download className="w-3.5 h-3.5" />}
+                      onClick={() => handleDownloadCheckpoint(cp)}
+                      className="shrink-0"
+                    >
+                      Export JSON
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </FinancialCard>
         </div>
       )}
     </div>

@@ -617,7 +617,13 @@ subscriptionsRouter.post(
           merchant: sub.merchant,
         };
         const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-        onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+        const anchored = await blockchainAdapter.appendRecordAtomic({
+          eventType: 'TRANSACTION_RECORDED',
+          recordId: txId,
+          sha256Hash: blockchainHash,
+          userId,
+        });
+        onChainRecord = anchored.record;
 
         createdTx = {
           id: txId,

@@ -178,7 +178,12 @@ async function runProductionPostgresVerification() {
     merchant: 'Apple Store',
   };
   const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-  const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+  const { record: onChainRecord } = await blockchainAdapter.appendRecordAtomic({
+    eventType: 'TRANSACTION_RECORDED',
+    recordId: txId,
+    sha256Hash: blockchainHash,
+    userId: userAId,
+  });
 
   const txData = {
     id: txId,
@@ -238,7 +243,13 @@ async function runProductionPostgresVerification() {
   txData.amount = editedTxAmount;
   const newCanonical = { ...canonicalData, amount: editedTxAmount };
   const updatedHash = blockchainAdapter.computeCanonicalTransactionHash(newCanonical);
-  const updatedOnChain = blockchainAdapter.recordTransactionHash(txId, updatedHash);
+  const { record: updatedOnChain } = await blockchainAdapter.appendRecordAtomic({
+    eventType: 'TRANSACTION_CORRECTED',
+    recordId: txId,
+    sha256Hash: updatedHash,
+    userId: userAId,
+    correctionReason: 'PostgreSQL integration edit verification',
+  });
   txData.blockchainHash = updatedHash;
   txData.blockNumber = updatedOnChain.blockNumber;
 

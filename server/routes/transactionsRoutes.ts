@@ -243,7 +243,12 @@ transactionsRouter.post(
         category: 'Other',
         merchant: toAcc.name,
       });
-      const outRecord = blockchainAdapter.recordTransactionHash(outId, outHash);
+      const { record: outRecord } = await blockchainAdapter.appendRecordAtomic({
+        eventType: 'TRANSACTION_RECORDED',
+        recordId: outId,
+        sha256Hash: outHash,
+        userId,
+      });
 
       const inHash = blockchainAdapter.computeCanonicalTransactionHash({
         id: inId,
@@ -254,7 +259,12 @@ transactionsRouter.post(
         category: 'Other',
         merchant: fromAcc.name,
       });
-      const inRecord = blockchainAdapter.recordTransactionHash(inId, inHash);
+      const { record: inRecord } = await blockchainAdapter.appendRecordAtomic({
+        eventType: 'TRANSACTION_RECORDED',
+        recordId: inId,
+        sha256Hash: inHash,
+        userId,
+      });
 
       const outgoingTransaction: Transaction = {
         id: outId,
@@ -628,7 +638,12 @@ transactionsRouter.post(
       };
 
       const blockchainHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-      const onChainRecord = blockchainAdapter.recordTransactionHash(txId, blockchainHash);
+      const { record: onChainRecord } = await blockchainAdapter.appendRecordAtomic({
+        eventType: 'TRANSACTION_RECORDED',
+        recordId: txId,
+        sha256Hash: blockchainHash,
+        userId,
+      });
 
       const now = new Date().toISOString();
       const newTx: Transaction = {
@@ -801,7 +816,13 @@ transactionsRouter.post(
             category: 'Other',
             merchant: String(r.merchant || 'Transfer Reversal'),
           });
-          const rec = blockchainAdapter.recordTransactionHash(revId, hash);
+          const { record: rec } = await blockchainAdapter.appendRecordAtomic({
+            eventType: 'TRANSACTION_REVERSED',
+            recordId: revId,
+            sha256Hash: hash,
+            userId,
+            correctionReason: `Reversal of ${String(r.id)}: ${reason}`,
+          });
           ledgerRecords.push(rec);
 
           reversalTransactions.push({
@@ -860,7 +881,13 @@ transactionsRouter.post(
           category: origTx.category,
           merchant: origTx.merchant,
         });
-        const rec = blockchainAdapter.recordTransactionHash(revId, hash);
+        const { record: rec } = await blockchainAdapter.appendRecordAtomic({
+          eventType: 'TRANSACTION_REVERSED',
+          recordId: revId,
+          sha256Hash: hash,
+          userId,
+          correctionReason: `Reversal of ${origTx.id}: ${reason}`,
+        });
         ledgerRecords.push(rec);
 
         reversalTransactions.push({
@@ -1138,7 +1165,13 @@ async function handleUpdateTransaction(req: AuthenticatedRequest, res: Response)
       merchant: tx.merchant,
     };
     const newHash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-    const onChainRecord = blockchainAdapter.recordTransactionHash(tx.id, newHash);
+    const { record: onChainRecord } = await blockchainAdapter.appendRecordAtomic({
+      eventType: 'TRANSACTION_CORRECTED',
+      recordId: tx.id,
+      sha256Hash: newHash,
+      userId: tx.userId,
+      correctionReason: 'Append-only transaction modification anchor',
+    });
 
     tx.blockchainHash = newHash;
     tx.blockNumber = onChainRecord.blockNumber;
@@ -1317,7 +1350,12 @@ transactionsRouter.post('/import', async (req: AuthenticatedRequest, res: Respon
       };
 
       const hash = blockchainAdapter.computeCanonicalTransactionHash(canonicalData);
-      const onChainRecord = blockchainAdapter.recordTransactionHash(txId, hash);
+      const { record: onChainRecord } = await blockchainAdapter.appendRecordAtomic({
+        eventType: 'TRANSACTION_RECORDED',
+        recordId: txId,
+        sha256Hash: hash,
+        userId,
+      });
 
       const nowIso = new Date().toISOString();
       const newTx: Transaction = {
