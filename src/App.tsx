@@ -23,6 +23,7 @@ import { CommandMenu } from './components/common/CommandMenu';
 import { ProductWalkthrough } from './components/common/ProductWalkthrough';
 import { MetricCardsGridSkeleton, TableSkeleton } from './components/common/Skeleton';
 import { OfflineBanner, ToastViewport } from './components/ui';
+import { PwaStatusBar } from './components/pwa/PwaStatusBar';
 
 // Code-split secondary modules to keep initial bundle lean
 const CalendarView = lazy(() =>
@@ -225,10 +226,16 @@ const AppContent: React.FC = () => {
   if (activeTab === 'terms') {
     return (
       <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)] p-4 sm:p-6 flex flex-col justify-between">
+        <a href="#main-content" className="cl-skip-link">
+          Skip to main content
+        </a>
         <OfflineBanner />
-        <Suspense fallback={<ViewLoadingFallback />}>
-          <TermsOfServiceView />
-        </Suspense>
+        <PwaStatusBar />
+        <main id="main-content" tabIndex={-1} className="focus:outline-none">
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <TermsOfServiceView />
+          </Suspense>
+        </main>
         <ToastViewport />
       </div>
     );
@@ -237,10 +244,16 @@ const AppContent: React.FC = () => {
   if (activeTab === 'privacy') {
     return (
       <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)] p-4 sm:p-6 flex flex-col justify-between">
+        <a href="#main-content" className="cl-skip-link">
+          Skip to main content
+        </a>
         <OfflineBanner />
-        <Suspense fallback={<ViewLoadingFallback />}>
-          <PrivacyPolicyView />
-        </Suspense>
+        <PwaStatusBar />
+        <main id="main-content" tabIndex={-1} className="focus:outline-none">
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <PrivacyPolicyView />
+          </Suspense>
+        </main>
         <ToastViewport />
       </div>
     );
@@ -249,7 +262,11 @@ const AppContent: React.FC = () => {
   if (!isAuthenticated || activeTab === 'landing') {
     return (
       <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)]">
+        <a href="#main-content" className="cl-skip-link">
+          Skip to main content
+        </a>
         <OfflineBanner />
+        <PwaStatusBar />
         <LandingPage
           onEnterApp={() => {
             if (isAuthenticated) {
@@ -314,7 +331,11 @@ const AppContent: React.FC = () => {
 
   return (
     <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)] flex flex-col">
+      <a href="#main-content" className="cl-skip-link">
+        Skip to main content
+      </a>
       <OfflineBanner />
+      <PwaStatusBar />
       {(isDemoMode || user?.id === 'usr-demo-fintech-01') && <DemoBanner />}
 
       <Navbar onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)} />
@@ -324,7 +345,11 @@ const AppContent: React.FC = () => {
         <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
         <div className="flex-1 min-w-0 flex flex-col">
-          <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10">
+          <main
+            id="main-content"
+            tabIndex={-1}
+            className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 cl-safe-main-bottom focus:outline-none"
+          >
             <Suspense fallback={<ViewLoadingFallback />}>{renderActiveView()}</Suspense>
           </main>
 

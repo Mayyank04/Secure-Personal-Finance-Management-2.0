@@ -53,6 +53,7 @@ export interface UserProfile {
     analyticsPermission: boolean;
     blockchainAuditConsent: boolean;
   };
+  retentionDays?: number;
   onboardingCompleted: boolean;
 }
 

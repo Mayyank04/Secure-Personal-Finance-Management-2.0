@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { User, UserProfile, NotificationItem, Transaction } from '../types';
 import { api } from '../lib/api';
+import { clearPwaCaches } from '../lib/pwa';
 
 export type NavigationTab =
   | 'landing'
@@ -375,6 +376,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch {
       // ignore logout transport error; still clear local state
     }
+    clearPwaCaches();
     try {
       if (currentUserId) {
         window.sessionStorage.removeItem(`cl_onboarding_draft_${currentUserId}`);

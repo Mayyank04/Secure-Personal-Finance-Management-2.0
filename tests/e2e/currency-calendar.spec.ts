@@ -154,13 +154,10 @@ test.describe('Phase 16 — Currency Converter & Financial Calendar E2E', () => 
     await page.reload();
 
     // 1. Navigate to Financial Calendar
-    await expect(page.getByRole('button', { name: /Calendar/i }).first()).toBeVisible({
+    await expect(page.getByRole('button', { name: 'Calendar', exact: true })).toBeVisible({
       timeout: 15000,
     });
-    await page
-      .getByRole('button', { name: /Calendar/i })
-      .first()
-      .click();
+    await page.getByRole('button', { name: 'Calendar', exact: true }).click();
     await expect(page.getByTestId('calendar-view')).toBeVisible();
     await expect(page.getByTestId('calendar-month-grid')).toBeVisible();
 

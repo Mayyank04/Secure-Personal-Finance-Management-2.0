@@ -1350,7 +1350,7 @@ export const DashboardView: React.FC = () => {
                       'Health scores are informational indicators based strictly on recorded accounts, budgets, transactions, and loans.',
                   })
                 }
-                aria-label="Inspect financial health calculation methodology"
+                aria-label={`Financial health score ${data.financialHealth.score}/100 — inspect calculation methodology`}
                 className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--cl-radius-sm)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] text-xs font-mono font-semibold text-[var(--cl-primary)] hover:border-[var(--cl-primary-border)] cursor-pointer"
               >
                 <Activity className="w-3.5 h-3.5" />

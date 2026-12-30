@@ -122,7 +122,7 @@ test.describe('Phase 15 — Receipt OCR Vault, Scanner & Voice Expense Entry E2E
 
     // 2. Navigate to Transactions & test Voice Expense modal (denied mic permission + noisy input + manual text)
     await page.getByRole('button', { name: /^Transactions$/i }).click();
-    await expect(page.getByRole('button', { name: /Voice/i }).first()).toBeVisible({
+    await expect(page.getByRole('button', { name: 'Voice', exact: true })).toBeVisible({
       timeout: 10000,
     });
 
@@ -137,7 +137,7 @@ test.describe('Phase 15 — Receipt OCR Vault, Scanner & Voice Expense Entry E2E
       });
     });
 
-    await page.getByRole('button', { name: /Voice/i }).first().click();
+    await page.getByRole('button', { name: 'Voice', exact: true }).click();
     await expect(page.getByTestId('voice-expense-modal')).toBeVisible();
 
     // Click mic -> must surface Denied state & clear error alert

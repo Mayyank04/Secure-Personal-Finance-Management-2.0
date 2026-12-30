@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useRef } from 'react';
 import {
   LayoutDashboard,
   Receipt,
@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useAuth, NavigationTab } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 interface SidebarProps {
   isOpen?: boolean;
@@ -40,15 +41,9 @@ interface NavItem {
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => {
   const { activeTab, setActiveTab } = useAuth();
   const { isSidebarCollapsed, toggleSidebarCollapsed } = useTheme();
+  const asideRef = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && onClose) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  useFocusTrap(asideRef, isOpen, onClose);
 
   const sections: { title: string; items: NavItem[] }[] = [
     {
@@ -108,8 +103,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
       )}
 
       <aside
+        ref={asideRef}
+        role={isOpen ? 'dialog' : undefined}
+        aria-modal={isOpen ? true : undefined}
         aria-label="Primary navigation"
-        className={`fixed lg:sticky top-0 lg:top-16 left-0 z-50 lg:z-30 h-screen lg:h-[calc(100vh-4rem)] shrink-0 bg-[var(--cl-surface)] border-r border-[var(--cl-border)] flex flex-col justify-between transition-[width,transform] duration-200 ease-out ${
+        className={`fixed lg:sticky top-0 lg:top-16 left-0 z-50 lg:z-30 h-screen lg:h-[calc(100vh-4rem)] shrink-0 bg-[var(--cl-surface)] border-r border-[var(--cl-border)] flex flex-col justify-between transition-[width,transform] duration-200 ease-out cl-safe-top ${
           isSidebarCollapsed ? 'w-64 lg:w-[74px]' : 'w-64'
         } ${isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
@@ -127,9 +125,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
             type="button"
             onClick={onClose}
             aria-label="Close navigation menu"
-            className="p-2 rounded-[var(--cl-radius-md)] text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] cursor-pointer"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[var(--cl-radius-md)] text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 

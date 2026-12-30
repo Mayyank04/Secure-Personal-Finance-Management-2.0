@@ -20,6 +20,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
 import { Button, StatusBadge } from '../ui';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 const SIGNUP_DRAFT_KEY = 'cl_signup_draft';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -113,6 +114,7 @@ export const AuthModal: React.FC = () => {
   const [isResendingVerify, setIsResendingVerify] = useState<boolean>(false);
   const [resendNotice, setResendNotice] = useState<string | null>(null);
   const autoVerifiedTokenRef = useRef<string | null>(null);
+  const modalCardRef = useRef<HTMLDivElement>(null);
 
   // Hydrate signup draft (non-sensitive fields only) when opening signup
   useEffect(() => {
@@ -208,29 +210,21 @@ export const AuthModal: React.FC = () => {
     }
   }, [isAuthModalOpen, authModalMode, authActionToken, executeEmailVerification]);
 
-  // Escape key closes modal cleanly
-  useEffect(() => {
-    if (!isAuthModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isLoading) {
-        setIsAuthModalOpen(false);
-        setShowMfaStep(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isAuthModalOpen, isLoading, setIsAuthModalOpen]);
-
-  if (!isAuthModalOpen) return null;
-
-  const closeModal = () => {
+  const handleTrapClose = useCallback(() => {
     if (isLoading) return;
     setIsAuthModalOpen(false);
     setShowMfaStep(false);
     setError(null);
     setErrorCode(null);
     setCanRetry(false);
-  };
+  }, [isLoading, setIsAuthModalOpen]);
+
+  // Focus trap + Escape key handling (WCAG 2.2 AA dialog management)
+  useFocusTrap(modalCardRef, isAuthModalOpen, handleTrapClose);
+
+  if (!isAuthModalOpen) return null;
+
+  const closeModal = handleTrapClose;
 
   const switchMode = (
     nextMode: 'login' | 'signup' | 'forgot' | 'reset' | 'verify-email'
@@ -473,7 +467,10 @@ export const AuthModal: React.FC = () => {
         if (e.target === e.currentTarget) closeModal();
       }}
     >
-      <div className="relative w-full max-w-md bg-[var(--cl-surface)] border border-[var(--cl-border-strong)] rounded-[var(--cl-radius-xl)] shadow-[var(--cl-shadow-lg)] overflow-hidden my-auto">
+      <div
+        ref={modalCardRef}
+        className="relative w-full max-w-md bg-[var(--cl-surface)] border border-[var(--cl-border-strong)] rounded-[var(--cl-radius-xl)] shadow-[var(--cl-shadow-lg)] overflow-hidden my-auto"
+      >
         {/* Header */}
         <div className="px-6 py-4 border-b border-[var(--cl-border)] bg-[var(--cl-surface-2)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -506,7 +503,9 @@ export const AuthModal: React.FC = () => {
           {/* Actionable Error Alert with Retry & Contextual Recovery */}
           {error && (
             <div
+              id="auth-form-error"
               role="alert"
+              aria-live="assertive"
               data-testid="auth-error-alert"
               className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-[var(--cl-expense)] text-xs space-y-2.5"
             >
@@ -810,6 +809,8 @@ export const AuthModal: React.FC = () => {
                       type="email"
                       required
                       autoComplete="email"
+                      aria-invalid={Boolean(error) || undefined}
+                      aria-describedby={error ? 'auth-form-error' : undefined}
                       disabled={isLoading}
                       value={email}
                       onChange={(e) => {
@@ -849,6 +850,8 @@ export const AuthModal: React.FC = () => {
                       id="auth-password"
                       type={showPassword ? 'text' : 'password'}
                       required
+                      aria-invalid={Boolean(error) || undefined}
+                      aria-describedby={error ? 'auth-form-error' : undefined}
                       autoComplete={
                         authModalMode === 'login' ? 'current-password' : 'new-password'
                       }

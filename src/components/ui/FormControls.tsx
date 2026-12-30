@@ -66,7 +66,7 @@ export const TextInput: React.FC<TextInputProps> = ({
       )}
       <input
         aria-invalid={hasError || undefined}
-        className={`w-full h-10 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border text-sm text-[var(--cl-text)] placeholder:text-[var(--cl-text-muted)] transition-colors focus:outline-none focus:border-[var(--cl-primary)] ${
+        className={`w-full h-11 sm:h-10 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border text-sm text-[var(--cl-text)] placeholder:text-[var(--cl-text-muted)] transition-colors focus:outline-none focus:border-[var(--cl-primary)] ${
           hasError ? 'border-[var(--cl-expense)]' : 'border-[var(--cl-border-strong)]'
         } ${prefixNode ? 'pl-8 pr-3' : 'px-3'} ${className}`}
         {...rest}
@@ -88,7 +88,7 @@ export const SelectInput: React.FC<SelectInputProps> = ({
   return (
     <select
       aria-invalid={hasError || undefined}
-      className={`w-full h-10 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border px-3 text-sm text-[var(--cl-text)] transition-colors focus:outline-none focus:border-[var(--cl-primary)] cursor-pointer ${
+      className={`w-full h-11 sm:h-10 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border px-3 text-sm text-[var(--cl-text)] transition-colors focus:outline-none focus:border-[var(--cl-primary)] cursor-pointer ${
         hasError ? 'border-[var(--cl-expense)]' : 'border-[var(--cl-border-strong)]'
       } ${className}`}
       {...rest}

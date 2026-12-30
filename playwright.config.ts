@@ -25,6 +25,20 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
       },
     },
+    {
+      name: 'firefox',
+      testMatch: /mobile-pwa-accessibility\.spec\.ts/,
+      use: {
+        ...devices['Desktop Firefox'],
+      },
+    },
+    {
+      name: 'webkit',
+      testMatch: /mobile-pwa-accessibility\.spec\.ts/,
+      use: {
+        ...devices['Desktop Safari'],
+      },
+    },
   ],
   webServer: {
     command: 'node dist/server/index.cjs',

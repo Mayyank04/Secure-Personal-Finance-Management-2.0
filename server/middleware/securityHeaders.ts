@@ -172,7 +172,7 @@ const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; fo
 const DOCS_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'";
 const APP_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://api.exchangerate-api.com https://open.er-api.com; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' https://api.exchangerate-api.com https://open.er-api.com; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
 
 export function securityHeadersMiddleware(req: Request, res: Response, next: NextFunction): void {
   const cfg = getEnvConfig();
@@ -196,6 +196,13 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
     res.setHeader('Expires', '0');
   } else {
     res.setHeader('Content-Security-Policy', APP_CSP);
+    if (reqPath === '/sw.js') {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+    } else if (reqPath === '/manifest.webmanifest') {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    }
   }
 
   if (cfg.isProduction) {

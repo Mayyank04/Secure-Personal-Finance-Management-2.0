@@ -130,12 +130,14 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
           <button
             type="button"
             onClick={() => setIsCommandMenuOpen(true)}
-            aria-label="Open command palette and global search"
             className="w-full h-9 flex items-center gap-2.5 px-3 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] hover:bg-[var(--cl-surface-2)] border border-[var(--cl-border)] hover:border-[var(--cl-border-strong)] text-xs text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] transition-colors cursor-pointer"
           >
-            <Search className="w-3.5 h-3.5 shrink-0" />
+            <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="flex-1 text-left truncate">Search accounts, transactions, or commands...</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-[var(--cl-surface)] border border-[var(--cl-border)] text-[10px] font-mono text-[var(--cl-text-secondary)] font-semibold">
+            <kbd
+              aria-hidden="true"
+              className="px-1.5 py-0.5 rounded bg-[var(--cl-surface)] border border-[var(--cl-border)] text-[10px] font-mono text-[var(--cl-text-secondary)] font-semibold"
+            >
               ⌘K
             </kbd>
           </button>
@@ -158,11 +160,11 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
             <button
               type="button"
               onClick={() => setShowQuickActions((v) => !v)}
-              aria-label="Open quick actions"
+              aria-label="Quick Add — Open quick actions"
               aria-expanded={showQuickActions}
               className="h-9 px-2.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-primary)] hover:bg-[var(--cl-primary-hover)] text-[var(--cl-primary-fg)] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
               <span className="hidden xl:inline">Quick Add</span>
             </button>
             <GlobalQuickActionMenu
@@ -232,14 +234,14 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
           <button
             type="button"
             onClick={() => setIsChatOpen(!isChatOpen)}
-            aria-label="Toggle AI Financial Assistant"
+            aria-label="Ask AI — Financial Assistant"
             aria-pressed={isChatOpen}
             className={`hidden sm:flex h-9 px-3 rounded-[var(--cl-radius-md)] text-xs font-semibold items-center gap-1.5 border transition-colors cursor-pointer ${isChatOpen
               ? 'bg-[var(--cl-ai)] text-[var(--cl-ai-fg)] border-transparent'
               : 'bg-[var(--cl-ai-subtle)] text-[var(--cl-ai)] border-[var(--cl-ai-border)] hover:bg-[var(--cl-ai)] hover:text-[var(--cl-ai-fg)]'
               }`}
           >
-            <Bot className="w-3.5 h-3.5 shrink-0" />
+            <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>Ask AI</span>
           </button>
 
@@ -359,11 +361,15 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
               <button
                 type="button"
                 onClick={() => setShowUserMenu((v) => !v)}
-                aria-label="Account menu"
                 aria-expanded={showUserMenu}
+                aria-haspopup="menu"
                 className="flex items-center gap-2 p-1 rounded-[var(--cl-radius-md)] hover:bg-[var(--cl-surface-2)] transition-colors border border-transparent hover:border-[var(--cl-border)] cursor-pointer"
               >
-                <div className="w-7 h-7 rounded-[var(--cl-radius-sm)] bg-[var(--cl-primary-subtle)] border border-[var(--cl-primary-border)] flex items-center justify-center text-xs font-bold text-[var(--cl-primary)]">
+                <span className="sr-only">Account menu</span>
+                <div
+                  aria-hidden="true"
+                  className="w-7 h-7 rounded-[var(--cl-radius-sm)] bg-[var(--cl-primary-subtle)] border border-[var(--cl-primary-border)] flex items-center justify-center text-xs font-bold text-[var(--cl-primary)]"
+                >
                   {user.name.slice(0, 2).toUpperCase()}
                 </div>
                 <div className="hidden xl:block text-left pr-1">
@@ -374,7 +380,10 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
                     {user.mfaEnabled ? 'MFA Active' : 'Session Active'}
                   </div>
                 </div>
-                <ChevronDown className="w-3.5 h-3.5 text-[var(--cl-text-muted)] hidden sm:block" />
+                <ChevronDown
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-[var(--cl-text-muted)] hidden sm:block"
+                />
               </button>
             ) : (
               <div className="flex items-center gap-1.5">
