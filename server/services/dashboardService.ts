@@ -311,11 +311,11 @@ export function computeDashboardOverview(input: DashboardComputationInput) {
 
     let accAssetMinor = 0;
     let accLiabMinor = 0;
-    if (acc.accountType === 'CREDIT_CARD') {
+    if (acc.accountType === 'CREDIT_CARD' || acc.accountType === 'LIABILITY') {
       if (curBalMinor < 0) {
         accLiabMinor = Math.abs(curBalMinor);
       } else if (curBalMinor > 0) {
-        // Positive credit card balance represents credit overpayment
+        // Positive credit/liability balance represents credit overpayment
         accAssetMinor = curBalMinor;
       }
     } else {

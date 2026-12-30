@@ -1,109 +1,225 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Building2,
   CreditCard,
   Wallet,
-  ArrowUpRight,
-  ArrowDownLeft,
   Plus,
   RefreshCw,
   ShieldCheck,
   CheckCircle2,
   AlertTriangle,
-  ExternalLink,
-  Layers,
   ChevronRight,
   Trash2,
   Edit2,
-  DollarSign,
   TrendingUp,
   Landmark,
   Smartphone,
   Banknote,
-  PieChart,
+  Archive,
+  RotateCcw,
+  Scale,
+  X,
+  PiggyBank,
+  Briefcase,
+  FileWarning,
+  Info,
 } from 'lucide-react';
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from 'recharts';
 import { api } from '../../lib/api';
-import { FinancialAccount, AccountType, AccountStatus, Transaction } from '../../types';
+import { FinancialAccount, AccountType, Transaction } from '../../types';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
+import { formatCurrency, formatCompactCurrency, formatDate } from '../../lib/utils';
 import { MetricCardsGridSkeleton } from '../common/Skeleton';
+import {
+  Button,
+  ChartContainer,
+  CurrencyValue,
+  EmptyState,
+  ErrorState,
+  FinancialCard,
+  MetricStatCard,
+  StatusBadge,
+} from '../ui';
+
+const ACCOUNT_TYPE_META: Record<
+  AccountType,
+  { label: string; group: 'DEPOSIT' | 'CREDIT' | 'ASSET' | 'LIABILITY'; icon: React.FC<{ className?: string }> }
+> = {
+  BANK: { label: 'Bank Account', group: 'DEPOSIT', icon: Landmark },
+  SAVINGS: { label: 'Savings Account', group: 'DEPOSIT', icon: PiggyBank },
+  CASH: { label: 'Cash Wallet', group: 'DEPOSIT', icon: Banknote },
+  UPI: { label: 'UPI / Instant', group: 'DEPOSIT', icon: Smartphone },
+  DEBIT_CARD: { label: 'Debit Card', group: 'DEPOSIT', icon: CreditCard },
+  CREDIT_CARD: { label: 'Credit Card', group: 'CREDIT', icon: CreditCard },
+  INVESTMENT: { label: 'Investment', group: 'ASSET', icon: TrendingUp },
+  ASSET: { label: 'Real / Other Asset', group: 'ASSET', icon: Briefcase },
+  LIABILITY: { label: 'Liability / Payable', group: 'LIABILITY', icon: FileWarning },
+};
+
+const FILTER_TABS: Array<{ id: string; label: string }> = [
+  { id: 'ALL', label: 'All Active' },
+  { id: 'BANK', label: 'Bank' },
+  { id: 'SAVINGS', label: 'Savings' },
+  { id: 'CASH', label: 'Cash' },
+  { id: 'UPI', label: 'UPI' },
+  { id: 'CREDIT_CARD', label: 'Credit Cards' },
+  { id: 'ASSET_GROUP', label: 'Investments & Assets' },
+  { id: 'LIABILITY', label: 'Liabilities' },
+];
+
+type AccountsSummaryState = {
+  totalAssets: number;
+  totalAccountLiabilities: number;
+  totalLoanLiabilities: number;
+  totalLiabilities: number;
+  netLiquidBalance: number;
+  totalNetWorth: number;
+  availableBalance: number;
+  accountCount: number;
+  activeAccountCount: number;
+  archivedAccountCount: number;
+  accountsByCurrency: Array<{
+    currency: string;
+    accountCount: number;
+    assets: number;
+    liabilities: number;
+    netBalance: number;
+    availableBalance: number;
+  }>;
+  hasMultipleCurrencies: boolean;
+};
+
+type AccountHistoryData = Awaited<ReturnType<typeof api.getAccountHistory>>;
+
+function makeIdempotencyKey(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export const AccountsView: React.FC = () => {
-  const { currency, openVerifyModal } = useAuth();
+  const { currency: defaultCurrency, openVerifyModal, setActiveTab } = useAuth();
+  const { resolvedTheme, isPrivacyMasked, pushToast } = useTheme();
+
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
-  const [summary, setSummary] = useState<{
-    totalAssets: number;
-    totalLiabilities: number;
-    netLiquidBalance: number;
-    accountCount: number;
-  }>({ totalAssets: 0, totalLiabilities: 0, netLiquidBalance: 0, accountCount: 0 });
+  const [summary, setSummary] = useState<AccountsSummaryState>({
+    totalAssets: 0,
+    totalAccountLiabilities: 0,
+    totalLoanLiabilities: 0,
+    totalLiabilities: 0,
+    netLiquidBalance: 0,
+    totalNetWorth: 0,
+    availableBalance: 0,
+    accountCount: 0,
+    activeAccountCount: 0,
+    archivedAccountCount: 0,
+    accountsByCurrency: [],
+    hasMultipleCurrencies: false,
+  });
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState<string>('ALL');
+  const [showArchived, setShowArchived] = useState<boolean>(false);
 
+  // Create / Edit modal state
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [editingAccount, setEditingAccount] = useState<FinancialAccount | null>(null);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [formState, setFormState] = useState({
     name: '',
     institution: '',
     accountType: 'BANK' as AccountType,
+    currency: defaultCurrency || 'INR',
     maskedIdentifier: '',
-    openingBalance: '',
+    openingBalance: '0',
     creditLimit: '',
   });
 
-  const [isSandboxOpen, setIsSandboxOpen] = useState<boolean>(false);
-  const [providers, setProviders] = useState<any[]>([]);
-  const [selectedProvider, setSelectedProvider] = useState<any | null>(null);
-  const [syncPreview, setSyncPreview] = useState<any | null>(null);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
-  const [selectedSyncRows, setSelectedSyncRows] = useState<string[]>([]);
-  const [targetSyncAccountId, setTargetSyncAccountId] = useState<string>('');
-  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  // Accessible Delete confirmation dialog state (no window.confirm)
+  const [deleteTarget, setDeleteTarget] = useState<FinancialAccount | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
-  const [inspectedAccount, setInspectedAccount] = useState<FinancialAccount | null>(null);
-  const [accountTransactions, setAccountTransactions] = useState<Transaction[]>([]);
-  const [loadingTx, setLoadingTx] = useState<boolean>(false);
+  // Account History & Reconciliation inspector
+  const [inspectedAccountId, setInspectedAccountId] = useState<string | null>(null);
+  const [historyData, setHistoryData] = useState<AccountHistoryData | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+  const [reconcileTargetInput, setReconcileTargetInput] = useState<string>('');
+  const [reconcileNote, setReconcileNote] = useState<string>('');
+  const [isReconciling, setIsReconciling] = useState<boolean>(false);
+  const [reconcileError, setReconcileError] = useState<string | null>(null);
 
-  const fetchAccounts = async () => {
+  const fetchAccounts = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await api.getAccounts();
+      setError(null);
+      const res = await api.getAccounts(true);
       setAccounts(res.accounts || []);
       setSummary({
-        totalAssets: res.totalAssets || 0,
-        totalLiabilities: res.totalLiabilities || 0,
-        netLiquidBalance: res.netLiquidBalance || 0,
-        accountCount: res.accountCount || 0,
+        totalAssets: res.totalAssets ?? 0,
+        totalAccountLiabilities: res.totalAccountLiabilities ?? res.totalLiabilities ?? 0,
+        totalLoanLiabilities: res.totalLoanLiabilities ?? 0,
+        totalLiabilities: res.totalLiabilities ?? 0,
+        netLiquidBalance: res.netLiquidBalance ?? 0,
+        totalNetWorth: res.totalNetWorth ?? res.netLiquidBalance ?? 0,
+        availableBalance: res.availableBalance ?? res.netLiquidBalance ?? 0,
+        accountCount: res.accountCount ?? 0,
+        activeAccountCount: res.activeAccountCount ?? 0,
+        archivedAccountCount: res.archivedAccountCount ?? 0,
+        accountsByCurrency: res.accountsByCurrency || [],
+        hasMultipleCurrencies: Boolean(res.hasMultipleCurrencies),
       });
-    } catch (err) {
-      console.error(err);
+    } catch (err: unknown) {
+      setError(
+        (err as { message?: string })?.message ||
+          'Unable to load financial accounts. Please retry.'
+      );
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const fetchProviders = async () => {
-    try {
-      const res = await api.getSandboxProviders();
-      setProviders(res.providers || []);
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  }, []);
 
   useEffect(() => {
     fetchAccounts();
-    fetchProviders();
+  }, [fetchAccounts]);
+
+  const loadAccountHistory = useCallback(async (accountId: string) => {
+    setInspectedAccountId(accountId);
+    setLoadingHistory(true);
+    setReconcileError(null);
+    try {
+      const res = await api.getAccountHistory(accountId);
+      setHistoryData(res);
+      setReconcileTargetInput(String(res.reconciliation.expectedBalance));
+      setReconcileNote('');
+    } catch (err: unknown) {
+      setReconcileError(
+        (err as { message?: string })?.message || 'Unable to load account history.'
+      );
+    } finally {
+      setLoadingHistory(false);
+    }
   }, []);
 
   const handleOpenCreateModal = () => {
     setEditingAccount(null);
+    setFormError(null);
     setFormState({
       name: '',
       institution: '',
       accountType: 'BANK',
+      currency: defaultCurrency || 'INR',
       maskedIdentifier: '',
-      openingBalance: '',
+      openingBalance: '0',
       creditLimit: '',
     });
     setIsModalOpen(true);
@@ -111,771 +227,1149 @@ export const AccountsView: React.FC = () => {
 
   const handleOpenEditModal = (acc: FinancialAccount) => {
     setEditingAccount(acc);
+    setFormError(null);
+    const isLiability = acc.accountType === 'CREDIT_CARD' || acc.accountType === 'LIABILITY';
     setFormState({
       name: acc.name,
       institution: acc.institution,
       accountType: acc.accountType,
+      currency: acc.currency || defaultCurrency || 'INR',
       maskedIdentifier: acc.maskedIdentifier,
-      openingBalance: acc.openingBalance.toString(),
-      creditLimit: acc.creditLimit ? acc.creditLimit.toString() : '',
+      openingBalance: isLiability
+        ? String(Math.abs(acc.openingBalance))
+        : String(acc.openingBalance),
+      creditLimit: acc.creditLimit ? String(acc.creditLimit) : '',
     });
     setIsModalOpen(true);
   };
 
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+    setFormError(null);
+
+    if (!formState.name.trim()) {
+      setFormError('Account name is required.');
+      return;
+    }
+    if (!formState.institution.trim()) {
+      setFormError('Institution or custodian name is required.');
+      return;
+    }
+
+    const rawOpening = Number(formState.openingBalance || 0);
+    if (!Number.isFinite(rawOpening)) {
+      setFormError('Opening balance must be a valid number.');
+      return;
+    }
+
+    const isLiabilityType =
+      formState.accountType === 'CREDIT_CARD' || formState.accountType === 'LIABILITY';
+    // Store initial balance owed on credit/liability accounts as negative signed balance
+    const signedOpeningBalance =
+      isLiabilityType && rawOpening > 0 ? -Math.abs(rawOpening) : rawOpening;
+
+    if (!isLiabilityType && signedOpeningBalance < 0) {
+      setFormError('Opening balance cannot be negative for deposit or asset accounts.');
+      return;
+    }
+
+    const parsedLimit =
+      formState.accountType === 'CREDIT_CARD' && formState.creditLimit.trim() !== ''
+        ? Number(formState.creditLimit)
+        : undefined;
+    if (parsedLimit !== undefined && (!Number.isFinite(parsedLimit) || parsedLimit <= 0)) {
+      setFormError('Credit limit must be greater than zero.');
+      return;
+    }
+
+    setIsSaving(true);
     try {
       if (editingAccount) {
         await api.updateAccount(editingAccount.id, {
-          name: formState.name,
-          institution: formState.institution,
-          maskedIdentifier: formState.maskedIdentifier,
-          creditLimit: formState.creditLimit ? Number(formState.creditLimit) : undefined,
+          name: formState.name.trim(),
+          institution: formState.institution.trim(),
+          accountType: formState.accountType,
+          currency: formState.currency,
+          maskedIdentifier: formState.maskedIdentifier.trim() || editingAccount.maskedIdentifier,
+          openingBalance: signedOpeningBalance,
+          creditLimit: parsedLimit,
+        });
+        pushToast({
+          title: 'Account updated',
+          description: `${formState.name.trim()} saved and reconciled.`,
+          variant: 'success',
         });
       } else {
-        await api.createAccount({
-          name: formState.name,
-          institution: formState.institution,
-          accountType: formState.accountType,
-          maskedIdentifier: formState.maskedIdentifier,
-          openingBalance: Number(formState.openingBalance) || 0,
-          creditLimit: formState.creditLimit ? Number(formState.creditLimit) : undefined,
-          currency,
+        await api.createAccount(
+          {
+            name: formState.name.trim(),
+            institution: formState.institution.trim(),
+            accountType: formState.accountType,
+            currency: formState.currency,
+            maskedIdentifier: formState.maskedIdentifier.trim() || undefined,
+            openingBalance: signedOpeningBalance,
+            creditLimit: parsedLimit,
+          },
+          makeIdempotencyKey('acc-create')
+        );
+        pushToast({
+          title: 'Account created',
+          description: `${formState.name.trim()} (${formState.currency}) added to your ledger.`,
+          variant: 'success',
         });
       }
       setIsModalOpen(false);
-      fetchAccounts();
-    } catch (err: any) {
-      alert(err.message);
-    }
-  };
-
-  const handleDeleteAccount = async (id: string, name: string) => {
-    if (!window.confirm(`Are you sure you want to remove "${name}" from your portfolio?`)) return;
-    try {
-      await api.deleteAccount(id);
-      fetchAccounts();
-      if (inspectedAccount?.id === id) setInspectedAccount(null);
-    } catch (err: any) {
-      alert(err.message);
-    }
-  };
-
-  const handleInspectAccount = async (acc: FinancialAccount) => {
-    setInspectedAccount(acc);
-    setLoadingTx(true);
-    try {
-      const res = await api.getAccountTransactions(acc.id);
-      setAccountTransactions(res.transactions || []);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoadingTx(false);
-    }
-  };
-
-  const handleStartSandboxSync = async (provider: any) => {
-    setSelectedProvider(provider);
-    setIsSyncing(true);
-    setSyncFeedback(null);
-    try {
-      const result = await api.syncSandbox(provider.id);
-      setSyncPreview(result);
-      const nonDupIds = (result.previewItems || [])
-        .filter((it: any) => !it.isDuplicate)
-        .map((it: any) => it.externalId);
-      setSelectedSyncRows(nonDupIds);
-      if (accounts.length > 0) {
-        setTargetSyncAccountId(accounts[0].id);
+      await fetchAccounts();
+      if (editingAccount && inspectedAccountId === editingAccount.id) {
+        await loadAccountHistory(editingAccount.id);
       }
-    } catch (err: any) {
-      setSyncFeedback('Sync simulation error: ' + err.message);
+    } catch (err: unknown) {
+      setFormError(
+        (err as { message?: string })?.message || 'Unable to save account. Please check fields.'
+      );
     } finally {
-      setIsSyncing(false);
+      setIsSaving(false);
     }
   };
 
-  const handleCommitSandboxImport = async () => {
-    if (!syncPreview || selectedSyncRows.length === 0) return;
+  const handleArchiveToggle = async (acc: FinancialAccount) => {
     try {
-      setIsSyncing(true);
-      const itemsToImport = syncPreview.previewItems.filter((it: any) =>
-        selectedSyncRows.includes(it.externalId)
-      );
-
-      const res = await api.importSandboxTransactions({
-        accountId: targetSyncAccountId || accounts[0]?.id,
-        accountName: accounts.find(a => a.id === targetSyncAccountId)?.name,
-        transactions: itemsToImport,
+      if (acc.status === 'CLOSED') {
+        await api.unarchiveAccount(acc.id);
+        pushToast({
+          title: 'Account reactivated',
+          description: `${acc.name} is active and included in net worth again.`,
+          variant: 'success',
+        });
+      } else {
+        await api.archiveAccount(acc.id);
+        pushToast({
+          title: 'Account archived',
+          description: `${acc.name} is archived and excluded from active net worth.`,
+          variant: 'info',
+        });
+      }
+      await fetchAccounts();
+      if (inspectedAccountId === acc.id) {
+        await loadAccountHistory(acc.id);
+      }
+    } catch (err: unknown) {
+      pushToast({
+        title: 'Status update failed',
+        description: (err as { message?: string })?.message || 'Unable to update account status.',
+        variant: 'error',
       });
+    }
+  };
 
-      setSyncFeedback(
-        `✓ ${res.message} Anchored with SHA-256 state hashes on Fabric Ledger.`
+  const handleConfirmDelete = async (force: boolean) => {
+    if (!deleteTarget || isDeleting) return;
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteAccount(deleteTarget.id, force);
+      pushToast({
+        title: 'Account removed',
+        description: `${deleteTarget.name} was deleted.`,
+        variant: 'info',
+      });
+      if (inspectedAccountId === deleteTarget.id) {
+        setInspectedAccountId(null);
+        setHistoryData(null);
+      }
+      setDeleteTarget(null);
+      await fetchAccounts();
+    } catch (err: unknown) {
+      setDeleteError(
+        (err as { message?: string })?.message || 'Failed to delete account.'
       );
-      setSyncPreview(null);
-      setSelectedSyncRows([]);
-      fetchAccounts();
-    } catch (err: any) {
-      setSyncFeedback('Failed to commit import: ' + err.message);
     } finally {
-      setIsSyncing(false);
+      setIsDeleting(false);
     }
   };
 
-  const filteredAccounts = accounts.filter(acc => {
-    if (filterType === 'ALL') return true;
-    return acc.accountType === filterType;
-  });
+  const handleRunReconciliation = async (applyStatementAdjustment: boolean) => {
+    if (!inspectedAccountId || isReconciling) return;
+    setIsReconciling(true);
+    setReconcileError(null);
+    try {
+      const payload: { targetStatementBalance?: number; note?: string } = {};
+      if (applyStatementAdjustment) {
+        const parsed = Number(reconcileTargetInput);
+        if (!Number.isFinite(parsed)) {
+          setReconcileError('Enter a valid statement balance number.');
+          setIsReconciling(false);
+          return;
+        }
+        payload.targetStatementBalance = parsed;
+        if (reconcileNote.trim()) payload.note = reconcileNote.trim();
+      }
 
-  const getAccountIcon = (type: AccountType) => {
-    switch (type) {
-      case 'BANK':
-        return Landmark;
-      case 'CREDIT_CARD':
-      case 'DEBIT_CARD':
-        return CreditCard;
-      case 'UPI':
-        return Smartphone;
-      case 'CASH':
-        return Banknote;
-      case 'INVESTMENT':
-        return TrendingUp;
-      default:
-        return Wallet;
+      const res = await api.reconcileAccount(
+        inspectedAccountId,
+        payload,
+        makeIdempotencyKey('acc-recon')
+      );
+      pushToast({
+        title: 'Account reconciled',
+        description: res.adjustmentTransaction
+          ? `Recorded auditable reconciliation adjustment and synced balance.`
+          : `Account balance verified against ledger transactions.`,
+        variant: 'success',
+      });
+      await fetchAccounts();
+      await loadAccountHistory(inspectedAccountId);
+    } catch (err: unknown) {
+      setReconcileError(
+        (err as { message?: string })?.message || 'Reconciliation failed. Please try again.'
+      );
+    } finally {
+      setIsReconciling(false);
     }
   };
+
+  const filteredAccounts = useMemo(() => {
+    return accounts.filter((acc) => {
+      if (!showArchived && acc.status === 'CLOSED') return false;
+      if (filterType === 'ALL') return true;
+      if (filterType === 'ASSET_GROUP') {
+        return acc.accountType === 'INVESTMENT' || acc.accountType === 'ASSET';
+      }
+      return acc.accountType === filterType;
+    });
+  }, [accounts, filterType, showArchived]);
+
+  const chartColors = useMemo(() => {
+    const isDark = resolvedTheme === 'dark';
+    return {
+      grid: isDark ? 'rgba(148, 163, 184, 0.12)' : '#E2E8F0',
+      axis: isDark ? '#7D90A5' : '#5D6F85',
+      stroke: isDark ? '#38D9A9' : '#059669',
+      tooltipBg: isDark ? '#141E26' : '#FFFFFF',
+      tooltipBorder: isDark ? 'rgba(148, 163, 184, 0.28)' : '#DCE3EC',
+      tooltipText: isDark ? '#F4F7FA' : '#0B121C',
+    };
+  }, [resolvedTheme]);
+
+  const inputClassName =
+    'w-full bg-[var(--cl-bg-elevated)] border border-[var(--cl-border-strong)] rounded-[var(--cl-radius-md)] px-3 py-2 text-xs text-[var(--cl-text)] placeholder:text-[var(--cl-text-muted)] focus:outline-none focus:border-[var(--cl-primary)]';
+
+  if (error && !isLoading) {
+    return (
+      <div className="max-w-xl mx-auto my-12">
+        <ErrorState
+          title="Unable to load accounts"
+          description={error}
+          onRetry={fetchAccounts}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6 animate-fadeIn">
+    <div className="space-y-6 pb-8" data-testid="accounts-view">
+      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
-            <Building2 className="w-6 h-6 text-slate-800" />
-            Financial Accounts & Balances
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Reconcile depository accounts, credit lines, digital wallets, and simulated banking connectors.
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl sm:text-2xl font-bold text-[var(--cl-text)] tracking-tight">
+              Accounts & Net Worth
+            </h1>
+            <StatusBadge tone="neutral">
+              {summary.activeAccountCount} active
+            </StatusBadge>
+            {summary.archivedAccountCount > 0 && (
+              <StatusBadge tone="warning">
+                {summary.archivedAccountCount} archived
+              </StatusBadge>
+            )}
+          </div>
+          <p className="text-xs text-[var(--cl-text-muted)] mt-1">
+            Cash, bank, savings, credit cards, assets, and liabilities derived from authoritative ledger records.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setIsSandboxOpen(true)}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 hover:border-slate-300 transition-colors shadow-xs"
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setActiveTab('import')}
           >
-            <Landmark className="w-4 h-4 text-slate-500" />
-            Bank Sandbox
-          </button>
-
-          <button
+            Import CSV Statement
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={handleOpenCreateModal}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition-colors shadow-xs"
+            leftIcon={<Plus className="w-3.5 h-3.5" />}
+            data-testid="add-account-btn"
           >
-            <Plus className="w-4 h-4" />
             Add Account
-          </button>
+          </Button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Total Liquid Assets</span>
-            <span className="p-1.5 rounded-lg bg-slate-100 text-slate-600">
-              <TrendingUp className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2 font-mono tabular-nums">
-            ₹{summary.totalAssets.toLocaleString('en-IN')}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-1">Cash, Savings & UPI reserves</p>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Total Liabilities</span>
-            <span className="p-1.5 rounded-lg bg-slate-100 text-slate-600">
-              <CreditCard className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-rose-600 mt-2 font-mono tabular-nums">
-            ₹{summary.totalLiabilities.toLocaleString('en-IN')}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-1">Outstanding credit card balance</p>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Net Liquid Position</span>
-            <span className="p-1.5 rounded-lg bg-slate-100 text-slate-600">
-              <Wallet className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2 font-mono tabular-nums">
-            ₹{summary.netLiquidBalance.toLocaleString('en-IN')}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-1">Assets minus short-term liabilities</p>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Linked Accounts</span>
-            <span className="p-1.5 rounded-lg bg-slate-100 text-slate-600">
-              <Building2 className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2 font-mono tabular-nums">
-            {summary.accountCount} <span className="text-xs text-slate-400 font-normal">Active Profiles</span>
-          </p>
-          <p className="text-[11px] text-emerald-600 mt-1 flex items-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Fabric Ledger Anchored
-          </p>
-        </div>
+      {/* Explicit Non-Live-Bank Transparency Notice */}
+      <div
+        role="note"
+        data-testid="no-live-bank-notice"
+        className="p-3.5 rounded-[var(--cl-radius-lg)] bg-[var(--cl-surface)] border border-[var(--cl-border)] flex items-start gap-2.5 text-xs text-[var(--cl-text-secondary)]"
+      >
+        <Info className="w-4 h-4 text-[var(--cl-info)] shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          <span className="font-semibold text-[var(--cl-text)]">Authoritative Manual & CSV Ledger:</span>{' '}
+          CipherLedger does not claim live bank connectivity. Balances derive strictly from your opening balances, linked transactions, and auditable reconciliation entries.
+        </p>
       </div>
 
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {[
-          { id: 'ALL', label: 'All Accounts' },
-          { id: 'BANK', label: 'Bank Accounts' },
-          { id: 'CREDIT_CARD', label: 'Credit Cards' },
-          { id: 'DEBIT_CARD', label: 'Debit Cards' },
-          { id: 'UPI', label: 'UPI / Digital' },
-          { id: 'CASH', label: 'Cash Reserves' },
-          { id: 'INVESTMENT', label: 'Investments' },
-        ].map(f => (
-          <button
-            key={f.id}
-            onClick={() => setFilterType(f.id)}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-medium transition-all whitespace-nowrap ${
-              filterType === f.id
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
+      {/* 4 Reconciled Net-Worth KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricStatCard
+          label="Total Net Worth"
+          amount={summary.totalNetWorth}
+          currency={defaultCurrency}
+          accent={summary.totalNetWorth < 0 ? 'expense' : 'primary'}
+          icon={<Scale className="w-4 h-4" />}
+          deltaText={summary.totalLoanLiabilities > 0 ? 'Includes loans' : 'Reconciled'}
+          deltaTone={summary.totalNetWorth < 0 ? 'negative' : 'positive'}
+          helperText="Assets minus all liabilities"
+          data-testid="accounts-kpi-net-worth"
+        />
+        <MetricStatCard
+          label="Total Assets"
+          amount={summary.totalAssets}
+          currency={defaultCurrency}
+          accent="primary"
+          icon={<TrendingUp className="w-4 h-4" />}
+          deltaText={`${summary.activeAccountCount} active`}
+          deltaTone="neutral"
+          helperText="Bank, savings, cash & assets"
+          data-testid="accounts-kpi-assets"
+        />
+        <MetricStatCard
+          label="Total Liabilities"
+          amount={summary.totalLiabilities}
+          currency={defaultCurrency}
+          accent={summary.totalLiabilities > 0 ? 'expense' : 'neutral'}
+          icon={<CreditCard className="w-4 h-4" />}
+          deltaText={
+            summary.totalLoanLiabilities > 0
+              ? isPrivacyMasked
+                ? 'Loans masked'
+                : `Loans ${formatCurrency(summary.totalLoanLiabilities, defaultCurrency)}`
+              : 'Cards & payables'
+          }
+          deltaTone={summary.totalLiabilities > 0 ? 'negative' : 'neutral'}
+          helperText="Credit debt, overdrafts & loans"
+          data-testid="accounts-kpi-liabilities"
+        />
+        <MetricStatCard
+          label="Available Balance"
+          amount={summary.availableBalance}
+          currency={defaultCurrency}
+          accent={summary.availableBalance < 0 ? 'expense' : 'primary'}
+          icon={<Wallet className="w-4 h-4" />}
+          deltaText={summary.availableBalance < 0 ? 'Overdrawn' : 'Spendable'}
+          deltaTone={summary.availableBalance < 0 ? 'negative' : 'positive'}
+          helperText="Cash + available credit limits"
+          data-testid="accounts-kpi-available"
+        />
       </div>
 
+      {/* Multi-Currency Breakdown */}
+      {summary.hasMultipleCurrencies && (
+        <div
+          data-testid="accounts-multi-currency-strip"
+          className="p-3.5 rounded-[var(--cl-radius-lg)] bg-[var(--cl-surface)] border border-[var(--cl-info-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-center gap-2">
+            <StatusBadge tone="info">Multi-Currency</StatusBadge>
+            <span className="text-[var(--cl-text-secondary)]">
+              Per-currency active account totals (no fabricated exchange rates):
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {summary.accountsByCurrency.map((b) => (
+              <div
+                key={b.currency}
+                className="px-2.5 py-1 rounded-[var(--cl-radius-sm)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] flex items-center gap-2"
+              >
+                <span className="font-mono text-[11px] text-[var(--cl-text-muted)]">
+                  {b.currency} ({b.accountCount})
+                </span>
+                <CurrencyValue
+                  amount={b.netBalance}
+                  currency={b.currency}
+                  className={`font-bold text-xs ${
+                    b.netBalance < 0 ? 'text-[var(--cl-expense)]' : 'text-[var(--cl-text)]'
+                  }`}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Filter Bar + Archived Toggle */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+          {FILTER_TABS.map((tab) => {
+            const active = filterType === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterType(tab.id)}
+                aria-pressed={active}
+                className={`px-3 py-1.5 rounded-[var(--cl-radius-sm)] text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--cl-primary)] text-[var(--cl-primary-fg)] font-semibold'
+                    : 'bg-[var(--cl-surface)] text-[var(--cl-text-secondary)] border border-[var(--cl-border)] hover:text-[var(--cl-text)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-[var(--cl-text-secondary)] cursor-pointer shrink-0">
+          <input
+            type="checkbox"
+            checked={showArchived}
+            onChange={(e) => setShowArchived(e.target.checked)}
+            data-testid="toggle-show-archived"
+            className="w-4 h-4 accent-[var(--cl-primary)] cursor-pointer"
+          />
+          <span>Show Archived ({summary.archivedAccountCount})</span>
+        </label>
+      </div>
+
+      {/* Accounts Grid */}
       {isLoading ? (
         <MetricCardsGridSkeleton count={6} />
       ) : filteredAccounts.length === 0 ? (
-        <div className="p-12 text-center bg-white rounded-2xl border border-slate-200">
-          <Wallet className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <h3 className="text-base font-semibold text-slate-800">No accounts in this category</h3>
-          <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-            Add a new bank account, credit card, or UPI wallet to track transactions and balances seamlessly.
-          </p>
-          <button
-            onClick={handleOpenCreateModal}
-            className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800"
-          >
-            <Plus className="w-4 h-4" />
-            Add Account
-          </button>
-        </div>
+        <EmptyState
+          title="No accounts match this view"
+          description="Add a bank account, savings reserve, cash wallet, credit card, asset, or liability to track balances and net worth."
+          actionLabel="Add Financial Account"
+          onAction={handleOpenCreateModal}
+        />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredAccounts.map(acc => {
-            const Icon = getAccountIcon(acc.accountType);
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {filteredAccounts.map((acc) => {
+            const meta = ACCOUNT_TYPE_META[acc.accountType] || ACCOUNT_TYPE_META.BANK;
+            const Icon = meta.icon;
             const isCredit = acc.accountType === 'CREDIT_CARD';
+            const isLiability = isCredit || acc.accountType === 'LIABILITY';
+            const isArchived = acc.status === 'CLOSED';
+            const creditUsed = isCredit && acc.currentBalance < 0 ? Math.abs(acc.currentBalance) : 0;
+            const utilizationPct =
+              isCredit && acc.creditLimit && acc.creditLimit > 0
+                ? Math.min(100, Math.round((creditUsed / acc.creditLimit) * 100))
+                : 0;
 
             return (
-              <div
+              <article
                 key={acc.id}
-                className="p-5 rounded-2xl bg-white border border-slate-200 hover:border-slate-300 transition-all flex flex-col justify-between"
+                data-testid={`account-card-${acc.id}`}
+                className={`cl-card p-5 flex flex-col justify-between gap-4 transition-colors ${
+                  isArchived ? 'opacity-70 border-dashed' : 'hover:border-[var(--cl-border-strong)]'
+                }`}
               >
-                <div>
+                <div className="space-y-4">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-xl bg-slate-100 text-slate-700">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-[var(--cl-radius-md)] bg-[var(--cl-surface-2)] border border-[var(--cl-border)] text-[var(--cl-primary)] flex items-center justify-center shrink-0">
                         <Icon className="w-4 h-4" />
                       </div>
-                      <div>
-                        <h4 className="font-semibold text-slate-900 text-sm tracking-tight">{acc.name}</h4>
-                        <p className="text-xs text-slate-500 font-medium">
-                          {acc.institution} • <span className="font-mono text-slate-600">{acc.maskedIdentifier}</span>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-[var(--cl-text)] truncate">
+                          {acc.name}
+                        </h3>
+                        <p className="text-xs text-[var(--cl-text-muted)] truncate">
+                          {acc.institution} · <span className="font-mono">{acc.maskedIdentifier}</span>
                         </p>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {acc.isDemo && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-                          DEMO
-                        </span>
-                      )}
+                      <StatusBadge tone="neutral">{acc.currency}</StatusBadge>
                       <button
+                        type="button"
                         onClick={() => handleOpenEditModal(acc)}
-                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-50 transition-colors"
-                        title="Edit Account"
+                        aria-label={`Edit ${acc.name}`}
+                        className="p-1.5 rounded-[var(--cl-radius-sm)] text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] cursor-pointer"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
                       <button
-                        onClick={() => handleDeleteAccount(acc.id, acc.name)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-50 transition-colors"
-                        title="Delete Account"
+                        type="button"
+                        onClick={() => handleArchiveToggle(acc)}
+                        aria-label={isArchived ? `Reactivate ${acc.name}` : `Archive ${acc.name}`}
+                        title={isArchived ? 'Reactivate Account' : 'Archive Account'}
+                        data-testid={`archive-btn-${acc.id}`}
+                        className="p-1.5 rounded-[var(--cl-radius-sm)] text-[var(--cl-text-muted)] hover:text-[var(--cl-warning)] hover:bg-[var(--cl-surface-2)] cursor-pointer"
+                      >
+                        {isArchived ? (
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        ) : (
+                          <Archive className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteTarget(acc);
+                          setDeleteError(null);
+                        }}
+                        aria-label={`Delete ${acc.name}`}
+                        className="p-1.5 rounded-[var(--cl-radius-sm)] text-[var(--cl-text-muted)] hover:text-[var(--cl-expense)] hover:bg-[var(--cl-surface-2)] cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  <div className="mt-4 p-3.5 rounded-xl bg-slate-50/80 border border-slate-100">
-                    <div className="text-[11px] text-slate-500 font-medium">
-                      {isCredit ? 'Current Outstanding Balance' : 'Current Available Balance'}
+                  {/* Balance Box */}
+                  <div className="p-3.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--cl-text-muted)]">
+                      <span>{isLiability ? 'Current Balance (Signed)' : 'Current Balance'}</span>
+                      <span className="font-mono">{meta.label}</span>
                     </div>
-                    <div
-                      className={`text-xl font-bold font-mono tabular-nums mt-0.5 ${
-                        isCredit ? 'text-rose-600' : 'text-slate-900'
-                      }`}
-                    >
-                      ₹{acc.currentBalance.toLocaleString('en-IN')}
+                    <div className="text-xl font-bold tracking-tight">
+                      <CurrencyValue
+                        amount={acc.currentBalance}
+                        currency={acc.currency}
+                        className={
+                          acc.currentBalance < 0
+                            ? 'text-[var(--cl-expense)]'
+                            : 'text-[var(--cl-text)]'
+                        }
+                      />
                     </div>
 
                     {isCredit && acc.creditLimit && (
-                      <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
-                        <span>Limit: ₹{acc.creditLimit.toLocaleString('en-IN')}</span>
-                        <span className="text-slate-700 font-semibold">
-                          Available: ₹{acc.availableBalance.toLocaleString('en-IN')}
-                        </span>
+                      <div className="pt-2 border-t border-[var(--cl-border)] space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-mono text-[var(--cl-text-muted)]">
+                          <span>
+                            Limit: <CurrencyValue amount={acc.creditLimit} currency={acc.currency} />
+                          </span>
+                          <span className="text-[var(--cl-text)] font-semibold">
+                            Avail: <CurrencyValue amount={acc.availableBalance} currency={acc.currency} />
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-[var(--cl-surface)] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              utilizationPct >= 80
+                                ? 'bg-[var(--cl-expense)]'
+                                : utilizationPct >= 40
+                                  ? 'bg-[var(--cl-warning)]'
+                                  : 'bg-[var(--cl-primary)]'
+                            }`}
+                            style={{ width: `${utilizationPct}%` }}
+                          />
+                        </div>
                       </div>
                     )}
                   </div>
                 </div>
 
-                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                    {acc.status}
-                  </span>
+                {/* Card Footer */}
+                <div className="pt-3 border-t border-[var(--cl-border)] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <StatusBadge
+                      tone={isArchived ? 'warning' : acc.status === 'INACTIVE' ? 'neutral' : 'positive'}
+                    >
+                      {isArchived ? 'ARCHIVED' : acc.status}
+                    </StatusBadge>
+                    {acc.isDemo && <StatusBadge tone="warning">DEMO</StatusBadge>}
+                  </div>
 
                   <button
-                    onClick={() => handleInspectAccount(acc)}
-                    className="text-xs font-semibold text-slate-700 hover:text-slate-900 flex items-center gap-1 transition-colors"
+                    type="button"
+                    onClick={() => loadAccountHistory(acc.id)}
+                    data-testid={`inspect-account-${acc.id}`}
+                    className="text-xs font-semibold text-[var(--cl-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
-                    View History
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    <span>History & Reconcile</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
       )}
 
-      {inspectedAccount && (
-        <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-700">
-                <Building2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Transactions: {inspectedAccount.name}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {inspectedAccount.institution} • {inspectedAccount.maskedIdentifier} • Current Balance: ₹{inspectedAccount.currentBalance.toLocaleString('en-IN')}
-                </p>
-              </div>
-            </div>
-
-            <button
-              onClick={() => setInspectedAccount(null)}
-              className="px-3 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg"
+      {/* Account History, Historical Balance Chart & Reconciliation Panel */}
+      {inspectedAccountId && (
+        <FinancialCard
+          title={
+            historyData?.account
+              ? `Account Ledger & Reconciliation: ${historyData.account.name}`
+              : 'Loading Account History...'
+          }
+          subtitle={
+            historyData?.account
+              ? `${historyData.account.institution} · ${historyData.account.maskedIdentifier} · ${historyData.account.currency}`
+              : undefined
+          }
+          action={
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setInspectedAccountId(null);
+                setHistoryData(null);
+              }}
+              leftIcon={<X className="w-3.5 h-3.5" />}
             >
               Close
-            </button>
-          </div>
-
-          {loadingTx ? (
-            <div className="p-8 text-center text-slate-400">
-              <RefreshCw className="w-5 h-5 animate-spin mx-auto text-emerald-600 mb-2" />
-              <p className="text-xs">Fetching account ledger entries...</p>
+            </Button>
+          }
+          className="scroll-mt-20"
+        >
+          {loadingHistory ? (
+            <div className="py-8 text-center text-xs text-[var(--cl-text-muted)] flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-[var(--cl-primary)]" />
+              <span>Reconciling account ledger history...</span>
             </div>
-          ) : accountTransactions.length === 0 ? (
-            <div className="p-8 text-center text-slate-500 text-sm">
-              No transactions recorded for this account yet.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-400 uppercase text-[10px] tracking-wider">
-                    <th className="py-2.5 px-3">Date</th>
-                    <th className="py-2.5 px-3">Description</th>
-                    <th className="py-2.5 px-3">Category</th>
-                    <th className="py-2.5 px-3">Type</th>
-                    <th className="py-2.5 px-3 text-right">Amount</th>
-                    <th className="py-2.5 px-3 text-center">Ledger Hash</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {accountTransactions.map(tx => (
-                    <tr key={tx.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-2.5 px-3 font-mono text-slate-600">{tx.date}</td>
-                      <td className="py-2.5 px-3 font-medium text-slate-800">{tx.description}</td>
-                      <td className="py-2.5 px-3">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-700">
-                          {tx.category}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            tx.type === 'INCOME'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-rose-50 text-rose-700'
-                          }`}
-                        >
-                          {tx.type}
-                        </span>
-                      </td>
-                      <td
-                        className={`py-2.5 px-3 text-right font-mono font-bold ${
-                          tx.type === 'INCOME' ? 'text-emerald-600' : 'text-slate-900'
-                        }`}
-                      >
-                        {tx.type === 'INCOME' ? '+' : '-'}₹{tx.amount.toLocaleString('en-IN')}
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <button
-                          onClick={() => openVerifyModal(tx)}
-                          className="font-mono text-[10px] text-emerald-700 hover:text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100"
-                          title={tx.blockchainHash}
-                        >
-                          {tx.blockchainHash.slice(0, 10)}...
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {isSandboxOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-2xl w-full border border-slate-200 shadow-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-slate-100 text-slate-700">
-                  <Landmark className="w-5 h-5" />
+          ) : historyData ? (
+            <div className="space-y-6" data-testid="account-reconciliation-panel">
+              {reconcileError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-[var(--cl-radius-md)] bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-xs text-[var(--cl-expense)] flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{reconcileError}</span>
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Synthetic Bank & UPI Sandbox Connector
-                  </h3>
-                  <p className="text-xs text-slate-500 font-medium">
-                    SYNTHETIC / DEMO ENVIRONMENT: Zero live banking credentials or real money.
+              )}
+
+              {/* Reconciliation Audit Strip */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-7 p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--cl-text)] flex items-center gap-2">
+                      <Scale className="w-4 h-4 text-[var(--cl-primary)]" />
+                      Ledger Reconciliation Proof
+                    </span>
+                    <StatusBadge
+                      tone={historyData.reconciliation.isReconciled ? 'positive' : 'warning'}
+                      data-testid="reconciliation-status-badge"
+                    >
+                      {historyData.reconciliation.isReconciled ? 'RECONCILED' : 'DRIFT DETECTED'}
+                    </StatusBadge>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <p className="text-[11px] text-[var(--cl-text-muted)]">Opening</p>
+                      <CurrencyValue
+                        amount={historyData.reconciliation.openingBalance}
+                        currency={historyData.reconciliation.currency}
+                        className="font-semibold text-[var(--cl-text)]"
+                      />
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[var(--cl-text-muted)]">Inflows</p>
+                      <CurrencyValue
+                        amount={historyData.reconciliation.totalInflows}
+                        currency={historyData.reconciliation.currency}
+                        showSign
+                        className="font-semibold text-[var(--cl-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[var(--cl-text-muted)]">Outflows</p>
+                      <CurrencyValue
+                        amount={-historyData.reconciliation.totalOutflows}
+                        currency={historyData.reconciliation.currency}
+                        className="font-semibold text-[var(--cl-expense)]"
+                      />
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[var(--cl-text-muted)]">Ledger Balance</p>
+                      <CurrencyValue
+                        amount={historyData.reconciliation.expectedBalance}
+                        currency={historyData.reconciliation.currency}
+                        className="font-bold text-[var(--cl-text)]"
+                      />
+                    </div>
+                  </div>
+
+                  {!historyData.reconciliation.isReconciled && (
+                    <div className="pt-2 border-t border-[var(--cl-border)] flex items-center justify-between gap-2">
+                      <span className="text-xs text-[var(--cl-warning)]">
+                        Discrepancy of{' '}
+                        <CurrencyValue
+                          amount={historyData.reconciliation.discrepancy}
+                          currency={historyData.reconciliation.currency}
+                          showSign
+                        />{' '}
+                        found between stored balance and ledger sum.
+                      </span>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        isLoading={isReconciling}
+                        onClick={() => handleRunReconciliation(false)}
+                      >
+                        Sync to Ledger
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Statement Balance Adjustment Form */}
+                <div className="lg:col-span-5 p-4 rounded-[var(--cl-radius-md)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] space-y-2.5">
+                  <p className="text-xs font-semibold text-[var(--cl-text)]">
+                    Statement Balance Adjustment
                   </p>
+                  <p className="text-[11px] text-[var(--cl-text-muted)]">
+                    Posts an auditable SHA-256 ledger adjustment entry if your bank statement differs.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      aria-label="Target statement balance"
+                      value={reconcileTargetInput}
+                      onChange={(e) => setReconcileTargetInput(e.target.value)}
+                      placeholder="Statement balance"
+                      className={`${inputClassName} font-mono`}
+                    />
+                    <input
+                      type="text"
+                      aria-label="Reconciliation note"
+                      value={reconcileNote}
+                      onChange={(e) => setReconcileNote(e.target.value)}
+                      placeholder="Optional note"
+                      className={inputClassName}
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    isLoading={isReconciling}
+                    disabled={historyData.account?.status === 'CLOSED'}
+                    onClick={() => handleRunReconciliation(true)}
+                    data-testid="submit-reconcile-adjustment-btn"
+                  >
+                    Reconcile to Statement
+                  </Button>
                 </div>
               </div>
-              <button
-                onClick={() => {
-                  setIsSandboxOpen(false);
-                  setSyncPreview(null);
-                  setSyncFeedback(null);
-                }}
-                className="text-slate-400 hover:text-slate-700 p-1"
+
+              {/* Historical Balance Curve */}
+              <ChartContainer
+                title="Historical Balance Progression"
+                subtitle="Chronological balance trajectory from opening balance across linked transactions"
+                accessibleDescription={`Account balance history with ${historyData.history.length} data points.`}
+                isEmpty={historyData.history.length === 0}
               >
-                ✕
+                <div className="h-52 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={historyData.history}
+                      margin={{ top: 8, right: 12, left: -8, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="clAccHistoryFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor={chartColors.stroke} stopOpacity={0.28} />
+                          <stop offset="95%" stopColor={chartColors.stroke} stopOpacity={0.0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartColors.grid} vertical={false} />
+                      <XAxis
+                        dataKey="date"
+                        stroke={chartColors.axis}
+                        fontSize={11}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        stroke={chartColors.axis}
+                        fontSize={11}
+                        tickLine={false}
+                        axisLine={false}
+                        tickFormatter={(v) =>
+                          isPrivacyMasked
+                            ? '•••'
+                            : formatCompactCurrency(Number(v), historyData.reconciliation.currency)
+                        }
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: chartColors.tooltipBg,
+                          borderColor: chartColors.tooltipBorder,
+                          borderRadius: '10px',
+                          fontSize: '12px',
+                          color: chartColors.tooltipText,
+                        }}
+                        formatter={(value: unknown) => [
+                          isPrivacyMasked
+                            ? '••••••'
+                            : formatCurrency(Number(value), historyData.reconciliation.currency),
+                          'Running Balance',
+                        ]}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="balance"
+                        stroke={chartColors.stroke}
+                        strokeWidth={2}
+                        fill="url(#clAccHistoryFill)"
+                        isAnimationActive={false}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </ChartContainer>
+
+              {/* Linked Transactions Table */}
+              <div>
+                <h4 className="text-xs font-semibold text-[var(--cl-text)] mb-3">
+                  Linked Transactions ({historyData.transactions.length})
+                </h4>
+                {historyData.transactions.length === 0 ? (
+                  <p className="text-xs text-[var(--cl-text-muted)] py-4 text-center">
+                    No linked transactions recorded on this account yet.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-[var(--cl-border)] text-[11px] font-mono uppercase text-[var(--cl-text-muted)]">
+                          <th className="py-2 pr-3">Date</th>
+                          <th className="py-2 px-3">Description</th>
+                          <th className="py-2 px-3">Category</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                          <th className="py-2 pl-3 text-right">Verify</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--cl-border)]">
+                        {historyData.transactions.map((tx: Transaction) => (
+                          <tr key={tx.id} className="hover:bg-[var(--cl-surface-2)]">
+                            <td className="py-2.5 pr-3 font-mono text-[var(--cl-text-muted)] whitespace-nowrap">
+                              {formatDate(tx.date)}
+                            </td>
+                            <td className="py-2.5 px-3 font-medium text-[var(--cl-text)]">
+                              {tx.description}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <StatusBadge tone="neutral" mono={false}>
+                                {tx.category}
+                              </StatusBadge>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                              <CurrencyValue
+                                amount={tx.type === 'INCOME' ? tx.amount : -tx.amount}
+                                currency={historyData.reconciliation.currency}
+                                showSign
+                                className={
+                                  tx.type === 'INCOME'
+                                    ? 'text-[var(--cl-primary)]'
+                                    : 'text-[var(--cl-text)]'
+                                }
+                              />
+                            </td>
+                            <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openVerifyModal(tx)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--cl-radius-sm)] bg-[var(--cl-bg-elevated)] border border-[var(--cl-border)] text-[11px] text-[var(--cl-primary)] hover:border-[var(--cl-primary-border)] cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>Audit</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </FinancialCard>
+      )}
+
+      {/* Create / Edit Account Modal */}
+      {isModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="account-modal-title"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isSaving) setIsModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-lg bg-[var(--cl-surface)] border border-[var(--cl-border-strong)] rounded-[var(--cl-radius-xl)] shadow-[var(--cl-shadow-lg)] overflow-hidden">
+            <div className="px-6 py-4 bg-[var(--cl-surface-2)] border-b border-[var(--cl-border)] flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Building2 className="w-4 h-4 text-[var(--cl-primary)]" />
+                <h2 id="account-modal-title" className="text-sm font-semibold text-[var(--cl-text)]">
+                  {editingAccount ? `Edit ${editingAccount.name}` : 'Add Financial Account'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                aria-label="Close account modal"
+                className="p-1 text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {syncFeedback && (
-              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>{syncFeedback}</span>
-              </div>
-            )}
-
-            {!syncPreview ? (
-              <div className="space-y-4">
-                <p className="text-xs text-slate-600">
-                  Select a synthetic institution sandbox to simulate realistic banking feeds, UPI settlements, and duplicate detection tests:
-                </p>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {providers.map(prov => (
-                    <div
-                      key={prov.id}
-                      onClick={() => handleStartSandboxSync(prov)}
-                      className="p-4 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/50 cursor-pointer transition-all flex flex-col justify-between group"
-                    >
-                      <div className="flex items-start justify-between">
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-2xl">{prov.icon}</span>
-                          <div>
-                            <h4 className="text-xs font-bold text-slate-900">{prov.name}</h4>
-                            <p className="text-[11px] text-slate-500 font-medium">{prov.description}</p>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 flex items-center justify-between text-[11px] text-purple-700 font-semibold group-hover:underline">
-                        <span>Simulate Sync Feed</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </div>
-                    </div>
-                  ))}
+            <form onSubmit={handleSaveAccount} className="p-6 space-y-4">
+              {formError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-[var(--cl-radius-md)] bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-xs text-[var(--cl-expense)] flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{formError}</span>
                 </div>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="p-3 rounded-xl bg-purple-50 border border-purple-100 flex items-center justify-between text-xs">
-                  <div>
-                    <span className="font-bold text-purple-900">{selectedProvider?.name}</span>
-                    <span className="text-purple-700 ml-2 font-mono">
-                      ({syncPreview.previewItems.length} transactions generated, {syncPreview.duplicatesDetected} duplicate(s) detected)
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => setSyncPreview(null)}
-                    className="text-purple-700 underline font-semibold"
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label
+                    htmlFor="acc-name"
+                    className="block text-xs font-medium text-[var(--cl-text-secondary)] mb-1"
                   >
-                    Change Provider
-                  </button>
+                    Account Name
+                  </label>
+                  <input
+                    id="acc-name"
+                    type="text"
+                    required
+                    value={formState.name}
+                    onChange={(e) => setFormState((s) => ({ ...s, name: e.target.value }))}
+                    placeholder="e.g. High-Yield Savings"
+                    className={inputClassName}
+                  />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Assign to Financial Account
+                  <label
+                    htmlFor="acc-inst"
+                    className="block text-xs font-medium text-[var(--cl-text-secondary)] mb-1"
+                  >
+                    Institution / Custodian
+                  </label>
+                  <input
+                    id="acc-inst"
+                    type="text"
+                    required
+                    value={formState.institution}
+                    onChange={(e) => setFormState((s) => ({ ...s, institution: e.target.value }))}
+                    placeholder="e.g. HDFC Bank / Fidelity"
+                    className={inputClassName}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="acc-type"
+                    className="block text-xs font-medium text-[var(--cl-text-secondary)] mb-1"
+                  >
+                    Account Type
                   </label>
                   <select
-                    value={targetSyncAccountId}
-                    onChange={e => setTargetSyncAccountId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl text-xs border border-slate-300 bg-white"
+                    id="acc-type"
+                    value={formState.accountType}
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, accountType: e.target.value as AccountType }))
+                    }
+                    className={inputClassName}
                   >
-                    {accounts.map(acc => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.institution} - {acc.maskedIdentifier})
+                    {(Object.keys(ACCOUNT_TYPE_META) as AccountType[]).map((typeKey) => (
+                      <option key={typeKey} value={typeKey}>
+                        {ACCOUNT_TYPE_META[typeKey].label}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden max-h-64 overflow-y-auto text-xs">
-                  <table className="w-full text-left">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[10px]">
-                      <tr>
-                        <th className="py-2 px-3">Select</th>
-                        <th className="py-2 px-3">Date</th>
-                        <th className="py-2 px-3">Description</th>
-                        <th className="py-2 px-3">Category</th>
-                        <th className="py-2 px-3 text-right">Amount</th>
-                        <th className="py-2 px-3">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {syncPreview.previewItems.map((item: any) => {
-                        const isSelected = selectedSyncRows.includes(item.externalId);
-                        return (
-                          <tr
-                            key={item.externalId}
-                            className={`hover:bg-slate-50 ${
-                              item.isDuplicate ? 'bg-amber-50/40 text-slate-500' : ''
-                            }`}
-                          >
-                            <td className="py-2 px-3">
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={e => {
-                                  if (e.target.checked) {
-                                    setSelectedSyncRows([...selectedSyncRows, item.externalId]);
-                                  } else {
-                                    setSelectedSyncRows(
-                                      selectedSyncRows.filter(id => id !== item.externalId)
-                                    );
-                                  }
-                                }}
-                                className="rounded text-emerald-700 focus:ring-emerald-600"
-                              />
-                            </td>
-                            <td className="py-2 px-3 font-mono">{item.date}</td>
-                            <td className="py-2 px-3 font-medium">{item.merchant || item.cleanDescription}</td>
-                            <td className="py-2 px-3">
-                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-700">
-                                {item.predictedCategory}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono font-bold">
-                              ₹{item.amount.toLocaleString('en-IN')}
-                            </td>
-                            <td className="py-2 px-3">
-                              {item.isDuplicate ? (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
-                                  Duplicate
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                                  New
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="flex items-center justify-between pt-2">
-                  <span className="text-xs text-slate-500 font-medium">
-                    {selectedSyncRows.length} transaction(s) selected for import
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setSyncPreview(null)}
-                      className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      onClick={handleCommitSandboxImport}
-                      disabled={selectedSyncRows.length === 0 || isSyncing}
-                      className="px-4 py-2 rounded-xl text-xs font-semibold bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-50 flex items-center gap-2"
-                    >
-                      {isSyncing ? (
-                        <>
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          Importing & Anchoring...
-                        </>
-                      ) : (
-                        <>
-                          <ShieldCheck className="w-4 h-4" />
-                          Commit to Blockchain Ledger
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full border border-slate-200 shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-base font-bold text-slate-900">
-                {editingAccount ? 'Edit Financial Account' : 'Add Financial Account'}
-              </h3>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-700">
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveAccount} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Account Display Name</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. HDFC Salary Account, Amazon Pay ICICI"
-                  value={formState.name}
-                  onChange={e => setFormState({ ...formState, name: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-emerald-600"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Financial Institution</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. HDFC Bank, ICICI Bank, State Bank of India"
-                  value={formState.institution}
-                  onChange={e => setFormState({ ...formState, institution: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-emerald-600"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Account Type</label>
-                  <select
-                    disabled={!!editingAccount}
-                    value={formState.accountType}
-                    onChange={e =>
-                      setFormState({ ...formState, accountType: e.target.value as AccountType })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  <label
+                    htmlFor="acc-currency"
+                    className="block text-xs font-medium text-[var(--cl-text-secondary)] mb-1"
                   >
-                    <option value="BANK">Bank Account</option>
-                    <option value="CREDIT_CARD">Credit Card</option>
-                    <option value="DEBIT_CARD">Debit Card</option>
-                    <option value="UPI">UPI Wallet</option>
-                    <option value="CASH">Cash Reserve</option>
-                    <option value="INVESTMENT">Investment</option>
+                    Account Currency
+                  </label>
+                  <select
+                    id="acc-currency"
+                    value={formState.currency}
+                    onChange={(e) => setFormState((s) => ({ ...s, currency: e.target.value }))}
+                    className={inputClassName}
+                  >
+                    <option value="INR">INR (₹)</option>
+                    <option value="USD">USD ($)</option>
+                    <option value="EUR">EUR (€)</option>
+                    <option value="GBP">GBP (£)</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Masked ID</label>
+                  <label
+                    htmlFor="acc-opening"
+                    className="block text-xs font-medium text-[var(--cl-text-secondary)] mb-1"
+                  >
+                    {formState.accountType === 'CREDIT_CARD' || formState.accountType === 'LIABILITY'
+                      ? 'Opening Balance Owed'
+                      : 'Opening Balance'}
+                  </label>
                   <input
+                    id="acc-opening"
+                    type="number"
+                    step="0.01"
+                    value={formState.openingBalance}
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, openingBalance: e.target.value }))
+                    }
+                    placeholder="0.00"
+                    className={`${inputClassName} font-mono`}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="acc-mask"
+                    className="block text-xs font-medium text-[var(--cl-text-secondary)] mb-1"
+                  >
+                    Last 4 / Identifier (Optional)
+                  </label>
+                  <input
+                    id="acc-mask"
                     type="text"
-                    placeholder="•••• 8421"
                     value={formState.maskedIdentifier}
-                    onChange={e => setFormState({ ...formState, maskedIdentifier: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, maskedIdentifier: e.target.value }))
+                    }
+                    placeholder="e.g. •••• 4821"
+                    className={`${inputClassName} font-mono`}
                   />
                 </div>
               </div>
-
-              {!editingAccount && (
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Opening / Initial Balance (₹)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="0.00"
-                    value={formState.openingBalance}
-                    onChange={e => setFormState({ ...formState, openingBalance: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                  />
-                </div>
-              )}
 
               {formState.accountType === 'CREDIT_CARD' && (
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Credit Limit (₹)</label>
+                  <label
+                    htmlFor="acc-limit"
+                    className="block text-xs font-medium text-[var(--cl-text-secondary)] mb-1"
+                  >
+                    Credit Limit ({formState.currency})
+                  </label>
                   <input
+                    id="acc-limit"
                     type="number"
-                    placeholder="e.g. 200000"
+                    min="1"
+                    step="0.01"
                     value={formState.creditLimit}
-                    onChange={e => setFormState({ ...formState, creditLimit: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                    onChange={(e) => setFormState((s) => ({ ...s, creditLimit: e.target.value }))}
+                    placeholder="e.g. 5000"
+                    className={`${inputClassName} font-mono`}
                   />
                 </div>
               )}
 
-              <div className="pt-3 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 rounded-xl font-semibold text-slate-600 hover:bg-slate-100"
-                >
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <Button variant="ghost" size="md" onClick={() => setIsModalOpen(false)}>
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
-                  className="px-4 py-2 rounded-xl font-semibold bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs"
+                  variant="primary"
+                  size="md"
+                  isLoading={isSaving}
+                  leftIcon={<CheckCircle2 className="w-4 h-4" />}
+                  data-testid="save-account-submit-btn"
                 >
                   {editingAccount ? 'Save Changes' : 'Create Account'}
-                </button>
+                </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Accessible Delete Confirmation Dialog */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-title"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isDeleting) setDeleteTarget(null);
+          }}
+        >
+          <div className="w-full max-w-md bg-[var(--cl-surface)] border border-[var(--cl-border-strong)] rounded-[var(--cl-radius-xl)] shadow-[var(--cl-shadow-lg)] p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-[var(--cl-expense)] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h2 id="delete-account-title" className="text-sm font-semibold text-[var(--cl-text)]">
+                  Delete &ldquo;{deleteTarget.name}&rdquo;?
+                </h2>
+                <p className="text-xs text-[var(--cl-text-secondary)] leading-relaxed">
+                  If this account has linked transactions, consider archiving it instead to preserve historical ledger reconciliation.
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="p-3 rounded-[var(--cl-radius-md)] bg-[var(--cl-expense-subtle)] border border-[var(--cl-expense-border)] text-xs text-[var(--cl-expense)] space-y-2"
+              >
+                <p>{deleteError}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      const target = deleteTarget;
+                      setDeleteTarget(null);
+                      await handleArchiveToggle(target);
+                    }}
+                  >
+                    Archive Instead
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    isLoading={isDeleting}
+                    onClick={() => handleConfirmDelete(true)}
+                  >
+                    Force Delete Account & Linked Tx
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                isLoading={isDeleting}
+                onClick={() => handleConfirmDelete(false)}
+                data-testid="confirm-delete-account-btn"
+              >
+                Delete Account
+              </Button>
+            </div>
           </div>
         </div>
       )}

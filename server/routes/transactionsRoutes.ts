@@ -192,6 +192,14 @@ transactionsRouter.post('/', idempotencyMiddleware, async (req: Request, res: Re
           'Target account not found or does not belong to the authenticated user.'
         );
       }
+      if (targetAccount.status === 'CLOSED') {
+        return sendError(
+          res,
+          409,
+          'ACCOUNT_ARCHIVED',
+          `Account "${targetAccount.name}" is archived. Reactivate it before posting new transactions.`
+        );
+      }
     }
 
     const now = new Date().toISOString();

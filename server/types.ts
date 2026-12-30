@@ -27,7 +27,16 @@ export type PaymentMethod =
   | 'Cash'
   | 'Net Banking';
 
-export type AccountType = 'BANK' | 'CREDIT_CARD' | 'DEBIT_CARD' | 'UPI' | 'CASH' | 'INVESTMENT';
+export type AccountType =
+  | 'BANK'
+  | 'SAVINGS'
+  | 'CREDIT_CARD'
+  | 'DEBIT_CARD'
+  | 'UPI'
+  | 'CASH'
+  | 'INVESTMENT'
+  | 'ASSET'
+  | 'LIABILITY';
 export type AccountStatus = 'ACTIVE' | 'INACTIVE' | 'CLOSED';
 
 export interface FinancialAccount {

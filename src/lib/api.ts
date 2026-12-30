@@ -706,19 +706,36 @@ class ApiClient {
     return this.request<any>('/api/export/data');
   }
 
-  async getAccounts() {
+  async getAccounts(includeArchived = true) {
     return this.request<{
       accounts: any[];
       totalAssets: number;
+      totalAccountLiabilities?: number;
+      totalLoanLiabilities?: number;
       totalLiabilities: number;
       netLiquidBalance: number;
+      totalNetWorth?: number;
+      availableBalance?: number;
       accountCount: number;
-    }>('/api/accounts');
+      activeAccountCount?: number;
+      archivedAccountCount?: number;
+      accountsByCurrency?: {
+        currency: string;
+        accountCount: number;
+        assets: number;
+        liabilities: number;
+        netBalance: number;
+        availableBalance: number;
+      }[];
+      hasMultipleCurrencies?: boolean;
+      liveBankConnectivity?: boolean;
+    }>(`/api/accounts?includeArchived=${includeArchived ? 'true' : 'false'}`);
   }
 
-  async createAccount(data: any) {
+  async createAccount(data: any, idempotencyKey?: string) {
     return this.request<{ message: string; account: any }>('/api/accounts', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   }
@@ -737,14 +754,80 @@ class ApiClient {
     });
   }
 
-  async deleteAccount(id: string) {
-    return this.request<{ message: string }>(`/api/accounts/${id}`, {
+  async archiveAccount(id: string) {
+    return this.request<{ message: string; account: any }>(`/api/accounts/${id}/archive`, {
+      method: 'POST',
+    });
+  }
+
+  async unarchiveAccount(id: string) {
+    return this.request<{ message: string; account: any }>(`/api/accounts/${id}/unarchive`, {
+      method: 'POST',
+    });
+  }
+
+  async getAccountHistory(id: string) {
+    return this.request<{
+      account: any;
+      reconciliation: {
+        accountId: string;
+        currency: string;
+        openingBalance: number;
+        expectedBalance: number;
+        storedBalance: number;
+        discrepancy: number;
+        isReconciled: boolean;
+        expectedAvailableBalance: number;
+        storedAvailableBalance: number;
+        transactionCount: number;
+        totalInflows: number;
+        totalOutflows: number;
+        history: {
+          date: string;
+          label: string;
+          delta: number;
+          balance: number;
+          type: string;
+          transactionId?: string;
+          category?: string;
+        }[];
+      };
+      history: any[];
+      transactions: any[];
+      count: number;
+    }>(`/api/accounts/${id}/history`);
+  }
+
+  async reconcileAccount(
+    id: string,
+    data: { targetStatementBalance?: number; note?: string } = {},
+    idempotencyKey?: string
+  ) {
+    return this.request<{
+      message: string;
+      account: any;
+      previousBalance: number;
+      reconciledBalance: number;
+      discrepancyCorrected: number;
+      adjustmentTransaction: any | null;
+      reconciliation: any;
+    }>(`/api/accounts/${id}/reconcile`, {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deleteAccount(id: string, force = false) {
+    return this.request<{ message: string }>(`/api/accounts/${id}${force ? '?force=true' : ''}`, {
       method: 'DELETE',
     });
   }
 
   async getAccountTransactions(id: string) {
-    return this.request<{ transactions: any[]; count: number }>(`/api/accounts/${id}/transactions`);
+    return this.request<{ transactions: any[]; count: number; reconciliation?: any; history?: any[] }>(
+      `/api/accounts/${id}/transactions`
+    );
   }
 
   async getSandboxProviders() {
