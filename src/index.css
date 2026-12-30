@@ -1,1 +1,406 @@
 @import "tailwindcss";
+
+/* ============================================================================
+   CipherLedger AI 3.0 — Phase 06 Premium Dark-First FinTech Design System
+   Dark Canvas: #090D12 | Surface: #141E26 | Emerald Primary: #38D9A9
+   Indigo AI Accent: #818CF8 | Expense: #FB7185 | Warning: #FBBF24
+   ============================================================================ */
+
+@theme {
+  --font-sans: "Inter", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root,
+html[data-theme="dark"] {
+  --cl-bg: #090d12;
+  --cl-bg-elevated: #0e151d;
+  --cl-surface: #141e26;
+  --cl-surface-2: #1b2833;
+  --cl-surface-hover: #21313f;
+  --cl-surface-glass: rgba(13, 19, 27, 0.82);
+  --cl-surface-glass-strong: rgba(20, 30, 38, 0.92);
+
+  --cl-border: rgba(148, 163, 184, 0.14);
+  --cl-border-strong: rgba(148, 163, 184, 0.28);
+
+  --cl-text: #f4f7fa;
+  --cl-text-secondary: #a8b7c7;
+  --cl-text-muted: #7d90a5;
+
+  --cl-primary: #38d9a9;
+  --cl-primary-hover: #2ec497;
+  --cl-primary-fg: #041c15;
+  --cl-primary-subtle: rgba(56, 217, 169, 0.12);
+  --cl-primary-border: rgba(56, 217, 169, 0.3);
+
+  --cl-ai: #818cf8;
+  --cl-ai-hover: #6d7bf5;
+  --cl-ai-fg: #0c0f24;
+  --cl-ai-subtle: rgba(129, 140, 248, 0.14);
+  --cl-ai-border: rgba(129, 140, 248, 0.32);
+
+  --cl-expense: #fb7185;
+  --cl-expense-subtle: rgba(251, 113, 133, 0.13);
+  --cl-expense-border: rgba(251, 113, 133, 0.3);
+
+  --cl-warning: #fbbf24;
+  --cl-warning-subtle: rgba(251, 191, 36, 0.13);
+  --cl-warning-border: rgba(251, 191, 36, 0.3);
+
+  --cl-info: #38bdf8;
+  --cl-info-subtle: rgba(56, 189, 248, 0.13);
+  --cl-info-border: rgba(56, 189, 248, 0.3);
+
+  --cl-skeleton: rgba(148, 163, 184, 0.14);
+  --cl-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --cl-shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(148, 163, 184, 0.08);
+  --cl-shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(148, 163, 184, 0.14);
+
+  --cl-radius-sm: 6px;
+  --cl-radius-md: 10px;
+  --cl-radius-lg: 14px;
+  --cl-radius-xl: 18px;
+}
+
+html[data-theme="light"] {
+  --cl-bg: #f3f6f9;
+  --cl-bg-elevated: #e9eef4;
+  --cl-surface: #ffffff;
+  --cl-surface-2: #f1f5f9;
+  --cl-surface-hover: #e6edf5;
+  --cl-surface-glass: rgba(255, 255, 255, 0.86);
+  --cl-surface-glass-strong: rgba(255, 255, 255, 0.96);
+
+  --cl-border: #dce3ec;
+  --cl-border-strong: #c2cedc;
+
+  --cl-text: #0b121c;
+  --cl-text-secondary: #435469;
+  --cl-text-muted: #5d6f85;
+
+  --cl-primary: #059669;
+  --cl-primary-hover: #047857;
+  --cl-primary-fg: #ffffff;
+  --cl-primary-subtle: rgba(5, 150, 105, 0.1);
+  --cl-primary-border: rgba(5, 150, 105, 0.28);
+
+  --cl-ai: #4f46e5;
+  --cl-ai-hover: #4338ca;
+  --cl-ai-fg: #ffffff;
+  --cl-ai-subtle: rgba(79, 70, 229, 0.1);
+  --cl-ai-border: rgba(79, 70, 229, 0.28);
+
+  --cl-expense: #e11d48;
+  --cl-expense-subtle: rgba(225, 29, 72, 0.09);
+  --cl-expense-border: rgba(225, 29, 72, 0.25);
+
+  --cl-warning: #b45309;
+  --cl-warning-subtle: rgba(217, 119, 6, 0.12);
+  --cl-warning-border: rgba(217, 119, 6, 0.28);
+
+  --cl-info: #0284c7;
+  --cl-info-subtle: rgba(2, 132, 199, 0.1);
+  --cl-info-border: rgba(2, 132, 199, 0.26);
+
+  --cl-skeleton: rgba(148, 163, 184, 0.24);
+  --cl-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --cl-shadow-md: 0 6px 20px -6px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --cl-shadow-lg: 0 20px 44px -12px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+/* Base document styling */
+html,
+body {
+  background-color: var(--cl-bg);
+  color: var(--cl-text);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background-color: var(--cl-primary-subtle);
+  color: var(--cl-text);
+}
+
+/* Numeric tabular alignment for all financial figures */
+.cl-tabular,
+.font-mono {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Selective glassmorphism strictly for floating nav, sticky header, and command palette */
+.cl-glass {
+  background-color: var(--cl-surface-glass);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+
+.cl-glass-strong {
+  background-color: var(--cl-surface-glass-strong);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+
+/* Surface primitives */
+.cl-card {
+  background-color: var(--cl-surface);
+  border: 1px solid var(--cl-border);
+  border-radius: var(--cl-radius-lg);
+  box-shadow: var(--cl-shadow-sm);
+}
+
+.cl-surface-2 {
+  background-color: var(--cl-surface-2);
+  border: 1px solid var(--cl-border);
+}
+
+/* Focus ring accessibility */
+:focus-visible {
+  outline: 2px solid var(--cl-primary);
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--cl-border-strong);
+  border-radius: 9999px;
+}
+
+/* ============================================================================
+   Dark Theme Compatibility Bridge for Existing Module Views
+   Ensures all 19 operational views immediately align with #090D12 / #141E26 /
+   #38D9A9 / #818CF8 / #FB7185 while retaining full Light Theme support.
+   ============================================================================ */
+
+html[data-theme="dark"] .cl-themed-scope .bg-white,
+html[data-theme="dark"] .cl-themed-scope .bg-white\/90,
+html[data-theme="dark"] .cl-themed-scope .bg-white\/80 {
+  background-color: var(--cl-surface) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .bg-slate-50,
+html[data-theme="dark"] .cl-themed-scope .bg-slate-50\/50,
+html[data-theme="dark"] .cl-themed-scope .bg-slate-50\/70,
+html[data-theme="dark"] .cl-themed-scope .bg-slate-50\/80 {
+  background-color: var(--cl-bg-elevated) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .bg-slate-100,
+html[data-theme="dark"] .cl-themed-scope .bg-slate-100\/80,
+html[data-theme="dark"] .cl-themed-scope .bg-slate-100\/90,
+html[data-theme="dark"] .cl-themed-scope .bg-slate-200 {
+  background-color: var(--cl-surface-2) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .hover\:bg-slate-50:hover,
+html[data-theme="dark"] .cl-themed-scope .hover\:bg-slate-100:hover {
+  background-color: var(--cl-surface-hover) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .border-slate-100,
+html[data-theme="dark"] .cl-themed-scope .border-slate-200,
+html[data-theme="dark"] .cl-themed-scope .border-slate-200\/80,
+html[data-theme="dark"] .cl-themed-scope .border-slate-300,
+html[data-theme="dark"] .cl-themed-scope .divide-slate-100 > :not(:last-child),
+html[data-theme="dark"] .cl-themed-scope .divide-slate-200 > :not(:last-child) {
+  border-color: var(--cl-border) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-slate-900,
+html[data-theme="dark"] .cl-themed-scope .text-slate-800 {
+  color: var(--cl-text) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-slate-700,
+html[data-theme="dark"] .cl-themed-scope .text-slate-600 {
+  color: var(--cl-text-secondary) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-slate-500,
+html[data-theme="dark"] .cl-themed-scope .text-slate-400 {
+  color: var(--cl-text-muted) !important;
+}
+
+/* Semantic surface tints in dark mode (preserving contrast & legibility) */
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-50,
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-50\/40,
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-50\/50,
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-100 {
+  background-color: var(--cl-primary-subtle) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .border-emerald-100,
+html[data-theme="dark"] .cl-themed-scope .border-emerald-200,
+html[data-theme="dark"] .cl-themed-scope .border-emerald-300 {
+  border-color: var(--cl-primary-border) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-emerald-950,
+html[data-theme="dark"] .cl-themed-scope .text-emerald-900,
+html[data-theme="dark"] .cl-themed-scope .text-emerald-800,
+html[data-theme="dark"] .cl-themed-scope .text-emerald-700,
+html[data-theme="dark"] .cl-themed-scope .text-emerald-600 {
+  color: var(--cl-primary) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .bg-rose-50,
+html[data-theme="dark"] .cl-themed-scope .bg-rose-100,
+html[data-theme="dark"] .cl-themed-scope .bg-red-50 {
+  background-color: var(--cl-expense-subtle) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .border-rose-200,
+html[data-theme="dark"] .cl-themed-scope .border-red-200 {
+  border-color: var(--cl-expense-border) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-rose-900,
+html[data-theme="dark"] .cl-themed-scope .text-rose-800,
+html[data-theme="dark"] .cl-themed-scope .text-rose-700,
+html[data-theme="dark"] .cl-themed-scope .text-rose-600,
+html[data-theme="dark"] .cl-themed-scope .text-red-700,
+html[data-theme="dark"] .cl-themed-scope .text-red-600 {
+  color: var(--cl-expense) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .bg-amber-50,
+html[data-theme="dark"] .cl-themed-scope .bg-amber-50\/30,
+html[data-theme="dark"] .cl-themed-scope .bg-amber-50\/40,
+html[data-theme="dark"] .cl-themed-scope .bg-amber-50\/50,
+html[data-theme="dark"] .cl-themed-scope .bg-amber-50\/60,
+html[data-theme="dark"] .cl-themed-scope .bg-amber-50\/70,
+html[data-theme="dark"] .cl-themed-scope .bg-amber-50\/80,
+html[data-theme="dark"] .cl-themed-scope .bg-amber-100 {
+  background-color: rgba(251, 191, 36, 0.08) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .border-amber-100,
+html[data-theme="dark"] .cl-themed-scope .border-amber-200 {
+  border-color: rgba(251, 191, 36, 0.25) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-amber-950,
+html[data-theme="dark"] .cl-themed-scope .text-amber-900,
+html[data-theme="dark"] .cl-themed-scope .text-amber-800,
+html[data-theme="dark"] .cl-themed-scope .text-amber-700,
+html[data-theme="dark"] .cl-themed-scope .text-amber-600 {
+  color: var(--cl-warning) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .bg-sky-50,
+html[data-theme="dark"] .cl-themed-scope .bg-sky-100,
+html[data-theme="dark"] .cl-themed-scope .bg-cyan-50,
+html[data-theme="dark"] .cl-themed-scope .bg-teal-50 {
+  background-color: var(--cl-info-subtle) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .border-sky-100,
+html[data-theme="dark"] .cl-themed-scope .border-sky-200,
+html[data-theme="dark"] .cl-themed-scope .border-cyan-200,
+html[data-theme="dark"] .cl-themed-scope .border-teal-200 {
+  border-color: var(--cl-info-border) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-sky-700,
+html[data-theme="dark"] .cl-themed-scope .text-sky-600,
+html[data-theme="dark"] .cl-themed-scope .text-cyan-700,
+html[data-theme="dark"] .cl-themed-scope .text-cyan-600,
+html[data-theme="dark"] .cl-themed-scope .text-teal-700,
+html[data-theme="dark"] .cl-themed-scope .text-teal-600 {
+  color: var(--cl-info) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .bg-indigo-50,
+html[data-theme="dark"] .cl-themed-scope .bg-blue-50,
+html[data-theme="dark"] .cl-themed-scope .bg-purple-50,
+html[data-theme="dark"] .cl-themed-scope .bg-violet-50 {
+  background-color: var(--cl-ai-subtle) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .border-indigo-100,
+html[data-theme="dark"] .cl-themed-scope .border-indigo-200,
+html[data-theme="dark"] .cl-themed-scope .border-blue-100,
+html[data-theme="dark"] .cl-themed-scope .border-blue-200,
+html[data-theme="dark"] .cl-themed-scope .border-purple-100,
+html[data-theme="dark"] .cl-themed-scope .border-purple-200 {
+  border-color: var(--cl-ai-border) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .bg-rose-50,
+html[data-theme="dark"] .cl-themed-scope .bg-rose-50\/50,
+html[data-theme="dark"] .cl-themed-scope .bg-rose-100,
+html[data-theme="dark"] .cl-themed-scope .bg-red-50 {
+  background-color: var(--cl-expense-subtle) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .border-rose-100,
+html[data-theme="dark"] .cl-themed-scope .border-rose-200,
+html[data-theme="dark"] .cl-themed-scope .border-red-200 {
+  border-color: var(--cl-expense-border) !important;
+}
+
+html[data-theme="dark"] .cl-themed-scope .text-indigo-700,
+html[data-theme="dark"] .cl-themed-scope .text-indigo-600,
+html[data-theme="dark"] .cl-themed-scope .text-blue-700,
+html[data-theme="dark"] .cl-themed-scope .text-blue-600,
+html[data-theme="dark"] .cl-themed-scope .text-purple-700,
+html[data-theme="dark"] .cl-themed-scope .text-purple-600 {
+  color: var(--cl-ai) !important;
+}
+
+/* Primary emerald filled buttons in dark mode use accessible dark text on #38D9A9 */
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-700,
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-600 {
+  background-color: var(--cl-primary) !important;
+  color: var(--cl-primary-fg) !important;
+}
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-700:hover,
+html[data-theme="dark"] .cl-themed-scope .bg-emerald-600:hover {
+  background-color: var(--cl-primary-hover) !important;
+}
+
+/* Inputs & selects inside dark themed views */
+html[data-theme="dark"] .cl-themed-scope input:not([type="checkbox"]):not([type="radio"]),
+html[data-theme="dark"] .cl-themed-scope select,
+html[data-theme="dark"] .cl-themed-scope textarea {
+  background-color: var(--cl-bg-elevated);
+  border-color: var(--cl-border-strong);
+  color: var(--cl-text);
+}
+
+/* Recharts dark-mode legibility */
+html[data-theme="dark"] .recharts-cartesian-grid line {
+  stroke: rgba(148, 163, 184, 0.14) !important;
+}
+html[data-theme="dark"] .recharts-text {
+  fill: #9fb0c3 !important;
+}
+html[data-theme="dark"] .recharts-default-tooltip {
+  background-color: #141e26 !important;
+  border: 1px solid rgba(148, 163, 184, 0.25) !important;
+  color: #f4f7fa !important;
+  border-radius: 10px !important;
+}
+
+/* Reduced motion support (WCAG 2.3.3) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

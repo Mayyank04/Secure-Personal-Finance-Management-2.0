@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   LayoutDashboard,
   Receipt,
@@ -17,195 +17,276 @@ import {
   Flame,
   TrendingDown,
   FileSpreadsheet,
+  PanelLeftClose,
+  PanelLeftOpen,
+  UserCheck,
+  FileScan,
 } from 'lucide-react';
 import { useAuth, NavigationTab } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 
 interface SidebarProps {
   isOpen?: boolean;
   onClose?: () => void;
 }
 
+interface NavItem {
+  id: NavigationTab;
+  label: string;
+  icon: React.ElementType;
+  accent?: 'primary' | 'ai';
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => {
   const { activeTab, setActiveTab } = useAuth();
+  const { isSidebarCollapsed, toggleSidebarCollapsed } = useTheme();
 
-  const accountItems: {
-    id: NavigationTab;
-    label: string;
-    icon: React.ElementType;
-  }[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'accounts', label: 'Accounts & Sandbox', icon: Building2 },
-    { id: 'transactions', label: 'Transactions', icon: Receipt },
-    { id: 'import', label: 'Import Statement / CSV', icon: FileSpreadsheet },
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && onClose) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
+  const sections: { title: string; items: NavItem[] }[] = [
+    {
+      title: 'Core Ledger',
+      items: [
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'accounts', label: 'Accounts', icon: Building2 },
+        { id: 'transactions', label: 'Transactions', icon: Receipt },
+        { id: 'import', label: 'Statement Import', icon: FileSpreadsheet },
+      ],
+    },
+    {
+      title: 'Obligations',
+      items: [
+        { id: 'calendar', label: 'Calendar', icon: Calendar },
+        { id: 'bills', label: 'Bills & Utilities', icon: FileText },
+        { id: 'subscriptions', label: 'Subscriptions', icon: Flame },
+        { id: 'debt', label: 'Debt & Loans', icon: TrendingDown },
+        { id: 'receipts', label: 'Receipt Vault', icon: FileScan },
+      ],
+    },
+    {
+      title: 'Intelligence',
+      items: [
+        { id: 'assistant', label: 'AI Assistant', icon: Bot, accent: 'ai' },
+        { id: 'insights', label: 'AI Insights', icon: BrainCircuit, accent: 'ai' },
+        { id: 'budgets', label: 'Budgets', icon: PiggyBank },
+        { id: 'goals', label: 'Savings Goals', icon: Target },
+        { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+      ],
+    },
+    {
+      title: 'Security & Audit',
+      items: [
+        { id: 'blockchain', label: 'Audit Chain', icon: ShieldCheck },
+        { id: 'security', label: 'Security & Privacy', icon: Lock },
+        { id: 'kyc', label: 'KYC Demo', icon: UserCheck },
+        { id: 'reports', label: 'Reports', icon: FileText },
+        { id: 'settings', label: 'Settings', icon: Settings },
+      ],
+    },
   ];
 
-  const payablesItems: {
-    id: NavigationTab;
-    label: string;
-    icon: React.ElementType;
-  }[] = [
-    { id: 'calendar', label: 'Financial Calendar', icon: Calendar },
-    { id: 'bills', label: 'Bills & Utilities', icon: Receipt },
-    { id: 'subscriptions', label: 'Subscriptions', icon: Flame },
-    { id: 'debt', label: 'Debt & Loans', icon: TrendingDown },
-    { id: 'receipts', label: 'Receipt Vault', icon: Receipt },
-  ];
-
-  const intelligenceItems: {
-    id: NavigationTab;
-    label: string;
-    icon: React.ElementType;
-  }[] = [
-    { id: 'assistant', label: 'Financial Assistant', icon: Bot },
-    { id: 'budgets', label: 'Budgets', icon: PiggyBank },
-    { id: 'goals', label: 'Savings Goals', icon: Target },
-    { id: 'insights', label: 'AI Intelligence', icon: BrainCircuit },
-    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-  ];
-
-  const securityItems: {
-    id: NavigationTab;
-    label: string;
-    icon: React.ElementType;
-  }[] = [
-    { id: 'blockchain', label: 'Blockchain Audit', icon: ShieldCheck },
-    { id: 'security', label: 'Security & Privacy', icon: Lock },
-    { id: 'kyc', label: 'Identity & KYC', icon: ShieldCheck },
-    { id: 'reports', label: 'Financial Reports', icon: FileText },
-    { id: 'settings', label: 'Settings', icon: Settings },
-  ];
-
-  const renderNavGroup = (items: typeof accountItems) => (
-    <div className="space-y-0.5">
-      {items.map(item => {
-        const Icon = item.icon;
-        const isActive = activeTab === item.id;
-        return (
-          <button
-            key={item.id}
-            onClick={() => {
-              setActiveTab(item.id);
-              if (onClose) onClose();
-            }}
-            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-              isActive
-                ? 'bg-slate-900 text-white font-medium shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-normal'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 truncate">
-              <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-emerald-400' : 'text-slate-400'}`} />
-              <span className="truncate">{item.label}</span>
-            </div>
-          </button>
-        );
-      })}
-    </div>
-  );
+  const handleSelect = (tab: NavigationTab) => {
+    setActiveTab(tab);
+    if (onClose) onClose();
+  };
 
   return (
     <>
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs z-40 lg:hidden"
+          aria-hidden="true"
+          className="fixed inset-0 bg-black/65 backdrop-blur-xs z-40 lg:hidden"
         />
       )}
 
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 ease-in-out lg:translate-x-0 ${
-          isOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        aria-label="Primary navigation"
+        className={`fixed lg:sticky top-0 lg:top-16 left-0 z-50 lg:z-30 h-screen lg:h-[calc(100vh-4rem)] shrink-0 bg-[var(--cl-surface)] border-r border-[var(--cl-border)] flex flex-col justify-between transition-[width,transform] duration-200 ease-out ${
+          isSidebarCollapsed ? 'w-64 lg:w-[74px]' : 'w-64'
+        } ${isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
-        <div className="p-4 flex items-center justify-between border-b border-slate-200 lg:hidden">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-emerald-700" />
-            <span className="font-bold text-slate-900 text-sm">CipherLedger AI</span>
+        {/* Mobile Drawer Header */}
+        <div className="h-16 px-4 flex items-center justify-between border-b border-[var(--cl-border)] lg:hidden">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-[var(--cl-radius-md)] bg-[var(--cl-primary)] text-[var(--cl-primary-fg)] flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4 stroke-[2.4]" />
+            </div>
+            <span className="font-bold text-[var(--cl-text)] text-sm tracking-tight">
+              CipherLedger
+            </span>
           </div>
-          <button onClick={onClose} className="p-1 text-slate-500 hover:text-slate-800">
-            <X className="w-5 h-5" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close navigation menu"
+            className="p-2 rounded-[var(--cl-radius-md)] text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-3 space-y-3 overflow-y-auto flex-1 text-xs">
-          <div>
-            <div className="px-3 pb-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              Banking & Accounts
-            </div>
-            {renderNavGroup(accountItems)}
-          </div>
-
-          <div>
-            <div className="px-3 pb-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              Obligations & Debt
-            </div>
-            {renderNavGroup(payablesItems)}
-          </div>
-
-          <div>
-            <div className="px-3 pb-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              AI & Financial Planning
-            </div>
-            {renderNavGroup(intelligenceItems)}
-          </div>
-
-          <div>
-            <div className="px-3 pb-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              Security & Audit
-            </div>
-            {renderNavGroup(securityItems)}
-          </div>
+        {/* Desktop Collapse Bar */}
+        <div
+          className={`hidden lg:flex items-center border-b border-[var(--cl-border)] px-3 py-2.5 ${
+            isSidebarCollapsed ? 'justify-center' : 'justify-between'
+          }`}
+        >
+          {!isSidebarCollapsed && (
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--cl-text-muted)] px-1">
+              Workspace
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            title={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="p-1.5 rounded-[var(--cl-radius-sm)] text-[var(--cl-text-muted)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] transition-colors cursor-pointer"
+          >
+            {isSidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
         </div>
 
-        <div className="p-3 border-t border-slate-200 bg-slate-50">
-          <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-xs space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-800">
-              <span className="flex items-center gap-1.5 text-emerald-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-700 animate-pulse"></span>
-                Fabric Peer v2.5
-              </span>
-              <span className="font-mono text-[10px] text-slate-400">2/2 Peers</span>
-            </div>
+        {/* Nav Groups */}
+        <nav className="p-2.5 space-y-4 overflow-y-auto flex-1">
+          {sections.map((section) => (
+            <div key={section.title}>
+              {!isSidebarCollapsed ? (
+                <div className="px-2.5 pb-1.5 text-[11px] font-semibold text-[var(--cl-text-muted)] uppercase tracking-wider">
+                  {section.title}
+                </div>
+              ) : (
+                <div className="hidden lg:block h-px bg-[var(--cl-border)] mx-2 my-2" />
+              )}
+              <div className="space-y-0.5">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  const isAiAccent = item.accent === 'ai';
 
-            <div className="space-y-1 text-[10px] text-slate-500 font-mono">
-              <div className="flex justify-between">
-                <span>Ledger Channel:</span>
-                <span className="text-slate-800">fintech-audit</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Off-Chain Data:</span>
-                <span className="text-emerald-700 font-semibold">AES-256 GCM</span>
-              </div>
-              <div className="flex justify-between">
-                <span>PII on Chain:</span>
-                <span className="text-emerald-700 font-semibold">0% (Hashes Only)</span>
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelect(item.id)}
+                      title={isSidebarCollapsed ? item.label : undefined}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`w-full flex items-center gap-2.5 rounded-[var(--cl-radius-md)] text-[13px] transition-colors cursor-pointer relative ${
+                        isSidebarCollapsed
+                          ? 'lg:justify-center px-2.5 py-2'
+                          : 'px-2.5 py-2'
+                      } ${
+                        isActive
+                          ? isAiAccent
+                            ? 'bg-[var(--cl-ai-subtle)] text-[var(--cl-ai)] font-semibold'
+                            : 'bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)] font-semibold'
+                          : 'text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] font-medium'
+                      }`}
+                    >
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full ${
+                            isAiAccent ? 'bg-[var(--cl-ai)]' : 'bg-[var(--cl-primary)]'
+                          }`}
+                        />
+                      )}
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive
+                            ? isAiAccent
+                              ? 'text-[var(--cl-ai)]'
+                              : 'text-[var(--cl-primary)]'
+                            : 'text-[var(--cl-text-muted)]'
+                        }`}
+                      />
+                      <span
+                        className={`truncate ${isSidebarCollapsed ? 'lg:hidden' : ''}`}
+                      >
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
+          ))}
+        </nav>
 
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[10px] text-slate-500 font-sans">
+        {/* Honest Cryptographic Integrity Footer */}
+        <div className="p-2.5 border-t border-[var(--cl-border)] bg-[var(--cl-bg-elevated)]">
+          {isSidebarCollapsed ? (
+            <div className="hidden lg:flex flex-col items-center gap-2 py-1">
               <button
-                onClick={() => {
-                  setActiveTab('terms');
-                  if (onClose) onClose();
-                }}
-                className="hover:text-slate-800 transition-colors cursor-pointer"
+                type="button"
+                onClick={() => handleSelect('security')}
+                title="AES-256-GCM Encrypted Vault & Local SHA-256 Audit"
+                aria-label="Open security settings"
+                className="w-9 h-9 rounded-[var(--cl-radius-md)] bg-[var(--cl-primary-subtle)] border border-[var(--cl-primary-border)] text-[var(--cl-primary)] flex items-center justify-center cursor-pointer"
               >
-                Terms
+                <ShieldCheck className="w-4 h-4" />
               </button>
-              <span>•</span>
-              <button
-                onClick={() => {
-                  setActiveTab('privacy');
-                  if (onClose) onClose();
-                }}
-                className="hover:text-slate-800 transition-colors cursor-pointer"
-              >
-                Privacy
-              </button>
-              <span>•</span>
-              <span className="text-slate-400">v2.1</span>
             </div>
-          </div>
+          ) : (
+            <div className="p-3 rounded-[var(--cl-radius-md)] bg-[var(--cl-surface)] border border-[var(--cl-border)] space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold">
+                <span className="flex items-center gap-1.5 text-[var(--cl-primary)]">
+                  <span className="h-2 w-2 rounded-full bg-[var(--cl-primary)]" />
+                  Ledger Integrity
+                </span>
+                <span className="font-mono text-[11px] text-[var(--cl-text-muted)]">v3.0</span>
+              </div>
+
+              <div className="space-y-1 text-[11px] text-[var(--cl-text-muted)] font-mono">
+                <div className="flex justify-between">
+                  <span>Vault:</span>
+                  <span className="text-[var(--cl-text-secondary)]">AES-256-GCM</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Audit Chain:</span>
+                  <span className="text-[var(--cl-primary)]">SHA-256 Local</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--cl-border)] text-[11px] text-[var(--cl-text-muted)]">
+                <button
+                  type="button"
+                  onClick={() => handleSelect('terms')}
+                  className="hover:text-[var(--cl-text)] transition-colors cursor-pointer"
+                >
+                  Terms
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleSelect('privacy')}
+                  className="hover:text-[var(--cl-text)] transition-colors cursor-pointer"
+                >
+                  Privacy
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => handleSelect('security')}
+                  className="hover:text-[var(--cl-text)] transition-colors cursor-pointer"
+                >
+                  Security
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </aside>
     </>

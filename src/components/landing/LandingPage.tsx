@@ -6,8 +6,11 @@ import {
   Lock,
   Activity,
   CheckCircle2,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 
 export const LandingPage: React.FC<{
   onEnterApp: () => void;
@@ -15,40 +18,54 @@ export const LandingPage: React.FC<{
   onOpenPrivacy?: () => void;
 }> = ({ onEnterApp, onOpenTerms, onOpenPrivacy }) => {
   const { openAuthModal } = useAuth();
+  const { resolvedTheme, toggleTheme } = useTheme();
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-between selection:bg-emerald-500/20">
-      <header className="border-b border-slate-200/80 bg-white/90 backdrop-blur-md sticky top-0 z-40">
+    <div className="min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)] flex flex-col justify-between">
+      <header className="border-b border-[var(--cl-border)] cl-glass sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-emerald-700 flex items-center justify-center shadow-xs">
-              <ShieldCheck className="w-4 h-4 text-white stroke-[2.2]" />
+            <div className="w-8 h-8 rounded-[var(--cl-radius-md)] bg-[var(--cl-primary)] text-[var(--cl-primary-fg)] flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4 stroke-[2.4]" />
             </div>
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-sm tracking-tight text-slate-900">
+                <span className="font-bold text-sm tracking-tight text-[var(--cl-text)]">
                   CipherLedger
                 </span>
-                <span className="hidden sm:inline-block px-1.5 py-0.2 rounded text-[10px] font-mono text-slate-600 bg-slate-100 border border-slate-200">
-                  v2.0
+                <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-[var(--cl-radius-sm)] text-[10px] font-mono font-semibold text-[var(--cl-primary)] bg-[var(--cl-primary-subtle)] border border-[var(--cl-primary-border)]">
+                  3.0
                 </span>
               </div>
-              <p className="text-[10px] text-slate-500 hidden sm:block">Secure Personal Finance System</p>
+              <p className="text-[11px] text-[var(--cl-text-muted)] hidden sm:block">
+                Secure Personal Finance OS
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              data-testid="landing-theme-toggle"
+              className="p-2 rounded-[var(--cl-radius-md)] text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] transition-colors cursor-pointer"
+            >
+              {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
               onClick={() => openAuthModal?.('LOGIN')}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+              className="px-3 py-1.5 rounded-[var(--cl-radius-md)] text-xs font-medium text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] hover:bg-[var(--cl-surface-2)] transition-colors cursor-pointer"
             >
               Sign In
             </button>
             <button
+              type="button"
               onClick={onEnterApp}
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium shadow-xs transition-colors flex items-center gap-1.5"
+              className="px-3.5 py-1.5 rounded-[var(--cl-radius-md)] bg-[var(--cl-primary)] hover:bg-[var(--cl-primary-hover)] text-[var(--cl-primary-fg)] text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
             >
-              <span>Launch Application</span>
+              <span>Launch App</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

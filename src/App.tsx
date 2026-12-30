@@ -1,30 +1,14 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
+import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { DemoBanner } from './components/layout/DemoBanner';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { AccountsView } from './components/accounts/AccountsView';
 import { TransactionsView } from './components/transactions/TransactionsView';
-import { CalendarView } from './components/calendar/CalendarView';
-import { BillsView } from './components/bills/BillsView';
-import { SubscriptionsView } from './components/subscriptions/SubscriptionsView';
-import { DebtTrackerView } from './components/debt/DebtTrackerView';
-import { ReceiptsVaultView } from './components/receipts/ReceiptsVaultView';
-import { StatementImportView } from './components/import/StatementImportView';
-import { AiAssistantView } from './components/assistant/AiAssistantView';
-import { BudgetsView } from './components/budgets/BudgetsView';
-import { GoalsView } from './components/goals/GoalsView';
-import { InsightsView } from './components/insights/InsightsView';
-import { BlockchainAuditView } from './components/blockchain/BlockchainAuditView';
-import { SecurityPrivacyView } from './components/security/SecurityPrivacyView';
-import { AnalyticsView } from './components/analytics/AnalyticsView';
-import { ReportsView } from './components/reports/ReportsView';
-import { SettingsView } from './components/settings/SettingsView';
-import { KycView } from './components/kyc/KycView';
-import { TermsOfServiceView } from './components/legal/TermsOfServiceView';
-import { PrivacyPolicyView } from './components/legal/PrivacyPolicyView';
-import { ProductWalkthrough } from './components/common/ProductWalkthrough';
 import { LandingPage } from './components/landing/LandingPage';
 import { AiAssistantDrawer } from './components/chat/AiAssistantDrawer';
 import { VerifyModal } from './components/common/VerifyModal';
@@ -34,6 +18,84 @@ import { OnboardingModal } from './components/onboarding/OnboardingModal';
 import { ReceiptScannerModal } from './components/transactions/ReceiptScannerModal';
 import { VoiceExpenseModal } from './components/transactions/VoiceExpenseModal';
 import { CommandMenu } from './components/common/CommandMenu';
+import { ProductWalkthrough } from './components/common/ProductWalkthrough';
+import { MetricCardsGridSkeleton, TableSkeleton } from './components/common/Skeleton';
+import { OfflineBanner, ToastViewport } from './components/ui';
+
+// Code-split secondary modules to keep initial bundle lean
+const CalendarView = lazy(() =>
+  import('./components/calendar/CalendarView').then((m) => ({ default: m.CalendarView }))
+);
+const BillsView = lazy(() =>
+  import('./components/bills/BillsView').then((m) => ({ default: m.BillsView }))
+);
+const SubscriptionsView = lazy(() =>
+  import('./components/subscriptions/SubscriptionsView').then((m) => ({
+    default: m.SubscriptionsView,
+  }))
+);
+const DebtTrackerView = lazy(() =>
+  import('./components/debt/DebtTrackerView').then((m) => ({ default: m.DebtTrackerView }))
+);
+const ReceiptsVaultView = lazy(() =>
+  import('./components/receipts/ReceiptsVaultView').then((m) => ({ default: m.ReceiptsVaultView }))
+);
+const StatementImportView = lazy(() =>
+  import('./components/import/StatementImportView').then((m) => ({
+    default: m.StatementImportView,
+  }))
+);
+const AiAssistantView = lazy(() =>
+  import('./components/assistant/AiAssistantView').then((m) => ({ default: m.AiAssistantView }))
+);
+const BudgetsView = lazy(() =>
+  import('./components/budgets/BudgetsView').then((m) => ({ default: m.BudgetsView }))
+);
+const GoalsView = lazy(() =>
+  import('./components/goals/GoalsView').then((m) => ({ default: m.GoalsView }))
+);
+const InsightsView = lazy(() =>
+  import('./components/insights/InsightsView').then((m) => ({ default: m.InsightsView }))
+);
+const BlockchainAuditView = lazy(() =>
+  import('./components/blockchain/BlockchainAuditView').then((m) => ({
+    default: m.BlockchainAuditView,
+  }))
+);
+const SecurityPrivacyView = lazy(() =>
+  import('./components/security/SecurityPrivacyView').then((m) => ({
+    default: m.SecurityPrivacyView,
+  }))
+);
+const AnalyticsView = lazy(() =>
+  import('./components/analytics/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/reports/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const KycView = lazy(() =>
+  import('./components/kyc/KycView').then((m) => ({ default: m.KycView }))
+);
+const TermsOfServiceView = lazy(() =>
+  import('./components/legal/TermsOfServiceView').then((m) => ({
+    default: m.TermsOfServiceView,
+  }))
+);
+const PrivacyPolicyView = lazy(() =>
+  import('./components/legal/PrivacyPolicyView').then((m) => ({
+    default: m.PrivacyPolicyView,
+  }))
+);
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="space-y-6" aria-busy="true" aria-label="Loading view">
+    <MetricCardsGridSkeleton count={4} />
+    <TableSkeleton rows={5} />
+  </div>
+);
 
 const AppContent: React.FC = () => {
   const {
@@ -53,16 +115,17 @@ const AppContent: React.FC = () => {
     explainModalData,
     closeExplainModal,
   } = useAuth();
-  const [showLanding, setShowLanding] = useState<boolean>(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isWalkthroughOpen, setIsWalkthroughOpen] = useState<boolean>(false);
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-slate-200">
-        <div className="flex items-center gap-3">
-          <div className="w-5 h-5 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-          <span className="text-xs font-mono tracking-wider text-slate-400">INITIALIZING SECURE CLIENT SESSION...</span>
+      <div className="min-h-screen bg-[var(--cl-bg)] flex items-center justify-center text-[var(--cl-text)]">
+        <div className="flex items-center gap-3 px-4 py-3 rounded-[var(--cl-radius-lg)] bg-[var(--cl-surface)] border border-[var(--cl-border)]">
+          <div className="w-4 h-4 border-2 border-[var(--cl-primary)] border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-mono tracking-wider text-[var(--cl-text-secondary)]">
+            INITIALIZING SECURE SESSION...
+          </span>
         </div>
       </div>
     );
@@ -70,23 +133,32 @@ const AppContent: React.FC = () => {
 
   if (activeTab === 'terms') {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 p-6 flex flex-col justify-between">
-        <TermsOfServiceView />
+      <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)] p-4 sm:p-6 flex flex-col justify-between">
+        <OfflineBanner />
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <TermsOfServiceView />
+        </Suspense>
+        <ToastViewport />
       </div>
     );
   }
 
   if (activeTab === 'privacy') {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 p-6 flex flex-col justify-between">
-        <PrivacyPolicyView />
+      <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)] p-4 sm:p-6 flex flex-col justify-between">
+        <OfflineBanner />
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <PrivacyPolicyView />
+        </Suspense>
+        <ToastViewport />
       </div>
     );
   }
 
-  if (!isAuthenticated || activeTab === 'landing' || showLanding) {
+  if (!isAuthenticated || activeTab === 'landing') {
     return (
-      <>
+      <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)]">
+        <OfflineBanner />
         <LandingPage
           onEnterApp={() => {
             if (isAuthenticated) {
@@ -99,7 +171,8 @@ const AppContent: React.FC = () => {
           onOpenPrivacy={() => setActiveTab('privacy')}
         />
         <AuthModal />
-      </>
+        <ToastViewport />
+      </div>
     );
   }
 
@@ -149,80 +222,89 @@ const AppContent: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col selection:bg-indigo-500/20 selection:text-indigo-900">
+    <div className="cl-themed-scope min-h-screen bg-[var(--cl-bg)] text-[var(--cl-text)] flex flex-col">
+      <OfflineBanner />
       {(isDemoMode || user?.id === 'usr-demo-fintech-01') && <DemoBanner />}
 
-      <div className="flex-1 flex flex-col">
-        <Navbar onToggleSidebar={() => setIsSidebarOpen(prev => !prev)} />
+      <Navbar onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)} />
 
-        <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 gap-6">
-          <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
+      <div className="flex-1 flex w-full max-w-[1600px] mx-auto">
+        <Sidebar isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} />
 
-          <main className="flex-1 min-w-0">
-            {renderActiveView()}
+        <div className="flex-1 min-w-0 flex flex-col">
+          <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10">
+            <Suspense fallback={<ViewLoadingFallback />}>{renderActiveView()}</Suspense>
           </main>
-        </div>
 
-        <footer className="border-t border-slate-200 bg-white py-4 px-4 sm:px-6 lg:px-8 mt-auto">
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-slate-700">CipherLedger</span>
-              <span>•</span>
-              <span>Zero-PII On-Chain Personal Finance Ledger</span>
+          <footer className="border-t border-[var(--cl-border)] bg-[var(--cl-surface)] py-4 px-4 sm:px-6 lg:px-8 mb-20 lg:mb-0">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--cl-text-muted)]">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[var(--cl-text)]">CipherLedger AI</span>
+                <span aria-hidden="true">·</span>
+                <span>Encrypted Personal Finance OS</span>
+              </div>
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setIsWalkthroughOpen(true)}
+                  className="text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] transition-colors font-medium cursor-pointer"
+                >
+                  Guided Tour
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('terms')}
+                  className="text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] transition-colors cursor-pointer"
+                >
+                  Terms of Service
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('privacy')}
+                  className="text-[var(--cl-text-secondary)] hover:text-[var(--cl-text)] transition-colors cursor-pointer"
+                >
+                  Privacy Policy
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-4">
-              <button
-                onClick={() => setIsWalkthroughOpen(true)}
-                className="text-slate-600 hover:text-slate-900 transition-colors font-medium cursor-pointer"
-              >
-                Guided Tour
-              </button>
-              <button
-                onClick={() => setActiveTab('terms')}
-                className="text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
-              >
-                Terms of Service
-              </button>
-              <button
-                onClick={() => setActiveTab('privacy')}
-                className="text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
-              >
-                Privacy Policy
-              </button>
-            </div>
-          </div>
-        </footer>
+          </footer>
+        </div>
       </div>
 
-      <ProductWalkthrough isOpen={isWalkthroughOpen} onClose={() => setIsWalkthroughOpen(false)} />
-
+      <MobileBottomNav onOpenDrawer={() => setIsSidebarOpen(true)} />
+      <ProductWalkthrough
+        isOpen={isWalkthroughOpen}
+        onClose={() => setIsWalkthroughOpen(false)}
+      />
       <AiAssistantDrawer />
       <VerifyModal transaction={verifyTxModalData} onClose={closeVerifyModal} />
       <ExplainModal data={explainModalData} onClose={closeExplainModal} />
       <AuthModal />
       <OnboardingModal />
-
       <ReceiptScannerModal
         isOpen={isReceiptModalOpen}
         onClose={() => setIsReceiptModalOpen(false)}
-        onTransactionCreated={() => {
-        }}
+        onTransactionCreated={() => {}}
       />
       <VoiceExpenseModal
         isOpen={isVoiceModalOpen}
         onClose={() => setIsVoiceModalOpen(false)}
-        onTransactionCreated={() => {
-        }}
+        onTransactionCreated={() => {}}
       />
       <CommandMenu />
+      <ToastViewport />
     </div>
   );
 };
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-    </AuthProvider>
+    <MotionConfig reducedMotion="user">
+      <ThemeProvider>
+        <AuthProvider>
+          <AppContent />
+        </AuthProvider>
+      </ThemeProvider>
+    </MotionConfig>
   );
 }

@@ -33,7 +33,14 @@ import { useAuth } from '../../context/AuthContext';
 import { TableSkeleton } from '../common/Skeleton';
 
 export const TransactionsView: React.FC = () => {
-  const { currency, openVerifyModal, setIsReceiptModalOpen, setIsVoiceModalOpen } = useAuth();
+  const {
+    currency,
+    openVerifyModal,
+    setIsReceiptModalOpen,
+    setIsVoiceModalOpen,
+    isAddTxModalOpen,
+    setIsAddTxModalOpen,
+  } = useAuth();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 12, totalCount: 0, totalPages: 1 });
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -124,8 +131,29 @@ export const TransactionsView: React.FC = () => {
   };
 
   useEffect(() => {
+    if (isAddTxModalOpen) {
+      setIsAddModalOpen(true);
+      setIsAddTxModalOpen(false);
+    }
+  }, [isAddTxModalOpen, setIsAddTxModalOpen]);
+
+  useEffect(() => {
+    if (!isAddModalOpen && !editingTx && !inspectingTx && !isImportModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsAddModalOpen(false);
+        setEditingTx(null);
+        setInspectingTx(null);
+        setIsImportModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAddModalOpen, editingTx, inspectingTx, isImportModalOpen]);
+
+  useEffect(() => {
     fetchTransactions();
-    api.getAccounts().then(res => setAccounts(res.accounts || [])).catch(() => {});
+    api.getAccounts().then(res => setAccounts(res.accounts || [])).catch(() => { });
   }, [
     pagination.page,
     selectedCategory,
@@ -613,13 +641,12 @@ export const TransactionsView: React.FC = () => {
                         </td>
                         <td className="py-3 px-3 whitespace-nowrap">
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${
-                              (tx.aiConfidence || 95) >= 90
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : (tx.aiConfidence || 95) >= 70
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border ${(tx.aiConfidence || 95) >= 90
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : (tx.aiConfidence || 95) >= 70
                                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                                 : 'bg-rose-50 text-rose-800 border-rose-200'
-                            }`}
+                              }`}
                             title={`Categorization confidence: ${tx.aiConfidence || 95}%`}
                           >
                             {tx.aiConfidence || 95}% match
@@ -868,13 +895,12 @@ export const TransactionsView: React.FC = () => {
 
               {aiPreview && (
                 <div
-                  className={`p-4 rounded-2xl border space-y-2.5 animate-in fade-in transition-all ${
-                    aiPreview.confidence >= 90
-                      ? 'bg-emerald-50/70 border-emerald-200'
-                      : aiPreview.confidence >= 70
+                  className={`p-4 rounded-2xl border space-y-2.5 animate-in fade-in transition-all ${aiPreview.confidence >= 90
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : aiPreview.confidence >= 70
                       ? 'bg-amber-50/70 border-amber-200'
                       : 'bg-rose-50/70 border-rose-200'
-                  }`}
+                    }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-800">
@@ -891,13 +917,12 @@ export const TransactionsView: React.FC = () => {
                     </div>
 
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border ${
-                        aiPreview.confidence >= 90
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                          : aiPreview.confidence >= 70
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border ${aiPreview.confidence >= 90
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                        : aiPreview.confidence >= 70
                           ? 'bg-amber-100 text-amber-800 border-amber-300'
                           : 'bg-rose-100 text-rose-800 border-rose-300'
-                      }`}
+                        }`}
                     >
                       {aiPreview.confidence}% Confidence
                     </span>
@@ -1145,11 +1170,10 @@ export const TransactionsView: React.FC = () => {
 
               {importStatus && (
                 <div
-                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                    importStatus.includes('failed')
-                      ? 'bg-rose-50 border border-rose-200 text-rose-800'
-                      : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-                  }`}
+                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${importStatus.includes('failed')
+                    ? 'bg-rose-50 border border-rose-200 text-rose-800'
+                    : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                    }`}
                 >
                   {importStatus.includes('failed') ? <AlertTriangle className="w-4 h-4 text-rose-600" /> : <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
                   <span>{importStatus}</span>

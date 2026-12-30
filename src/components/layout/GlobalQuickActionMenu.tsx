@@ -4,19 +4,18 @@ import {
   CreditCard,
   PieChart,
   Target,
-  Receipt,
   FileSpreadsheet,
   Camera,
+  Mic,
   Calendar,
-  Sparkles,
   ShieldCheck,
   Globe,
-  DollarSign,
   ArrowRight,
   TrendingDown,
   Repeat,
+  Bot,
 } from 'lucide-react';
-import { useAuth, NavigationTab } from '../../context/AuthContext';
+import { useAuth } from '../../context/AuthContext';
 
 interface GlobalQuickActionMenuProps {
   isOpen: boolean;
@@ -33,15 +32,15 @@ export const GlobalQuickActionMenu: React.FC<GlobalQuickActionMenuProps> = ({
     setActiveTab,
     setIsAddTxModalOpen,
     setIsReceiptModalOpen,
+    setIsVoiceModalOpen,
+    setIsChatOpen,
   } = useAuth();
 
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
+      if (e.key === 'Escape' && isOpen) onClose();
     };
     const handleClickOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node) && isOpen) {
@@ -58,126 +57,159 @@ export const GlobalQuickActionMenu: React.FC<GlobalQuickActionMenuProps> = ({
 
   if (!isOpen) return null;
 
-  const handleAction = (callback: () => void) => {
-    callback();
+  const run = (fn: () => void) => {
+    fn();
     onClose();
   };
 
   const actions = [
     {
       title: 'Add Transaction',
-      description: 'Record an income or expense with AI category prediction',
+      description: 'Record income or expense with category prediction',
       icon: PlusCircle,
-      color: 'text-emerald-700 bg-emerald-50 border-emerald-200',
-      action: () => setIsAddTxModalOpen(true),
+      tone: 'primary' as const,
+      action: () => {
+        setActiveTab('transactions');
+        setIsAddTxModalOpen(true);
+      },
     },
     {
       title: 'Scan Receipt (OCR)',
-      description: 'Capture receipt photo with offline Tesseract OCR extraction',
+      description: 'Extract line items and store in encrypted vault',
       icon: Camera,
-      color: 'text-emerald-600 bg-emerald-50 border-emerald-200',
+      tone: 'primary' as const,
       action: () => setIsReceiptModalOpen(true),
     },
     {
-      title: 'Import Bank Statement',
-      description: 'Upload CSV or load sample statement into SQLite ledger',
+      title: 'Voice Expense Entry',
+      description: 'Parse spoken expenses into draft transactions',
+      icon: Mic,
+      tone: 'ai' as const,
+      action: () => setIsVoiceModalOpen(true),
+    },
+    {
+      title: 'Ask AI Assistant',
+      description: 'Query spending, budgets, and goals with PII redaction',
+      icon: Bot,
+      tone: 'ai' as const,
+      action: () => setIsChatOpen(true),
+    },
+    {
+      title: 'Import Statement (CSV)',
+      description: 'Preview, map columns, and import bank statements',
       icon: FileSpreadsheet,
-      color: 'text-cyan-600 bg-cyan-50 border-cyan-200',
+      tone: 'neutral' as const,
       action: () => setActiveTab('import'),
     },
     {
-      title: 'Add Financial Account',
-      description: 'Connect bank account, credit card, wallet, or cash register',
+      title: 'Manage Accounts',
+      description: 'Add bank, card, UPI, investment, or cash accounts',
       icon: CreditCard,
-      color: 'text-blue-600 bg-blue-50 border-blue-200',
+      tone: 'neutral' as const,
       action: () => setActiveTab('accounts'),
     },
     {
-      title: 'Set Monthly Budget',
-      description: 'Configure category limits and proactive threshold alerts',
+      title: 'Configure Budgets',
+      description: 'Set monthly envelopes and threshold warnings',
       icon: PieChart,
-      color: 'text-purple-600 bg-purple-50 border-purple-200',
+      tone: 'neutral' as const,
       action: () => setActiveTab('budgets'),
     },
     {
-      title: 'Create Savings Goal',
-      description: 'Track milestones with automatic target date projections',
+      title: 'Savings Goals',
+      description: 'Create and fund target-date savings milestones',
       icon: Target,
-      color: 'text-amber-600 bg-amber-50 border-amber-200',
+      tone: 'neutral' as const,
       action: () => setActiveTab('goals'),
     },
     {
-      title: 'Add Scheduled Bill',
-      description: 'Register upcoming utility, rent, or maintenance obligations',
+      title: 'Bills & Subscriptions',
+      description: 'Track upcoming bills and recurring memberships',
       icon: Calendar,
-      color: 'text-rose-600 bg-rose-50 border-rose-200',
+      tone: 'neutral' as const,
       action: () => setActiveTab('bills'),
     },
     {
-      title: 'Track Subscription',
-      description: 'Monitor recurring streaming, SaaS, and cloud memberships',
+      title: 'Subscriptions Tracker',
+      description: 'Review renewal dates and price changes',
       icon: Repeat,
-      color: 'text-violet-600 bg-violet-50 border-violet-200',
+      tone: 'neutral' as const,
       action: () => setActiveTab('subscriptions'),
     },
     {
-      title: 'Register Loan / EMI',
-      description: 'Compute debt amortization schedules and interest breakdown',
+      title: 'Loans & EMI',
+      description: 'Track debt payoff schedules and EMI balances',
       icon: TrendingDown,
-      color: 'text-orange-600 bg-orange-50 border-orange-200',
+      tone: 'neutral' as const,
       action: () => setActiveTab('debt'),
     },
     {
-      title: 'Identity Verification (KYC)',
-      description: 'Complete demo document verification with blockchain audit trail',
-      icon: ShieldCheck,
-      color: 'text-teal-600 bg-teal-50 border-teal-200',
-      action: () => setActiveTab('kyc' as any),
+      title: 'Currency Converter',
+      description: 'Convert between INR, USD, EUR, and GBP',
+      icon: Globe,
+      tone: 'neutral' as const,
+      action: () => onOpenCurrencyModal?.(),
     },
     {
-      title: 'Currency Converter',
-      description: 'Live & simulated multi-currency foreign exchange rates',
-      icon: Globe,
-      color: 'text-emerald-700 bg-emerald-50 border-emerald-200',
-      action: () => onOpenCurrencyModal && onOpenCurrencyModal(),
+      title: 'Security & Privacy',
+      description: 'MFA, sessions, retention, and personal data export',
+      icon: ShieldCheck,
+      tone: 'neutral' as const,
+      action: () => setActiveTab('security'),
     },
   ];
+
+  const toneBadge = {
+    primary:
+      'bg-[var(--cl-primary-subtle)] text-[var(--cl-primary)] border-[var(--cl-primary-border)]',
+    ai: 'bg-[var(--cl-ai-subtle)] text-[var(--cl-ai)] border-[var(--cl-ai-border)]',
+    neutral:
+      'bg-[var(--cl-surface-2)] text-[var(--cl-text-secondary)] border-[var(--cl-border)]',
+  };
 
   return (
     <div
       ref={menuRef}
-      className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in slide-in-from-top-2 duration-150 z-50 divide-y divide-slate-100"
+      role="menu"
+      aria-label="Global quick actions"
+      className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-[var(--cl-radius-lg)] cl-glass-strong border border-[var(--cl-border-strong)] shadow-[var(--cl-shadow-lg)] overflow-hidden z-50"
     >
-      <div className="px-4 py-3 bg-slate-50 flex items-center justify-between border-b border-slate-100">
+      <div className="px-4 py-3 bg-[var(--cl-bg-elevated)] flex items-center justify-between border-b border-[var(--cl-border)]">
         <div>
-          <div className="text-xs font-bold text-slate-800">Quick Actions</div>
-          <div className="text-[10px] text-slate-500">Create, import, scan, or navigate in 1-click</div>
+          <div className="text-xs font-semibold text-[var(--cl-text)]">Quick Actions</div>
+          <div className="text-[11px] text-[var(--cl-text-muted)]">
+            Jump straight into financial tasks
+          </div>
         </div>
-        <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-400 font-semibold shadow-2xs">
+        <kbd className="px-1.5 py-0.5 rounded bg-[var(--cl-surface)] border border-[var(--cl-border)] text-[10px] font-mono text-[var(--cl-text-muted)]">
           ESC
         </kbd>
       </div>
 
       <div className="max-h-[380px] overflow-y-auto p-1.5 space-y-0.5">
-        {actions.map((item, idx) => {
+        {actions.map((item) => {
           const Icon = item.icon;
           return (
             <button
-              key={idx}
-              onClick={() => handleAction(item.action)}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-slate-50 text-left transition-colors group cursor-pointer"
+              key={item.title}
+              type="button"
+              role="menuitem"
+              onClick={() => run(item.action)}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-[var(--cl-radius-md)] hover:bg-[var(--cl-surface-2)] text-left transition-colors group cursor-pointer"
             >
               <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${item.color} shadow-2xs group-hover:scale-105 transition-transform`}
+                className={`w-8 h-8 rounded-[var(--cl-radius-sm)] flex items-center justify-center shrink-0 border ${toneBadge[item.tone]}`}
               >
                 <Icon className="w-4 h-4" />
               </div>
               <div className="flex-1 min-w-0">
-                <div className="text-xs font-bold text-slate-900 group-hover:text-emerald-700 transition-colors flex items-center justify-between">
-                  <span>{item.title}</span>
-                  <ArrowRight className="w-3 h-3 text-slate-300 group-hover:text-emerald-600 opacity-0 group-hover:opacity-100 transition-all -translate-x-1 group-hover:translate-x-0" />
+                <div className="text-xs font-semibold text-[var(--cl-text)] flex items-center justify-between gap-2">
+                  <span className="truncate">{item.title}</span>
+                  <ArrowRight className="w-3 h-3 text-[var(--cl-text-muted)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                 </div>
-                <div className="text-[10px] text-slate-500 truncate">{item.description}</div>
+                <div className="text-[11px] text-[var(--cl-text-muted)] truncate">
+                  {item.description}
+                </div>
               </div>
             </button>
           );

@@ -1,25 +1,44 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <script>
-      (function() {
+      (function () {
+        try {
+          var stored = window.localStorage.getItem('cipherledger_theme');
+          var resolved = 'dark';
+          if (stored === 'light') {
+            resolved = 'light';
+          } else if (stored === 'system') {
+            resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          }
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.classList.toggle('dark', resolved === 'dark');
+          document.documentElement.style.colorScheme = resolved;
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
+    <script>
+      (function () {
         try {
           var origFetch = typeof window !== 'undefined' && window.fetch ? window.fetch.bind(window) : null;
           if (origFetch) {
             var activeFetch = origFetch;
             Object.defineProperty(window, 'fetch', {
-              get: function() {
+              get: function () {
                 return activeFetch;
               },
-              set: function(newFetch) {
+              set: function (newFetch) {
                 if (typeof newFetch === 'function') {
                   activeFetch = newFetch;
                 }
               },
               configurable: true,
-              enumerable: true
+              enumerable: true,
             });
           }
         } catch (err) {
@@ -27,19 +46,27 @@
         }
       })();
     </script>
-    <title>Secure Personal Finance Management System using Blockchain and AI</title>
-    <meta name="description" content="Fintech-grade personal finance platform with AI-driven categorization, anomaly detection, explainable insights, and permissioned blockchain audit integrity." />
-    <meta property="og:title" content="Secure Personal Finance Management System using Blockchain and AI" />
-    <meta property="og:description" content="Fintech-grade personal finance platform with AI-driven categorization, anomaly detection, explainable insights, and permissioned blockchain audit integrity." />
+    <title>CipherLedger AI — Secure Personal Finance Management</title>
+    <meta
+      name="description"
+      content="Dark-first personal finance operating system with exact ledger integrity, explainable AI analytics, and SHA-256 cryptographic audit trails."
+    />
+    <meta property="og:title" content="CipherLedger AI — Secure Personal Finance Management" />
+    <meta
+      property="og:description"
+      content="Dark-first personal finance operating system with exact ledger integrity, explainable AI analytics, and SHA-256 cryptographic audit trails."
+    />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased font-sans selection:bg-indigo-500/20 selection:text-indigo-900">
+  <body class="antialiased font-sans">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
