@@ -125,7 +125,7 @@ calendarRouter.get('/export-ics', (req: Request, res: Response) => {
     const subs = db.getUserSubscriptions(userId);
     const loans = db.getUserLoans(userId);
 
-    let icsContent = [
+    const icsContent = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
       'PRODID:-//AegisFinance//Secure Financial Calendar//EN',

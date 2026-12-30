@@ -39,7 +39,7 @@ export const LandingPage: React.FC<{
 
           <div className="flex items-center gap-3">
             <button
-              onClick={() => openAuthModal('LOGIN')}
+              onClick={() => openAuthModal?.('LOGIN')}
               className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
             >
               Sign In
@@ -78,7 +78,7 @@ export const LandingPage: React.FC<{
               <ArrowRight className="w-4 h-4" />
             </button>
             <button
-              onClick={() => openAuthModal('REGISTER')}
+              onClick={() => openAuthModal?.('SIGNUP')}
               className="px-5 py-2.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium border border-slate-200 shadow-2xs transition-colors"
             >
               Create Account with MFA

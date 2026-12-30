@@ -127,17 +127,17 @@ async function runVoiceAcceptanceTests() {
 
   // Execute TEST 2
   const t2 = simulateGetUserMedia('NotAllowedError');
-  assert(t2.mic === 'denied' && t2.err?.includes('denied by the browser'), 'TEST 2: getUserMedia NotAllowedError sets micState to denied');
+  assert(t2.mic === 'denied' && Boolean(t2.err?.includes('denied by the browser')), 'TEST 2: getUserMedia NotAllowedError sets micState to denied');
 
   // Execute TEST 3
   const t3 = simulateGetUserMedia('NotFoundError');
-  assert(t3.mic === 'unavailable' && t3.err?.includes('No microphone device'), 'TEST 3: getUserMedia NotFoundError sets micState to unavailable');
+  assert(t3.mic === 'unavailable' && Boolean(t3.err?.includes('No microphone device')), 'TEST 3: getUserMedia NotFoundError sets micState to unavailable');
 
   // Execute TEST 4 (CRITICAL: getUserMedia SUCCESS + SpeechRecognition 'not-allowed')
   const t4Mic = simulateGetUserMedia('SUCCESS');
   const t4Speech = simulateSpeechEvent(t4Mic.mic, 'not-allowed');
   assert(
-    t4Mic.mic === 'granted' && t4Speech.speech === 'not-allowed' && t4Speech.err === null && t4Speech.info?.includes('Microphone hardware is connected'),
+    t4Mic.mic === 'granted' && t4Speech.speech === 'not-allowed' && t4Speech.err === null && Boolean(t4Speech.info?.includes('Microphone hardware is connected')),
     'TEST 4: getUserMedia success + SpeechRecognition not-allowed MUST NOT show microphone denied error',
     t4Speech.info || ''
   );
@@ -145,7 +145,7 @@ async function runVoiceAcceptanceTests() {
   // Execute TEST 5 (SpeechRecognition 'network' error)
   const t5Speech = simulateSpeechEvent('granted', 'network');
   assert(
-    t5Speech.speech === 'network-error' && t5Speech.info?.includes('Your microphone is still connected'),
+    t5Speech.speech === 'network-error' && Boolean(t5Speech.info?.includes('Your microphone is still connected')),
     'TEST 5: SpeechRecognition network error leaves micState as granted'
   );
 

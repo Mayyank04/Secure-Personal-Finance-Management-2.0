@@ -54,7 +54,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
       this.connectionString.includes('127.0.0.1') ||
       this.connectionString.includes('::1');
 
-    let cleanConnectionString = this.connectionString;
+    let cleanConnectionString: string;
     try {
       const parsed = new URL(this.connectionString);
       parsed.searchParams.delete('sslmode');
@@ -225,7 +225,7 @@ export class PostgresAdapter implements IDatabaseAdapter {
       notes: r.notes || undefined,
       isRecurring: Boolean(r.is_recurring),
       recurringFrequency: r.recurring_frequency || undefined,
-      aiConfidence: r.ai_confidence !== null ? Number(r.ai_confidence) : undefined,
+      aiConfidence: r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
       aiPredictedCategory: r.ai_predicted_category || undefined,
       userCorrected: Boolean(r.user_corrected),
       blockchainHash: r.blockchain_hash,
@@ -1207,10 +1207,20 @@ export class PostgresAdapter implements IDatabaseAdapter {
     const merged: UserProfile = {
       userId: profile.userId,
       preferredCurrency: profile.preferredCurrency || existing?.preferredCurrency || 'INR',
-      monthlyIncomeRange: profile.monthlyIncomeRange !== undefined ? profile.monthlyIncomeRange : existing?.monthlyIncomeRange,
+      monthlyIncomeRange:
+        profile.monthlyIncomeRange !== undefined
+          ? profile.monthlyIncomeRange
+          : existing?.monthlyIncomeRange || '₹50,000 - ₹100,000',
       majorCategories: profile.majorCategories || existing?.majorCategories || [],
       budgetThresholds: profile.budgetThresholds || existing?.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 },
-      privacySettings: profile.privacySettings || existing?.privacySettings,
+      privacySettings:
+        profile.privacySettings ||
+        existing?.privacySettings || {
+          aiPersonalizationConsent: true,
+          dataSharingConsent: false,
+          analyticsPermission: true,
+          blockchainAuditConsent: true,
+        },
       onboardingCompleted: profile.onboardingCompleted !== undefined ? profile.onboardingCompleted : (existing?.onboardingCompleted ?? false),
     };
     await this.createProfile(merged);

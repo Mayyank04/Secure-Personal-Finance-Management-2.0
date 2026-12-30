@@ -190,11 +190,9 @@ export const VoiceExpenseModal: React.FC<VoiceExpenseModalProps> = ({
     cleanupAudio();
 
     setMicState('requesting');
-    let stream: MediaStream | null = null;
-
     if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         mediaStreamRef.current = stream;
         setMicState('granted');
 

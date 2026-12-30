@@ -217,7 +217,7 @@ export class BlockchainAdapter {
       details.push(`Parent link verified: Previous hash matches Block #${blockIndex > 0 ? blockIndex - 1 : 0}`);
     }
 
-    let computedMerkleRoot = '';
+    let computedMerkleRoot: string;
     if (blockIndex === 0) {
       computedMerkleRoot = block.records[0]?.sha256Hash || block.merkleRoot;
     } else {
@@ -344,7 +344,7 @@ export class BlockchainAdapter {
     const logs: string[] = [];
     const failedBlocks: number[] = [];
     let isValid = true;
-    let totalRecordsAudited = this.blocks.reduce((acc, b) => acc + (b.records?.length || 0), 0);
+    const totalRecordsAudited = this.blocks.reduce((acc, b) => acc + (b.records?.length || 0), 0);
 
     const genesis = this.blocks[0];
     const genesisValid = genesis && genesis.blockNumber === 0 && genesis.previousHash === '0000000000000000000000000000000000000000000000000000000000000000';

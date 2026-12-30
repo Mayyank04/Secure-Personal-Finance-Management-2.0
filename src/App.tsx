@@ -48,6 +48,10 @@ const AppContent: React.FC = () => {
     isVoiceModalOpen,
     setIsVoiceModalOpen,
     openAuthModal,
+    verifyTxModalData,
+    closeVerifyModal,
+    explainModalData,
+    closeExplainModal,
   } = useAuth();
   const [showLanding, setShowLanding] = useState<boolean>(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
@@ -139,10 +143,6 @@ const AppContent: React.FC = () => {
         return <KycView />;
       case 'settings':
         return <SettingsView />;
-      case 'terms':
-        return <TermsOfServiceView />;
-      case 'privacy':
-        return <PrivacyPolicyView />;
       default:
         return <DashboardView />;
     }
@@ -197,8 +197,8 @@ const AppContent: React.FC = () => {
       <ProductWalkthrough isOpen={isWalkthroughOpen} onClose={() => setIsWalkthroughOpen(false)} />
 
       <AiAssistantDrawer />
-      <VerifyModal />
-      <ExplainModal />
+      <VerifyModal transaction={verifyTxModalData} onClose={closeVerifyModal} />
+      <ExplainModal data={explainModalData} onClose={closeExplainModal} />
       <AuthModal />
       <OnboardingModal />
 

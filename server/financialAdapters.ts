@@ -76,7 +76,7 @@ export abstract class FinancialSourceAdapter {
 export class DemoBankAdapter extends FinancialSourceAdapter {
   public readonly providerId: string;
   public readonly institutionName: string;
-  public readonly adapterType: 'BANK' = 'BANK';
+  public readonly adapterType = 'BANK' as const;
   public readonly maskedIdentifier: string;
 
   constructor(providerId = 'demo-bank-hdfc', institutionName = 'HDFC Bank (Sandbox)', maskedIdentifier = '•••• 9402') {
@@ -233,7 +233,7 @@ export class DemoBankAdapter extends FinancialSourceAdapter {
 export class DemoUPIAdapter extends FinancialSourceAdapter {
   public readonly providerId: string;
   public readonly institutionName: string;
-  public readonly adapterType: 'UPI' = 'UPI';
+  public readonly adapterType = 'UPI' as const;
   public readonly maskedIdentifier: string;
 
   constructor(providerId = 'demo-upi-gpay', institutionName = 'Google Pay / NPCI UPI (Sandbox)', maskedIdentifier = 'alex.fintech@okaxis') {
@@ -376,7 +376,7 @@ export class DemoUPIAdapter extends FinancialSourceAdapter {
 export class FutureRealProviderAdapter extends FinancialSourceAdapter {
   public readonly providerId: string;
   public readonly institutionName: string;
-  public readonly adapterType: 'AGGREGATOR' = 'AGGREGATOR';
+  public readonly adapterType = 'AGGREGATOR' as const;
 
   constructor(providerId = 'future-plaid-live', institutionName = 'Open Banking / Account Aggregator') {
     super();

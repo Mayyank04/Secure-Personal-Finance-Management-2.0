@@ -125,7 +125,7 @@ export const GlobalQuickActionMenu: React.FC<GlobalQuickActionMenuProps> = ({
       description: 'Compute debt amortization schedules and interest breakdown',
       icon: TrendingDown,
       color: 'text-orange-600 bg-orange-50 border-orange-200',
-      action: () => setActiveTab('loans'),
+      action: () => setActiveTab('debt'),
     },
     {
       title: 'Identity Verification (KYC)',

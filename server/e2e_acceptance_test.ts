@@ -98,8 +98,8 @@ export async function runE2EAcceptanceSuite() {
   console.log('================================================================\n');
 
   let userAId = '';
-  let userAEmail = 'alice.auditor@aegisfinance.io';
-  let userAPassword = 'StrongP@ssword!2026';
+  const userAEmail = 'alice.auditor@aegisfinance.io';
+  const userAPassword = 'StrongP@ssword!2026';
   let userBId = '';
   let userASessionToken = '';
   let userAMfaSecret = '';

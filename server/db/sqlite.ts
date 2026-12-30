@@ -588,7 +588,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       notes: r.notes || undefined,
       isRecurring: Boolean(r.is_recurring),
       recurringFrequency: r.recurring_frequency || undefined,
-      aiConfidence: r.ai_confidence !== null ? Number(r.ai_confidence) : undefined,
+      aiConfidence: r.ai_confidence !== null && r.ai_confidence !== undefined ? Number(r.ai_confidence) : 95,
       aiPredictedCategory: r.ai_predicted_category || undefined,
       userCorrected: Boolean(r.user_corrected),
       blockchainHash: r.blockchain_hash,
@@ -1517,10 +1517,20 @@ export class SqliteAdapter implements IDatabaseAdapter {
     const merged: UserProfile = {
       userId: profile.userId,
       preferredCurrency: profile.preferredCurrency || existing?.preferredCurrency || 'INR',
-      monthlyIncomeRange: profile.monthlyIncomeRange !== undefined ? profile.monthlyIncomeRange : existing?.monthlyIncomeRange,
+      monthlyIncomeRange:
+        profile.monthlyIncomeRange !== undefined
+          ? profile.monthlyIncomeRange
+          : existing?.monthlyIncomeRange || '₹50,000 - ₹100,000',
       majorCategories: profile.majorCategories || existing?.majorCategories || [],
       budgetThresholds: profile.budgetThresholds || existing?.budgetThresholds || { normalWarning: 70, highWarning: 90, critical: 100 },
-      privacySettings: profile.privacySettings || existing?.privacySettings,
+      privacySettings:
+        profile.privacySettings ||
+        existing?.privacySettings || {
+          aiPersonalizationConsent: true,
+          dataSharingConsent: false,
+          analyticsPermission: true,
+          blockchainAuditConsent: true,
+        },
       onboardingCompleted: profile.onboardingCompleted !== undefined ? profile.onboardingCompleted : (existing?.onboardingCompleted ?? false),
     };
     await this.createProfile(merged);
@@ -1632,15 +1642,16 @@ export class SqliteAdapter implements IDatabaseAdapter {
   }
 
   public async syncFromMemoryDb(dbInstance: any): Promise<void> {
-    if (!this.db || !dbInstance) return;
+    const sqliteDb = this.db;
+    if (!sqliteDb || !dbInstance) return;
 
     const cleanRow = (params: any[]): any[] => params.map(v => (v === undefined ? null : v));
 
     try {
-      this.db.run('PRAGMA foreign_keys = OFF;');
+      sqliteDb.run('PRAGMA foreign_keys = OFF;');
       await this.withTransaction(async () => {
       for (const [, user] of dbInstance.users || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO users (id, email, name, password_hash, salt, role, mfa_enabled, mfa_secret, mfa_recovery_codes_json, is_email_verified, session_timeout_minutes, created_at, updated_at, last_login_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1663,7 +1674,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, acc] of dbInstance.accounts || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO accounts (id, user_id, name, institution, account_type, masked_identifier, currency, opening_balance, current_balance, available_balance, credit_limit, status, is_demo, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1687,7 +1698,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, tx] of dbInstance.transactions || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO transactions (id, user_id, account_id, source, date, description, clean_description, amount, type, category, payment_method, merchant, notes, is_recurring, recurring_frequency, ai_confidence, ai_predicted_category, user_corrected, blockchain_hash, block_number, blockchain_verified, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1719,7 +1730,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, bill] of dbInstance.bills || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO bills (id, user_id, account_id, name, merchant, amount, category, due_date, frequency, auto_paid, status, linked_transaction_id, notes, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1743,7 +1754,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, sub] of dbInstance.subscriptions || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO subscriptions (id, user_id, account_id, name, merchant, amount, frequency, category, next_renewal_date, previous_amount, price_change_detected, status, notes, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1767,7 +1778,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, loan] of dbInstance.loans || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO loans (id, user_id, name, lender, principal, outstanding_balance, interest_rate, emi_amount, due_date, tenure_months, remaining_tenure_months, status, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1790,7 +1801,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, sess] of dbInstance.sessions || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO sessions (id, token, user_id, device, browser, ip, location, created_at, last_active_at, expires_at, is_current)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1810,7 +1821,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, prof] of dbInstance.profiles || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO profiles (user_id, preferred_currency, monthly_income_range, major_categories_json, budget_thresholds_json, privacy_settings_json, onboarding_completed)
            VALUES (?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1826,7 +1837,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, bud] of dbInstance.budgets || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO budgets (id, user_id, month, total_budget, category_budgets_json, rollover_enabled, alert_thresholds_json, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1844,7 +1855,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, goal] of dbInstance.goals || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO goals (id, user_id, title, target_amount, current_amount, target_date, monthly_contribution, priority, category, estimated_completion_date, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1865,7 +1876,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, rcpt] of dbInstance.receipts || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO receipts (id, user_id, merchant, date, amount, tax_amount, currency, category, payment_method, ocr_confidence, raw_text, line_items_json, processing_status, linked_transaction_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1890,7 +1901,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, notif] of dbInstance.notifications || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO notifications (id, user_id, type, title, message, severity, is_read, related_record_id, action_url, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1909,7 +1920,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
       }
 
       for (const [, kyc] of dbInstance.kycRecords || []) {
-        this.db.run(
+        sqliteDb.run(
           `INSERT OR REPLACE INTO kyc_records (id, user_id, full_name, date_of_birth, address, country, document_type, document_number, masked_document_number, status, document_image_uri, ocr_extracted_json, reviewer_notes, submitted_at, verified_at, rejection_reason, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           cleanRow([
@@ -1935,7 +1946,7 @@ export class SqliteAdapter implements IDatabaseAdapter {
         );
       }
       });
-      this.db.run('PRAGMA foreign_keys = ON;');
+      sqliteDb.run('PRAGMA foreign_keys = ON;');
       this.saveToDisk();
     } catch (err) {
       console.error('[SqliteAdapter] syncFromMemoryDb failed:', err);

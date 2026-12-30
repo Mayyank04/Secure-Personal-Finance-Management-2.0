@@ -66,13 +66,13 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
         taxAmount: 0,
         category: (manualCategory as TransactionCategory) || 'Shopping',
         items: [],
-        confidenceScore: 100,
-        ocrRawText: 'Manual Receipt Entry',
+        confidence: 100,
+        rawText: 'Manual Receipt Entry',
       };
     }
 
     const receiptId = 'rcpt-' + crypto.randomBytes(6).toString('hex');
-    const confidence = parsedResult.confidenceScore || 85;
+    const confidence = parsedResult.confidence || 85;
     const status = confidence < 70 ? 'NEEDS_REVIEW' : 'UNLINKED';
 
     const newReceipt: ReceiptRecord = {
@@ -83,7 +83,7 @@ receiptsRouter.post('/', async (req: Request, res: Response) => {
       amount: Number(parsedResult.totalAmount) || 0,
       tax: Number(parsedResult.taxAmount) || 0,
       items: parsedResult.items || [],
-      ocrText: parsedResult.ocrRawText || text || '',
+      ocrText: parsedResult.rawText || text || '',
       ocrConfidence: confidence,
       category: (parsedResult.category as TransactionCategory) || 'Shopping',
       processingStatus: status,

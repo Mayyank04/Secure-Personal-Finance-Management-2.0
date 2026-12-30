@@ -129,7 +129,7 @@ async function runPhase6AcceptanceTests() {
   assert(hasBills, 'User has scheduled financial obligations (Bills/Subscriptions/Loans)');
 
   // Verify ICS Structure
-  let icsHeaders = [
+  const icsHeaders = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//AegisFinance//Secure Financial Calendar//EN',

@@ -9,6 +9,9 @@
       "DOM",
       "DOM.Iterable"
     ],
+    "strict": true,
+    "forceConsistentCasingInFileNames": true,
+    "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
     "moduleResolution": "bundler",
     "isolatedModules": true,
@@ -22,5 +25,13 @@
     },
     "allowImportingTsExtensions": true,
     "noEmit": true
-  }
+  },
+  "exclude": [
+    "dist",
+    "node_modules",
+    "brag-output",
+    "scripts",
+    "playwright-report",
+    "test-results"
+  ]
 }

@@ -48,7 +48,7 @@ export const KycView: React.FC = () => {
     try {
       setIsLoading(true);
       const res = await api.getKycStatus();
-      setStatus(res.status);
+      setStatus(res.status as KycStatus);
       setKycData(res.kyc);
       if (res.kyc) {
         setFullName(res.kyc.fullName);
@@ -129,7 +129,7 @@ export const KycView: React.FC = () => {
         },
       });
 
-      setStatus(res.status);
+      setStatus(res.status as KycStatus);
       setKycData(res.kyc);
       setMessage({ type: 'success', text: 'KYC documents submitted successfully! Status is now UNDER_REVIEW.' });
     } catch (err: any) {
@@ -149,7 +149,7 @@ export const KycView: React.FC = () => {
         rejectionReason: decision === 'REJECT' ? 'Document image unreadable or mismatched name.' : undefined,
       });
 
-      setStatus(res.status);
+      setStatus(res.status as KycStatus);
       setKycData(res.kyc);
       setMessage({
         type: 'success',

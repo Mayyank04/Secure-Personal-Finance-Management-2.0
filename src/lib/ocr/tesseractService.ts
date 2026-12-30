@@ -139,6 +139,6 @@ export async function scanReceiptWithTesseract(
       }
     }
     console.error('Tesseract Web OCR Error:', err);
-    throw new Error(err.message || 'Local OCR recognition encountered an issue.');
+    throw new Error(err.message || 'Local OCR recognition encountered an issue.', { cause: err });
   }
 }

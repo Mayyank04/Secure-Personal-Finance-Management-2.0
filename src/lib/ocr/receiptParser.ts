@@ -173,7 +173,7 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
   }
 
   let totalAmount = 0;
-  const totalKeywordsRegex = /(?:grand\s*total|total\s*amount|total\s*due|total\s*fare|net\s*payable|amount\s*due|amount\s*paid|balance\s*due|charge|total)\s*[:=\-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
+  const totalKeywordsRegex = /(?:grand\s*total|total\s*amount|total\s*due|total\s*fare|net\s*payable|amount\s*due|amount\s*paid|balance\s*due|charge|total)\s*[:=-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -211,8 +211,8 @@ export function parseReceiptText(rawText: string, preferredCurrency: string = 'I
     }
   }
 
-  let taxAmount = 0;
-  const taxKeywordsRegex = /(?:cgst|sgst|igst|gst|vat|sales\s*tax|service\s*tax|tax\s*amount|tax)\s*(?:@\s*[\d.]+%|\(\d+%\))?\s*[:=\-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
+  let taxAmount: number;
+  const taxKeywordsRegex = /(?:cgst|sgst|igst|gst|vat|sales\s*tax|service\s*tax|tax\s*amount|tax)\s*(?:@\s*[\d.]+%|\(\d+%\))?\s*[:=-]?\s*(?:[^\d\n]*)\s*([\d,]+\.?\d*)/i;
 
   let cgstVal = 0;
   let sgstVal = 0;

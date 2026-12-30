@@ -1,0 +1,10 @@
+dist/
+node_modules/
+brag-output/
+docs/
+data/
+scripts/
+playwright-report/
+test-results/
+package-lock.json
+*.md

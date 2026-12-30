@@ -74,7 +74,7 @@ export function cleanTransactionDescription(rawDesc: string): {
   cleaned: string;
   extractedMerchant: string;
 } {
-  let cleaned = rawDesc
+  const cleaned = rawDesc
     .replace(/[0-9]{6,}/g, '')
     .replace(/[*#_\\/|~`]/g, ' ')
     .replace(/\b(pos|upi|neft|rtgs|imps|ref|txnid|vpa|chq|inr|usd|billdesk|pg|pvt|ltd|corp)\b/gi, '')
@@ -910,8 +910,7 @@ Return ONLY valid JSON with no markdown wrapping.`;
   let date = new Date().toISOString().split('T')[0];
   let totalAmount = 450;
   let taxAmount = 22.5;
-  let category: TransactionCategory = 'Food';
-  let paymentMethod = 'UPI / Instant Transfer';
+  const paymentMethod = 'UPI / Instant Transfer';
   const items: { name: string; price: number; qty?: number }[] = [];
 
   if (lines.length > 0) {
@@ -942,7 +941,7 @@ Return ONLY valid JSON with no markdown wrapping.`;
   }
 
   const prediction = predictTransactionCategory(merchant + ' ' + text, totalAmount, 'EXPENSE');
-  category = prediction.predictedCategory;
+  const category: TransactionCategory = prediction.predictedCategory;
 
   for (const line of lines) {
     const itemMatch = line.match(/^([a-zA-Z\s]+)\s+([0-9]+(?:\.[0-9]{2})?)$/);
@@ -1662,7 +1661,7 @@ export function calculateFinancialHealthScore(
 
   const totalScore = Math.min(100, Math.max(10, budgetScore + savingsScore + emergencyScore + debtScore + cashFlowScore + stabilityScore));
 
-  let status: 'EXCELLENT' | 'GOOD' | 'FAIR' | 'NEEDS_ATTENTION' = 'GOOD';
+  let status: 'EXCELLENT' | 'GOOD' | 'FAIR' | 'NEEDS_ATTENTION';
   if (totalScore >= 80) status = 'EXCELLENT';
   else if (totalScore >= 65) status = 'GOOD';
   else if (totalScore >= 50) status = 'FAIR';
@@ -1698,7 +1697,7 @@ export function calculateModelEvaluationMetrics(transactions: Transaction[]) {
     }
   }
 
-  let totalSamples = SYNTHETIC_EVALUATION_DATASET.length;
+  const totalSamples = SYNTHETIC_EVALUATION_DATASET.length;
   let correctPredictions = 0;
 
   for (const sample of SYNTHETIC_EVALUATION_DATASET) {
@@ -1722,7 +1721,7 @@ export function calculateModelEvaluationMetrics(transactions: Transaction[]) {
   let evaluatedClassesCount = 0;
 
   for (const cat of categories) {
-    let tp = confusionMatrix[cat][cat];
+    const tp = confusionMatrix[cat][cat];
     let fn = 0;
     for (const c of categories) {
       if (c !== cat) fn += confusionMatrix[cat][c];

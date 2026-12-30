@@ -112,14 +112,14 @@ export const BlockchainAuditView: React.FC = () => {
     try {
       if (isTampered) {
         await api.resetTamper();
-        setIsTampered(false);
+        setIsTampered?.(false);
         setSimulationStep(1);
       } else {
         await api.simulateTamper();
-        setIsTampered(true);
+        setIsTampered?.(true);
         setSimulationStep(2);
       }
-      refreshBlockchainStatus();
+      refreshBlockchainStatus?.();
       loadBlockchainData();
       handleRunFullChainAudit();
     } catch (err) {

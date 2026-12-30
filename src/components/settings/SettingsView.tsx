@@ -269,7 +269,7 @@ export const SettingsView: React.FC = () => {
                 </span>
               </div>
               <button
-                onClick={() => setIsMfaEnabled(!isMfaEnabled)}
+                onClick={() => setIsMfaEnabled?.(!isMfaEnabled)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
                   isMfaEnabled
                     ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
