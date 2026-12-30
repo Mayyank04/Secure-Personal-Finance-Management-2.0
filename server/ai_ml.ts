@@ -1,5 +1,13 @@
-import { GoogleGenAI } from '@google/genai';
 import { redactPiiFromText, sanitizeAiFinancialContext } from './services/piiRedaction.js';
+
+let cachedGenAiCtor: (typeof import('@google/genai'))['GoogleGenAI'] | null = null;
+async function loadGoogleGenAI() {
+  if (!cachedGenAiCtor) {
+    const mod = await import('@google/genai');
+    cachedGenAiCtor = mod.GoogleGenAI;
+  }
+  return cachedGenAiCtor;
+}
 import {
   Transaction,
   TransactionCategory,
@@ -1451,6 +1459,7 @@ export async function parseReceiptData(
 
   if (allowExternalAi && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
     try {
+      const GoogleGenAI = await loadGoogleGenAI();
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -1772,6 +1781,7 @@ export async function parseVoiceExpense(
 
   if (allowExternalAi && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
     try {
+      const GoogleGenAI = await loadGoogleGenAI();
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -1989,6 +1999,7 @@ export async function queryFinancialAssistant(
 
   if (allowExternalAi && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
     try {
+      const GoogleGenAI = await loadGoogleGenAI();
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },

@@ -173,7 +173,11 @@ export async function initDb(): Promise<void> {
   if (provider === 'postgresql') {
     const pgHasData = await adapter.hasExistingData();
     if (pgHasData) {
-      await adapter.hydrateMemoryDb(db);
+      // Skip full-database in-memory hydration on Vercel serverless cold starts to minimize
+      // cold-start latency and connection hold time — authoritative routes query PostgreSQL directly.
+      if (!cfg.isVercel) {
+        await adapter.hydrateMemoryDb(db);
+      }
     } else {
       const shouldSeedDemo = cfg.demoMode || (!cfg.isProduction && !cfg.isVercel);
       if (shouldSeedDemo) {
@@ -222,10 +226,29 @@ export async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else if (!cfg.isVercel) {
-    // Serve ONLY client static build output (dist/client) — never dist/server
+    // Serve ONLY client static build output (dist/client) — never dist/server.
+    // Content-hashed /assets/* files receive immutable 1-year browser caching; HTML/SW/manifest stay revalidated.
     const clientDistPath = path.join(process.cwd(), 'dist', 'client');
-    app.use(express.static(clientDistPath, { dotfiles: 'ignore' }));
+    app.use(
+      '/assets',
+      express.static(path.join(clientDistPath, 'assets'), {
+        dotfiles: 'ignore',
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(clientDistPath, {
+        dotfiles: 'ignore',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(clientDistPath, 'index.html'));
     });
   }

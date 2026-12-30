@@ -1,6 +1,14 @@
 import crypto from 'crypto';
-import { GoogleGenAI } from '@google/genai';
 import { fromMinorUnits, roundMoney, toMinorUnits } from '../core/money.js';
+
+let cachedAssistantGenAiCtor: (typeof import('@google/genai'))['GoogleGenAI'] | null = null;
+async function loadAssistantGoogleGenAI() {
+  if (!cachedAssistantGenAiCtor) {
+    const mod = await import('@google/genai');
+    cachedAssistantGenAiCtor = mod.GoogleGenAI;
+  }
+  return cachedAssistantGenAiCtor;
+}
 import { formatCurrencyAmount } from '../currencyService.js';
 import { redactPiiFromText } from './piiRedaction.js';
 import { cleanTransactionDescription, predictTransactionCategory } from '../ai_ml.js';
@@ -1142,6 +1150,7 @@ async function invokeGeminiWithTimeout(
       const apiKey = (
         testApiKeyOverride !== undefined ? testApiKeyOverride : process.env.GEMINI_API_KEY || ''
       ).trim();
+      const GoogleGenAI = await loadAssistantGoogleGenAI();
       const ai = new GoogleGenAI({ apiKey });
       const response = await ai.models.generateContent({
         model: 'gemini-2.5-flash',

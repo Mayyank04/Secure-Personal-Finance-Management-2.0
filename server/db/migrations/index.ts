@@ -7,7 +7,7 @@ export interface MigrationFile {
 }
 
 export const MIGRATION_ADVISORY_LOCK_KEY = 7248192043;
-export const LATEST_MIGRATION_VERSION = '018';
+export const LATEST_MIGRATION_VERSION = '019';
 
 export const EMBEDDED_MIGRATIONS: MigrationFile[] = [
   {
@@ -1144,6 +1144,34 @@ export const EMBEDDED_MIGRATIONS: MigrationFile[] = [
           COALESCE(current_setting('app.current_user_id', true), '') = ''
           OR user_id = current_setting('app.current_user_id', true)
         );
+    `,
+  },
+  {
+    version: '019',
+    name: '019_performance_scalability_indexes',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_tx_user_date_created
+        ON transactions(user_id, date DESC, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_tx_user_account_date_created
+        ON transactions(user_id, account_id, date DESC, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_tx_user_import_batch
+        ON transactions(user_id, import_batch_id)
+        WHERE import_batch_id IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_sessions_token_active
+        ON sessions(token)
+        WHERE revoked_at IS NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_read_time
+        ON notifications(user_id, is_read, timestamp DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_blockchain_records_user_record_rev
+        ON blockchain_records(user_id, record_id, revision_number ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_ai_anomaly_feedback_user_tx
+        ON ai_anomaly_feedback(user_id, transaction_id);
     `,
   },
 ];

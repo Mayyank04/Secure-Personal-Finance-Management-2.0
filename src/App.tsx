@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { Mail, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -8,24 +8,24 @@ import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { DemoBanner } from './components/layout/DemoBanner';
-import { DashboardView } from './components/dashboard/DashboardView';
-import { AccountsView } from './components/accounts/AccountsView';
-import { TransactionsView } from './components/transactions/TransactionsView';
 import { LandingPage } from './components/landing/LandingPage';
-import { AiAssistantDrawer } from './components/chat/AiAssistantDrawer';
-import { VerifyModal } from './components/common/VerifyModal';
-import { ExplainModal } from './components/common/ExplainModal';
 import { AuthModal } from './components/auth/AuthModal';
-import { OnboardingModal } from './components/onboarding/OnboardingModal';
-import { ReceiptScannerModal } from './components/transactions/ReceiptScannerModal';
-import { VoiceExpenseModal } from './components/transactions/VoiceExpenseModal';
-import { CommandMenu } from './components/common/CommandMenu';
-import { ProductWalkthrough } from './components/common/ProductWalkthrough';
 import { MetricCardsGridSkeleton, TableSkeleton } from './components/common/Skeleton';
 import { OfflineBanner, ToastViewport } from './components/ui';
 import { PwaStatusBar } from './components/pwa/PwaStatusBar';
 
-// Code-split secondary modules to keep initial bundle lean
+// Route-based code splitting across ALL primary & secondary application views
+const DashboardView = lazy(() =>
+  import('./components/dashboard/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const AccountsView = lazy(() =>
+  import('./components/accounts/AccountsView').then((m) => ({ default: m.AccountsView }))
+);
+const TransactionsView = lazy(() =>
+  import('./components/transactions/TransactionsView').then((m) => ({
+    default: m.TransactionsView,
+  }))
+);
 const CalendarView = lazy(() =>
   import('./components/calendar/CalendarView').then((m) => ({ default: m.CalendarView }))
 );
@@ -93,6 +93,38 @@ const PrivacyPolicyView = lazy(() =>
   }))
 );
 
+// On-demand lazy modals & drawers (keeps initial bundle & Landing Page lean)
+const AiAssistantDrawer = lazy(() =>
+  import('./components/chat/AiAssistantDrawer').then((m) => ({ default: m.AiAssistantDrawer }))
+);
+const VerifyModal = lazy(() =>
+  import('./components/common/VerifyModal').then((m) => ({ default: m.VerifyModal }))
+);
+const ExplainModal = lazy(() =>
+  import('./components/common/ExplainModal').then((m) => ({ default: m.ExplainModal }))
+);
+const OnboardingModal = lazy(() =>
+  import('./components/onboarding/OnboardingModal').then((m) => ({ default: m.OnboardingModal }))
+);
+const ReceiptScannerModal = lazy(() =>
+  import('./components/transactions/ReceiptScannerModal').then((m) => ({
+    default: m.ReceiptScannerModal,
+  }))
+);
+const VoiceExpenseModal = lazy(() =>
+  import('./components/transactions/VoiceExpenseModal').then((m) => ({
+    default: m.VoiceExpenseModal,
+  }))
+);
+const CommandMenu = lazy(() =>
+  import('./components/common/CommandMenu').then((m) => ({ default: m.CommandMenu }))
+);
+const ProductWalkthrough = lazy(() =>
+  import('./components/common/ProductWalkthrough').then((m) => ({
+    default: m.ProductWalkthrough,
+  }))
+);
+
 const ViewLoadingFallback: React.FC = () => (
   <div className="space-y-6" aria-busy="true" aria-label="Loading view">
     <MetricCardsGridSkeleton count={4} />
@@ -108,7 +140,13 @@ const EmailVerificationNotice: React.FC = () => {
   const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
 
-  if (!user || user.isEmailVerified || isDemoMode || user.id === 'usr-demo-fintech-01' || dismissed) {
+  if (
+    !user ||
+    user.isEmailVerified ||
+    isDemoMode ||
+    user.id === 'usr-demo-fintech-01' ||
+    dismissed
+  ) {
     return null;
   }
 
@@ -197,6 +235,10 @@ const AppContent: React.FC = () => {
     isDemoMode,
     activeTab,
     setActiveTab,
+    isChatOpen,
+    isCommandMenuOpen,
+    setIsCommandMenuOpen,
+    isOnboardingOpen,
     isReceiptModalOpen,
     setIsReceiptModalOpen,
     isVoiceModalOpen,
@@ -209,6 +251,19 @@ const AppContent: React.FC = () => {
   } = useAuth();
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isWalkthroughOpen, setIsWalkthroughOpen] = useState<boolean>(false);
+
+  // Lightweight global Cmd+K / Ctrl+K shortcut so CommandMenu stays lazy-loaded until triggered
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandMenuOpen(!isCommandMenuOpen);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAuthenticated, isCommandMenuOpen, setIsCommandMenuOpen]);
 
   if (isLoading) {
     return (
@@ -389,26 +444,58 @@ const AppContent: React.FC = () => {
       </div>
 
       <MobileBottomNav onOpenDrawer={() => setIsSidebarOpen(true)} />
-      <ProductWalkthrough
-        isOpen={isWalkthroughOpen}
-        onClose={() => setIsWalkthroughOpen(false)}
-      />
-      <AiAssistantDrawer />
-      <VerifyModal transaction={verifyTxModalData} onClose={closeVerifyModal} />
-      <ExplainModal data={explainModalData} onClose={closeExplainModal} />
+      {isWalkthroughOpen && (
+        <Suspense fallback={null}>
+          <ProductWalkthrough
+            isOpen={isWalkthroughOpen}
+            onClose={() => setIsWalkthroughOpen(false)}
+          />
+        </Suspense>
+      )}
+      {isChatOpen && (
+        <Suspense fallback={null}>
+          <AiAssistantDrawer />
+        </Suspense>
+      )}
+      {verifyTxModalData && (
+        <Suspense fallback={null}>
+          <VerifyModal transaction={verifyTxModalData} onClose={closeVerifyModal} />
+        </Suspense>
+      )}
+      {explainModalData && (
+        <Suspense fallback={null}>
+          <ExplainModal data={explainModalData} onClose={closeExplainModal} />
+        </Suspense>
+      )}
       <AuthModal />
-      <OnboardingModal />
-      <ReceiptScannerModal
-        isOpen={isReceiptModalOpen}
-        onClose={() => setIsReceiptModalOpen(false)}
-        onTransactionCreated={() => {}}
-      />
-      <VoiceExpenseModal
-        isOpen={isVoiceModalOpen}
-        onClose={() => setIsVoiceModalOpen(false)}
-        onTransactionCreated={() => {}}
-      />
-      <CommandMenu />
+      {isOnboardingOpen && (
+        <Suspense fallback={null}>
+          <OnboardingModal />
+        </Suspense>
+      )}
+      {isReceiptModalOpen && (
+        <Suspense fallback={null}>
+          <ReceiptScannerModal
+            isOpen={isReceiptModalOpen}
+            onClose={() => setIsReceiptModalOpen(false)}
+            onTransactionCreated={() => {}}
+          />
+        </Suspense>
+      )}
+      {isVoiceModalOpen && (
+        <Suspense fallback={null}>
+          <VoiceExpenseModal
+            isOpen={isVoiceModalOpen}
+            onClose={() => setIsVoiceModalOpen(false)}
+            onTransactionCreated={() => {}}
+          />
+        </Suspense>
+      )}
+      {isCommandMenuOpen && (
+        <Suspense fallback={null}>
+          <CommandMenu />
+        </Suspense>
+      )}
       <ToastViewport />
     </div>
   );

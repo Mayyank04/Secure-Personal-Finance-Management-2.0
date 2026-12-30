@@ -58,29 +58,54 @@ async function resolveExportUserId(req: AuthenticatedRequest): Promise<string | 
   return session.userId;
 }
 
-async function loadAuthoritativeReportInputs(userId: string) {
+async function loadAuthoritativeReportInputs(
+  userId: string,
+  opts?: {
+    startDate?: string;
+    endDate?: string;
+    accountId?: string | null;
+    includeBudgets?: boolean;
+    includeLoans?: boolean;
+    includeAnomalyFeedback?: boolean;
+    includeTransactions?: boolean;
+  }
+) {
   const adapter = getDatabaseAdapter();
   const isPg = adapter.provider === 'postgresql';
   const p1 = isPg ? '$1' : '?';
 
-  const [user, profile, accounts, txPage, budgetRows, loans, anomalyFeedback, chainState] =
+  const needTx = opts?.includeTransactions !== false;
+  const needBudgets = opts?.includeBudgets === true;
+  const needLoans = opts?.includeLoans === true;
+  const needFeedback = opts?.includeAnomalyFeedback === true;
+
+  const [user, profile, accounts, txPage, budgetRows, loans, anomalyFeedback, blockCountRows] =
     await Promise.all([
       authRepository.findUserById(userId),
       adapter.getProfileForUser(userId),
       adapter.getAccountsForUser(userId),
-      adapter.queryTransactionsPaginated(userId, {
-        page: 1,
-        limit: 5000,
-        sortBy: 'date',
-        sortOrder: 'desc',
-      }),
-      adapter.query<Record<string, unknown>>(
-        `SELECT * FROM budgets WHERE user_id = ${p1} ORDER BY month DESC;`,
-        [userId]
-      ),
-      adapter.getLoansForUser(userId),
-      adapter.getAnomalyFeedbackForUser(userId),
-      adapter.loadBlockchainState().catch(() => ({ blocks: [], records: [] })),
+      needTx
+        ? adapter.queryTransactionsPaginated(userId, {
+            page: 1,
+            limit: 5000,
+            sortBy: 'date',
+            sortOrder: 'desc',
+            startDate: opts?.startDate,
+            endDate: opts?.endDate,
+            accountId: opts?.accountId || undefined,
+          })
+        : Promise.resolve({ transactions: [], total: 0 }),
+      needBudgets
+        ? adapter.query<Record<string, unknown>>(
+            `SELECT * FROM budgets WHERE user_id = ${p1} ORDER BY month DESC;`,
+            [userId]
+          )
+        : Promise.resolve([]),
+      needLoans ? adapter.getLoansForUser(userId) : Promise.resolve([]),
+      needFeedback ? adapter.getAnomalyFeedbackForUser(userId) : Promise.resolve([]),
+      adapter
+        .query<{ cnt: string | number }>(`SELECT COUNT(*) AS cnt FROM blockchain_blocks;`)
+        .catch(() => []),
     ]);
 
   const budgets: Budget[] = budgetRows.map((r) => ({
@@ -97,10 +122,9 @@ async function loadAuthoritativeReportInputs(userId: string) {
     updatedAt: String(r.updated_at || ''),
   }));
 
+  const dbBlockCount = Number(blockCountRows[0]?.cnt || 0);
   const blockHeight =
-    chainState.blocks.length > 0
-      ? chainState.blocks.length
-      : blockchainAdapter.getLedgerStatus().blockHeight;
+    dbBlockCount > 0 ? dbBlockCount : blockchainAdapter.getLedgerStatus().blockHeight;
 
   return {
     user: {
@@ -136,7 +160,10 @@ reportsRouter.get('/monthly', authenticate, async (req: AuthenticatedRequest, re
         ? req.query.category.trim()
         : null;
 
-    const inputs = await loadAuthoritativeReportInputs(userId);
+    const inputs = await loadAuthoritativeReportInputs(userId, {
+      includeAnomalyFeedback: true,
+      accountId,
+    });
     const report = buildMonthlyReport({
       user: inputs.user,
       currency: inputs.currency,
@@ -167,7 +194,11 @@ reportsRouter.get('/annual', authenticate, async (req: AuthenticatedRequest, res
         ? req.query.accountId.trim()
         : null;
 
-    const inputs = await loadAuthoritativeReportInputs(userId);
+    const inputs = await loadAuthoritativeReportInputs(userId, {
+      startDate: `${rawYear}-01-01`,
+      endDate: `${rawYear}-12-31`,
+      accountId,
+    });
     const report = buildAnnualReport({
       user: inputs.user,
       currency: inputs.currency,
@@ -210,7 +241,11 @@ reportsRouter.get('/spending', authenticate, async (req: AuthenticatedRequest, r
         ? req.query.category.trim()
         : null;
 
-    const inputs = await loadAuthoritativeReportInputs(userId);
+    const inputs = await loadAuthoritativeReportInputs(userId, {
+      startDate,
+      endDate,
+      accountId,
+    });
     const report = buildSpendingSummaryReport({
       user: inputs.user,
       currency: inputs.currency,
@@ -232,7 +267,10 @@ reportsRouter.get('/spending', authenticate, async (req: AuthenticatedRequest, r
 reportsRouter.get('/net-worth', authenticate, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.userId!;
-    const inputs = await loadAuthoritativeReportInputs(userId);
+    const inputs = await loadAuthoritativeReportInputs(userId, {
+      includeTransactions: false,
+      includeLoans: true,
+    });
     const report = buildNetWorthReport({
       user: inputs.user,
       currency: inputs.currency,
@@ -255,7 +293,9 @@ reportsRouter.get('/budget', authenticate, async (req: AuthenticatedRequest, res
       return res.status(400).json({ error: 'Invalid month parameter. Expected YYYY-MM format.' });
     }
 
-    const inputs = await loadAuthoritativeReportInputs(userId);
+    const inputs = await loadAuthoritativeReportInputs(userId, {
+      includeBudgets: true,
+    });
     const report = buildBudgetPerformanceReport({
       user: inputs.user,
       currency: inputs.currency,
@@ -331,7 +371,12 @@ reportsRouter.get('/export/csv', async (req: AuthenticatedRequest, res: Response
       }
     }
 
-    const inputs = await loadAuthoritativeReportInputs(userId);
+    const inputs = await loadAuthoritativeReportInputs(userId, {
+      includeBudgets: reportType === 'budget',
+      includeLoans: reportType === 'net-worth',
+      includeAnomalyFeedback: reportType === 'monthly',
+      includeTransactions: reportType !== 'net-worth',
+    });
     const today = new Date().toISOString().slice(0, 10);
     const accountId =
       typeof req.query.accountId === 'string' && req.query.accountId.trim()

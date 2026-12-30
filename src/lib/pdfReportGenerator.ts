@@ -1,5 +1,4 @@
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import type jsPDFType from 'jspdf';
 
 /**
  * Formats currency with clean ISO code prefix so Helvetica standard PDF fonts
@@ -20,7 +19,7 @@ function formatPdfMoney(amount: number, currency: string): string {
  * Draws a crisp vector horizontal bar chart directly inside the PDF canvas.
  */
 function drawPdfHorizontalBarChart(
-  doc: jsPDF,
+  doc: jsPDFType,
   title: string,
   items: Array<{ label: string; value: number; color: [number, number, number] }>,
   currency: string,
@@ -71,7 +70,7 @@ function drawPdfHorizontalBarChart(
   return y + 4;
 }
 
-function addPageFooters(doc: jsPDF, generatedAt: string): void {
+function addPageFooters(doc: jsPDFType, generatedAt: string): void {
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
@@ -88,7 +87,7 @@ function addPageFooters(doc: jsPDF, generatedAt: string): void {
 }
 
 function drawHeaderBanner(
-  doc: jsPDF,
+  doc: jsPDFType,
   title: string,
   subtitle: string,
   periodLabel: string,
@@ -122,7 +121,7 @@ function drawHeaderBanner(
   return 45;
 }
 
-function drawAttestationFooterBlock(doc: jsPDF, seal: any, startY: number): void {
+function drawAttestationFooterBlock(doc: jsPDFType, seal: any, startY: number): void {
   let y = startY;
   if (y > 240) {
     doc.addPage();
@@ -158,7 +157,11 @@ function drawAttestationFooterBlock(doc: jsPDF, seal: any, startY: number): void
   );
 }
 
-export function generateProfessionalReportPdf(report: any): string {
+export async function generateProfessionalReportPdf(report: any): Promise<string> {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const generatedAt = new Date().toISOString();
   const currency = (report?.currency || 'USD').toUpperCase();

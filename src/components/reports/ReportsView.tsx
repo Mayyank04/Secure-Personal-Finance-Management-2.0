@@ -35,7 +35,6 @@ import type {
 } from '../../types';
 import { api } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/utils';
-import { generateProfessionalReportPdf } from '../../lib/pdfReportGenerator';
 import { useAuth } from '../../context/AuthContext';
 import { MetricCardsGridSkeleton, TableSkeleton } from '../common/Skeleton';
 import {
@@ -194,12 +193,13 @@ export const ReportsView: React.FC = () => {
     }
   };
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     if (!reportData || activeTab === 'notifications') return;
     try {
       setIsGeneratingPdf(true);
       setActionNotice(null);
-      const fileName = generateProfessionalReportPdf(reportData);
+      const { generateProfessionalReportPdf } = await import('../../lib/pdfReportGenerator');
+      const fileName = await generateProfessionalReportPdf(reportData);
       setActionNotice(`Compiled PDF statement (${fileName}) with charts and page numbering.`);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'PDF generation failed.');

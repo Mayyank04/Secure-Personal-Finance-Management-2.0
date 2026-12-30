@@ -218,22 +218,10 @@ function quantile(sorted: number[], q: number): number {
   return sorted[base];
 }
 
-function medianOf(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  return quantile(sorted, 0.5);
-}
-
 function madOf(values: number[], med: number): number {
   if (values.length === 0) return 0;
   const absDevs = values.map((v) => Math.abs(v - med)).sort((a, b) => a - b);
   return quantile(absDevs, 0.5);
-}
-
-function iqrOf(values: number[]): number {
-  if (values.length < 2) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  return Math.max(0, quantile(sorted, 0.75) - quantile(sorted, 0.25));
 }
 
 function dayOfWeekUtc(isoDate: string): number {
@@ -753,37 +741,99 @@ export function detectExplainableAnomalies(params: {
     byCategory.set(tx.category, list);
   }
 
+  // Pre-sort per-category and global non-Rent amounts once -> O(N log N) exact LOO statistics
+  const buildSortedIndex = (items: ReadonlyArray<Transaction>) => {
+    const sorted = items.map((t) => t.amount).sort((a, b) => a - b);
+    const sum = sorted.reduce((acc, v) => acc + v, 0);
+    return { sorted, sum, count: sorted.length };
+  };
+
+  const findSortedPos = (sorted: number[], target: number): number => {
+    let lo = 0;
+    let hi = sorted.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sorted[mid] === target) return mid;
+      if (sorted[mid] < target) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return Math.min(lo, sorted.length - 1);
+  };
+
+  const looQuantileFromSorted = (sorted: number[], skipIdx: number, q: number): number => {
+    const m = sorted.length - 1;
+    if (m <= 0) return 0;
+    const at = (i: number) => (i < skipIdx ? sorted[i] : sorted[i + 1]);
+    const pos = q * (m - 1);
+    const lower = Math.floor(pos);
+    const upper = Math.ceil(pos);
+    if (lower === upper) return at(lower);
+    const frac = pos - lower;
+    return at(lower) * (1 - frac) + at(upper) * frac;
+  };
+
+  const looMedianFromSorted = (sorted: number[], skipIdx: number): number => {
+    const m = sorted.length - 1;
+    if (m <= 0) return 0;
+    const at = (i: number) => (i < skipIdx ? sorted[i] : sorted[i + 1]);
+    const mid = Math.floor(m / 2);
+    return m % 2 === 1 ? at(mid) : (at(mid - 1) + at(mid)) / 2;
+  };
+
+  const catIndexMap = new Map<
+    TransactionCategory,
+    { sorted: number[]; sum: number; count: number }
+  >();
+  for (const [cat, list] of byCategory.entries()) {
+    catIndexMap.set(cat, buildSortedIndex(list));
+  }
+  const nonRentExpenses = activeExpenses.filter((t) => t.category !== 'Rent');
+  const globalIndex = buildSortedIndex(nonRentExpenses);
+
   const fmt = (amt: number) => formatCurrencyAmount(amt, params.currency);
   const anomalies: ExplainableAnomaly[] = [];
 
   for (const tx of activeExpenses) {
-    const catList = byCategory.get(tx.category) || [];
-    const catPeers = catList.filter((other) => other.id !== tx.id).map((other) => other.amount);
-
+    const catIdx = catIndexMap.get(tx.category);
     let scope: 'CATEGORY_BASELINE' | 'GLOBAL_EXTREME_VALUE' = 'CATEGORY_BASELINE';
-    let peerAmounts = catPeers;
+    let statsIdx = catIdx;
 
-    if (catPeers.length < 3) {
+    if (!catIdx || catIdx.count - 1 < 3) {
       // Do not falsely compare a sparse monthly housing/rent obligation against small discretionary items
       if (tx.category === 'Rent') continue;
       // Sparse category fallback: evaluate only extreme values against global LOO ledger peers (>= 4 peers)
-      const globalPeers = activeExpenses
-        .filter((other) => other.id !== tx.id && other.category !== 'Rent')
-        .map((other) => other.amount);
-      if (globalPeers.length < 4) continue;
+      if (globalIndex.count - 1 < 4) continue;
       scope = 'GLOBAL_EXTREME_VALUE';
-      peerAmounts = globalPeers;
+      statsIdx = globalIndex;
     }
 
-    const looMed = medianOf(peerAmounts);
-    const looMean = peerAmounts.reduce((s, v) => s + v, 0) / peerAmounts.length;
+    if (!statsIdx) continue;
+    const peerCount = statsIdx.count - 1;
+    const skipPos = findSortedPos(statsIdx.sorted, tx.amount);
+    const looMed = looMedianFromSorted(statsIdx.sorted, skipPos);
+    const looMean = (statsIdx.sum - tx.amount) / peerCount;
+    const multiplier = looMed > 0 ? tx.amount / looMed : looMean > 0 ? tx.amount / looMean : 1;
+
+    // Exact early-exit: threshold requires multiplier >= 2.0 (category) or >= 4.0 (global)
+    if (scope === 'CATEGORY_BASELINE' ? multiplier < 2.0 : multiplier < 4.0) {
+      continue;
+    }
+
+    // Only compute MAD & IQR for genuine candidate outliers (~2% of rows)
+    const peerAmounts: number[] = new Array(peerCount);
+    let outI = 0;
+    for (let i = 0; i < statsIdx.sorted.length; i++) {
+      if (i === skipPos) continue;
+      peerAmounts[outI++] = statsIdx.sorted[i];
+    }
     const looMad = madOf(peerAmounts, looMed);
-    const looIqr = iqrOf(peerAmounts);
+    const looIqr =
+      looQuantileFromSorted(statsIdx.sorted, skipPos, 0.75) -
+      looQuantileFromSorted(statsIdx.sorted, skipPos, 0.25);
 
     // Robust scale prevents divide-by-zero on uniform clusters while respecting real dispersion
     const robustScale = Math.max(1.4826 * looMad, looIqr / 1.349, looMed * 0.12, 1);
     const robustZ = (tx.amount - looMed) / robustScale;
-    const multiplier = looMed > 0 ? tx.amount / looMed : looMean > 0 ? tx.amount / looMean : 1;
 
     const isFlagged =
       scope === 'CATEGORY_BASELINE'
@@ -809,8 +859,8 @@ export function detectExplainableAnomalies(params: {
     const riskScore = Math.min(99, Math.max(55, Math.round(45 + Math.min(54, robustZ * 6.5))));
     const baselineLabel =
       scope === 'CATEGORY_BASELINE'
-        ? `your ${tx.category} leave-one-out median (${fmt(looMed)} across ${peerAmounts.length} peer transactions)`
-        : `your overall ledger leave-one-out median (${fmt(looMed)} across ${peerAmounts.length} peer expenses; sparse ${tx.category} history)`;
+        ? `your ${tx.category} leave-one-out median (${fmt(looMed)} across ${peerCount} peer transactions)`
+        : `your overall ledger leave-one-out median (${fmt(looMed)} across ${peerCount} peer expenses; sparse ${tx.category} history)`;
 
     const reasons: string[] = [
       `Amount ${fmt(tx.amount)} is ${multiplier.toFixed(1)}x ${baselineLabel}.`,
@@ -821,7 +871,7 @@ export function detectExplainableAnomalies(params: {
     // Transparent relative signal weights derived from measured statistics (sums to 1.0)
     const ratioSignal = Math.min(1, multiplier / 6);
     const zSignal = Math.min(1, robustZ / 10);
-    const peerSignal = Math.min(1, peerAmounts.length / 12) * 0.25;
+    const peerSignal = Math.min(1, peerCount / 12) * 0.25;
     const totalSig = ratioSignal + zSignal + peerSignal || 1;
     const wRatio = Number((ratioSignal / totalSig).toFixed(2));
     const wZ = Number((zSignal / totalSig).toFixed(2));

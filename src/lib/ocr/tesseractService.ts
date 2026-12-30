@@ -1,5 +1,4 @@
 
-import { createWorker } from 'tesseract.js';
 import { parseReceiptText, ParsedReceiptData } from './receiptParser';
 
 export interface OcrProgressUpdate {
@@ -102,6 +101,7 @@ export async function scanReceiptWithTesseract(
 
   let worker: any = null;
   try {
+    const { createWorker } = await import('tesseract.js');
     worker = await createWorker('eng', 1, {
       logger: (m: any) => {
         if (m.status === 'recognizing text') {

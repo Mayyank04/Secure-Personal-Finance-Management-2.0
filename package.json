@@ -1,7 +1,7 @@
 {
   "name": "cipherledger-ai",
   "private": true,
-  "version": "3.0.0-phase21",
+  "version": "3.0.0-phase22",
   "type": "module",
   "engines": {
     "node": ">=20.0.0",
@@ -37,6 +37,7 @@
     "test:analytics": "vitest run tests/integration/financial-intelligence.test.ts",
     "test:ledger": "vitest run tests/integration/blockchain-integrity.test.ts",
     "test:reports": "vitest run tests/integration/reports-notifications.test.ts",
+    "test:perf": "IS_INTEGRATION_TEST=true tsx scripts/perf-benchmark.ts",
     "test:e2e": "playwright test --project=chromium",
     "test:e2e:cross-browser": "playwright test tests/e2e/mobile-pwa-accessibility.spec.ts --project=chromium --project=firefox --project=webkit",
     "db:migrate": "tsx server/db/runMigrations.ts",
